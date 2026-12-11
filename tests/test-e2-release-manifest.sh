@@ -2,6 +2,13 @@
 set -Eeuo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+workflow="$repo_root/.github/workflows/pib-image-builder.yml"
+grep -Fq 'python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"' "$workflow" \
+  || { echo 'Workflow must invoke the Imager publisher with Python.' >&2; exit 1; }
+if grep -Fq 'bash "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish' "$workflow"; then
+  echo 'Workflow must not invoke the Python Imager publisher with Bash.' >&2
+  exit 1
+fi
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
 run_id='20261211T150000Z-v0.7.20-12345'
