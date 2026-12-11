@@ -83,3 +83,4 @@ The host bootstrap provisions the pinned build tools, recipe helpers, constraine
 
 If the runner service fails, inspect `systemctl status` and `journalctl -u <unit>`. Do not repeatedly re-register or remove runner credentials to fix a service-start failure. A configured runner can be started again with its generated `svc.sh` after resolving the systemd error.
 
+CI image builds run inside a persistent root-owned tmux session. The privilege wrapper records the run ID before sending the worker command and writes the worker exit code when it finishes. If that session disappears without an exit marker, the next status check fails closed instead of starting a duplicate build; inspect the run's `matrix.log` and host service state before retrying with a fresh immutable run.
