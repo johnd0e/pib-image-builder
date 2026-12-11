@@ -14,6 +14,16 @@ Before registering a runner, provision the host with the versioned PIB E2 build 
 
 The runner account must be the existing `pib` account for the current recipe, and it must be able to access the Docker daemon and the privileged wrapper. Do not solve this by granting unrestricted passwordless sudo. Use the wrapper's allowlisted commands and verify its sudoers file with `visudo -c`.
 
+## Verify the build host
+
+Run the canonical root-level health check after bootstrap and after changing runner host tools:
+
+```bash
+sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
+```
+
+The command is permitted by the narrow sudoers rule and verifies the NVMe root/PARTUUID, disk space, pinned build tools, Docker and loop access, sudoers/wrapper permissions, and the Imager HTTP service health. A successful check ends with `RUNNER_CHECK=PASS`. Run it through this wrapper; do not invoke `pib-e2-check-runner` directly as `pib`, because direct non-root invocation can report false failures for root-only tools and `/usr/sbin` commands.
+
 ## Provisioning sequence
 
 1. Clone this repository on the target Pi. Run `sudo bash scripts/bootstrap-pib-e2-host.sh --expected-root-partuuid PARTUUID` with the exact PARTUUID reported by `lsblk -nro PARTUUID /dev/nvme0n1p2`. The bootstrap copies the versioned recipe into an unused staging path and installs the pinned build tools, constrained privilege wrapper, sudoers policy and systemd services. It refuses to overwrite a staged recipe or use an unexpected root device/PARTUUID. It does not create an immutable prepared run or register the GitHub runner; those remain separate steps. Check for `PIB_E2_HOST_BOOTSTRAP=PASS` and record free bytes, tool pins, wrapper policy and prepared-run IDs.

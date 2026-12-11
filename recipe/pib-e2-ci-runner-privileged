@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 usage() {
-  echo 'Usage: pib-e2-ci-runner-privileged start RUN_ID VARIANT_OR_ALL | status RUN_ID VARIANT_OR_ALL | tail RUN_ID' >&2
+  echo 'Usage: pib-e2-ci-runner-privileged check | start RUN_ID VARIANT_OR_ALL | status RUN_ID VARIANT_OR_ALL | tail RUN_ID' >&2
   exit 2
 }
 die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
@@ -33,6 +33,9 @@ case "$action" in
       esac
     fi
     ;;
+  check)
+    [[ $# == 1 ]] || usage
+    ;;
   *) usage ;;
 esac
 
@@ -42,6 +45,13 @@ esac
 root_partuuid="$(lsblk -nro PARTUUID /dev/nvme0n1p2 | head -n 1)"
 [[ -s /etc/pib-image-builder/root-partuuid ]] || die 'recorded runner PARTUUID is missing'
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$root_partuuid" ]] || die 'root PARTUUID does not match the recorded runner'
+
+if [[ "$action" == check ]]; then
+  readonly checker='/usr/local/sbin/pib-e2-check-runner'
+  [[ -f "$checker" && -x "$checker" && ! -L "$checker" ]] || die 'root-owned runner health checker is missing or unsafe'
+  [[ "$(stat -c '%U:%G:%a' "$checker")" == 'root:root:755' ]] || die 'runner health checker ownership or mode is unsafe'
+  exec "$checker"
+fi
 
 run_dir="/home/pib/e2-stage/runs/$run_id"
 lock_file="$run_dir/build-lock.json"

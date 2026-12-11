@@ -17,6 +17,8 @@ The Imager manifest includes compressed and extracted image sizes and SHA-256 va
 
 The Actions runner registration scripts support Linux x86-64 and ARM64. The **PIB image build** currently requires the prepared ARM64 Linux build environment and the PIB E2 recipe: Docker, QEMU/binfmt, loop devices, `kpartx`, PIMOD, PiShrink, the immutable run inputs and the guarded privilege wrapper. The build workflow expects the runner account `pib` because the current privilege wrapper enforces that account. It is not a generic build on any arbitrary computer. See [the host guide](docs/host-setup.md).
 
+After bootstrapping or changing the host tools, verify them with the documented root-level [build-host health check](docs/host-setup.md#verify-the-build-host); do not run the root-only checker directly as `pib`.
+
 The workflow uses a dedicated label (`pib-e2-image-builder`) so it does not consume the existing `pib-image` runner registration. The second runner must use a separate installation directory and separate systemd unit. Never configure a second runner into the existing runner directory. The cloned repository supplies the recipe in `$GITHUB_WORKSPACE/recipe`; prepared run inputs and the guarded wrapper remain on the host's NVMe.
 
 When a repository update changes the installed root-owned CI wrapper or lock validator, refresh those two managed files with [`scripts/update-pib-e2-host-helpers.sh`](scripts/update-pib-e2-host-helpers.sh) as documented in [the host setup guide](docs/host-setup.md#refresh-the-installed-ci-helpers). This avoids carrying an older privileged helper across workflow updates.
