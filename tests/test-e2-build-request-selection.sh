@@ -42,7 +42,7 @@ check_rejected workflow_dispatch '' '' v2.4 pib5edu
 check_rejected workflow_dispatch '' '' v2.4.0 unknown
 
 grep -Fq 'bash scripts/resolve-build-request.sh' "$workflow"
-grep -Fq './scripts/prepare-run.sh "${prepare_args[@]}"' "$workflow"
+grep -Fq 'bash ./scripts/prepare-run.sh "${prepare_args[@]}"' "$workflow"
 grep -Fq 'PIB_RELEASE_BUILD' "$workflow"
 grep -Fq 'pib-e2-mark-release-ready' "$workflow"
 grep -Fq 'exec bash "$recipe_target/pib-e2-prepare-inputs" --worker --version' "$prepare"
