@@ -1,0 +1,53 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+usage() { echo 'Usage: pib-e2-set-image-variant IMAGE VARIANT' >&2; }
+die() { echo "E2 image variant update refused: $*" >&2; exit 1; }
+[[ "$EUID" -eq 0 ]] || die 'Run as root.'
+[[ "$#" -eq 2 ]] || { usage; exit 2; }
+image="$(realpath -e -- "$1")" || die 'Image does not exist.'
+variant="$2"
+case "$variant" in pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) die "Unsupported variant: $variant" ;; esac
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'Running root is not the expected NVMe partition.'
+[[ "$(lsblk -nro PARTUUID /dev/nvme0n1p2)" == 33b0dc54-02 ]] || die 'Running root PARTUUID changed.'
+[[ -z "$(losetup -j "$image")" ]] || die 'Image is already attached to a loop device.'
+
+work="$(mktemp -d /mnt/pib-e2-variant.XXXXXX)"
+loop=''
+cleanup() {
+  rc=$?
+  set +e
+  [[ -z "$work" ]] || { mountpoint -q "$work/root" && umount "$work/root"; }
+  [[ -z "$loop" ]] || losetup -d "$loop"
+  [[ -z "$work" ]] || rm -rf -- "$work"
+  exit "$rc"
+}
+trap cleanup EXIT
+mkdir "$work/root"
+loop="$(losetup --find --show --partscan "$image")"
+udevadm settle
+[[ "$(lsblk -nro FSTYPE "${loop}p2" | tr -d '[:space:]')" == ext4 ]] || die 'Root partition is not ext4.'
+mount "${loop}p2" "$work/root"
+rootfs="$work/root"
+[[ -s "$rootfs/opt/pib-e2/build-lock.json" && -s "$rootfs/etc/pib_image_build.json" ]] || die 'Embedded lock or provenance is missing.'
+python3 - "$rootfs" "$variant" <<'PY'
+import json, sys
+from pathlib import Path
+root, variant = Path(sys.argv[1]), sys.argv[2]
+lock = json.loads((root / 'opt/pib-e2/build-lock.json').read_text(encoding='utf-8'))
+if lock.get('state') != 'prepared' or variant not in lock.get('variants', []):
+    raise SystemExit('variant is not part of the prepared build lock')
+variant_file = root / 'etc/pib_hardware_variant'
+variant_file.write_text(variant + '\n', encoding='ascii')
+provenance_path = root / 'etc/pib_image_build.json'
+provenance = json.loads(provenance_path.read_text(encoding='utf-8'))
+if provenance.get('run_id') != lock.get('run_id'):
+    raise SystemExit('embedded provenance belongs to another run')
+provenance['hardware_variant'] = variant
+provenance_path.write_text(json.dumps(provenance, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+PY
+sync
+umount "$rootfs"
+losetup -d "$loop"
+loop=''
+echo "E2_IMAGE_VARIANT_SET_PASS variant=$variant image=$image"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply PIB default audio volume and ReSpeaker profile
+After=wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pib-e2-audio-defaults
+
+[Install]
+WantedBy=default.target

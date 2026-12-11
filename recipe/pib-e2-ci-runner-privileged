@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() {
+  echo 'Usage: pib-e2-ci-runner-privileged start RUN_ID VARIANT_OR_ALL | status RUN_ID | tail RUN_ID' >&2
+  exit 2
+}
+die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
+
+action=${1:-}
+case "$action" in
+  start)
+    [[ $# == 3 ]] || usage
+    run_id=$2
+    selection_name=$3
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    case "$selection_name" in
+      all) selection=(--all) ;;
+      pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) selection=(--variant "$selection_name") ;;
+      *) usage ;;
+    esac
+    ;;
+  status|tail)
+    [[ $# == 2 ]] || usage
+    run_id=$2
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    ;;
+  *) usage ;;
+esac
+
+[[ "$EUID" -eq 0 ]] || die 'must be invoked through sudo'
+[[ "${SUDO_USER:-}" == pib ]] || die 'only the pib account may invoke this helper'
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'root is not the internal NVMe partition'
+root_partuuid="$(lsblk -nro PARTUUID /dev/nvme0n1p2 | head -n 1)"
+[[ -s /etc/pib-image-builder/root-partuuid ]] || die 'recorded runner PARTUUID is missing'
+[[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$root_partuuid" ]] || die 'root PARTUUID does not match the recorded runner'
+
+run_dir="/home/pib/e2-stage/runs/$run_id"
+lock_file="$run_dir/build-lock.json"
+logs_dir="/var/lib/pib-image-build/e2/logs/$run_id"
+status_dir='/var/lib/pib-image-build/e2/ci-status'
+status_file="$status_dir/$run_id.exit"
+session='pib-e2-locked-build'
+readonly validator='/usr/local/sbin/pib-e2-validate-build-lock'
+[[ -d "$run_dir" && ! -L "$run_dir" ]] || die "prepared run directory is missing or unsafe: $run_dir"
+[[ -f "$lock_file" && ! -L "$lock_file" ]] || die "prepared run lock is missing: $lock_file"
+# Finalization deliberately stores immutable recipe inputs as mode 0644. This
+# worker is invoked explicitly through /bin/bash below, so readability (not the
+# executable bit) is the relevant safety check here.
+[[ -f "$run_dir/recipe/pib-build-e2-locked-variants" && -r "$run_dir/recipe/pib-build-e2-locked-variants" && ! -L "$run_dir/recipe/pib-build-e2-locked-variants" ]] || die 'locked build worker is missing, unreadable, or unsafe'
+[[ -s "$lock_file.sha256" ]] || die 'build-lock checksum sidecar is missing'
+(cd -- "$run_dir" && sha256sum --check --status build-lock.json.sha256) || die 'build-lock checksum failed'
+[[ -x "$validator" && ! -L "$validator" ]] || die 'root-owned build-lock validator is missing'
+[[ "$(stat -c '%U:%G:%a' "$validator")" == 'root:root:755' ]] || die 'build-lock validator ownership or mode is unsafe'
+python3 - "$lock_file" "$run_id" "$action" "${selection_name:-}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+run_id, action, selected = sys.argv[2:]
+if lock.get("schema_version") != 1 or lock.get("state") != "prepared":
+    raise SystemExit("runner requires a prepared schema-1 run")
+if lock.get("run_id") != run_id:
+    raise SystemExit("build-lock run ID does not match the requested run")
+if action == "start" and selected != "all" and selected not in lock.get("variants", []):
+    raise SystemExit("requested variant is not present in the prepared run")
+PY
+if [[ "$action" == start ]]; then
+  # Hash all multi-gigabyte inputs once at launch. Status polling must stay cheap.
+  "$validator" "$lock_file"
+fi
+
+mkdir -p -- "$status_dir"
+chown root:root "$status_dir"
+chmod 0750 "$status_dir"
+case "$action" in
+  start)
+    if [[ ! -e "$logs_dir" ]]; then
+      install -d -o root -g root -m 0755 "$logs_dir"
+    fi
+    [[ -d "$logs_dir" && ! -L "$logs_dir" ]] || die "run log directory is missing or unsafe: $logs_dir"
+    if tmux has-session -t "=$session" 2>/dev/null; then
+      die "build session already exists: $session"
+    fi
+    worker="$run_dir/recipe/pib-build-e2-locked-variants"
+    rm -f -- "$status_file"
+    tmux new-session -d -s "$session" /bin/bash -c '
+      set +e
+      result=$1; shift
+      worker=$1; shift
+      lock=$1; shift
+      /bin/bash "$worker" "$lock" "$@"
+      rc=$?
+      printf "%s\n" "$rc" >"$result.tmp"
+      mv -- "$result.tmp" "$result"
+      exit "$rc"
+    ' pib-e2-ci "$status_file" "$worker" "$lock_file" "${selection[@]}"
+    tmux set-option -t "=$session" @pib_e2_run_id "$run_id"
+    printf 'E2_CI_BUILD_STARTED run_id=%s selection=%s session=%s\n' "$run_id" "$selection_name" "$session"
+    ;;
+  status)
+    if [[ -s "$status_file" ]]; then
+      rc="$(<"$status_file")"
+      [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
+      if [[ "$rc" == 0 ]]; then echo PASS; else echo "FAIL:$rc"; fi
+    elif tmux has-session -t "=$session" 2>/dev/null; then
+      active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
+      [[ "$active_run" == "$run_id" ]] || die "another build session is active: ${active_run:-unknown run}"
+      echo RUNNING
+    else
+      echo NOT_STARTED
+    fi
+    ;;
+  tail)
+    [[ -d "$logs_dir" && ! -L "$logs_dir" ]] || die "run log directory is missing or unsafe: $logs_dir"
+    if [[ ! -f "$logs_dir/matrix.log" || ! -r "$logs_dir/matrix.log" ]]; then
+      echo 'E2_CI_BUILD_LOG_PENDING matrix.log has not been created yet.'
+    else
+      /usr/bin/tail -n 16 "$logs_dir/matrix.log"
+    fi
+    ;;
+esac
+

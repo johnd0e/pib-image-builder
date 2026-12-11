@@ -1,0 +1,14 @@
+*.img
+*.img.zst
+*.raw
+*.tar
+*.log
+.env
+_work/
+actions-runner/
+.runner
+.credentials
+.credentials_rsaparams
+.service
+__pycache__/
+*.pyc

@@ -1,0 +1,80 @@
+#!/bin/bash
+set -u
+
+die() { echo "E2 APT diagnostics: $*" >&2; exit 2; }
+[[ "$#" -ge 1 ]] || die 'expected snapshot or run command'
+mode="$1"
+shift
+
+snapshot() {
+  local label="$1"
+  echo "APT_DIAGNOSTICS_BEGIN phase=$label time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  id _apt 2>&1 || getent passwd _apt 2>&1 || :
+  for path in \
+    /var/lib/apt/lists \
+    /var/lib/apt/lists/partial \
+    /var/cache/apt \
+    /var/cache/apt/archives \
+    /var/cache/apt/archives/partial; do
+    stat -Lc 'APT_PATH_STAT=%A mode=%a owner=%u:%g type=%F path=%n' "$path" 2>&1 || :
+    if command -v namei >/dev/null 2>&1; then
+      namei -l "$path" 2>&1 || :
+    else
+      echo 'APT_NAMEI=UNAVAILABLE'
+    fi
+    if [[ -d "$path" && "$path" == */partial ]]; then
+      find "$path" -mindepth 1 -maxdepth 1 -printf 'APT_PARTIAL_ENTRY=%M owner=%u:%g bytes=%s type=%y path=%p\n' 2>&1 || :
+    fi
+  done
+  if [[ "$(id -u)" == 0 ]] && id _apt >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    python3 - <<'PY' 2>&1
+import errno, os, sys, tempfile
+pw = __import__('pwd').getpwnam('_apt')
+# Match apt-pkg/acquire.cc: setgroups([primary gid]), lower effective gid/uid,
+# and keep real uid 0. mkstemp mirrors APT's destination-directory check.
+os.setgroups([pw.pw_gid])
+os.setegid(pw.pw_gid)
+os.seteuid(pw.pw_uid)
+failed = False
+for directory in ('/var/lib/apt/lists/partial', '/var/cache/apt/archives/partial'):
+    try:
+        fd, path = tempfile.mkstemp(prefix='.apt-acquire-privs-test.', dir=directory)
+        os.close(fd)
+        os.unlink(path)
+        print(f'APT_APT_MKSTEMP=PASS path={directory}')
+    except OSError as exc:
+        failed = True
+        print(f'APT_APT_MKSTEMP=FAIL path={directory} errno={exc.errno} name={errno.errorcode.get(exc.errno, "UNKNOWN")}')
+sys.exit(1 if failed else 0)
+PY
+    probe_status=$?
+    echo "APT_APT_MKSTEMP_PROBE_EXIT=$probe_status"
+  else
+    echo 'APT_APT_MKSTEMP=UNAVAILABLE reason=requires-root-and-python3'
+  fi
+  echo "APT_DIAGNOSTICS_END phase=$label"
+}
+
+case "$mode" in
+  snapshot)
+    [[ "$#" -eq 1 ]] || die 'snapshot requires one phase label'
+    snapshot "$1"
+    ;;
+  run)
+    [[ "$#" -ge 2 ]] || die 'run requires a phase label and command'
+    label="$1"
+    shift
+    printf 'APT_COMMAND_START phase=%s command=' "$label"
+    printf '%q ' "$@"
+    printf '\n'
+    snapshot "$label:before"
+    "$@"
+    status=$?
+    snapshot "$label:after"
+    echo "APT_COMMAND_EXIT phase=$label exit=$status"
+    exit "$status"
+    ;;
+  *)
+    die "unknown mode: $mode"
+    ;;
+esac

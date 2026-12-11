@@ -1,0 +1,208 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+usage() {
+  echo 'Usage: pib-e2-flash-locked-interlock --run-id RUN_ID --variant VARIANT [--allow-single-variant]' >&2
+  exit 2
+}
+
+run_id=''
+variant=''
+allow_single_variant=0
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --run-id) [[ "$#" -ge 2 && -z "$run_id" ]] || usage; run_id="$2"; shift 2 ;;
+    --variant) [[ "$#" -ge 2 && -z "$variant" ]] || usage; variant="$2"; shift 2 ;;
+    --allow-single-variant) [[ "$allow_single_variant" == 0 ]] || usage; allow_single_variant=1; shift ;;
+    *) usage ;;
+  esac
+done
+[[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || usage
+[[ -n "$variant" ]] || usage
+
+root='/var/lib/pib-image-build/e2'
+stage='/home/pib/e2-stage/recipe'
+run_logs="$root/logs/$run_id"
+candidate_dir="$root/candidate/$run_id"
+build_lock="/home/pib/e2-stage/runs/$run_id/build-lock.json"
+target=/dev/mmcblk0
+expected_cid=035344534b3634478634e3235101a700
+expected_serial=0x34e32351
+expected_size=63998787584
+worker="$stage/pib-e2-flash-locked-worker"
+current_stage='initialization'
+log=''
+version=''
+image=''
+
+[[ "$EUID" -eq 0 ]] || { echo 'Run this helper through sudo.' >&2; exit 10; }
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || { echo 'Refusing: running root is not the NVMe build host.' >&2; exit 11; }
+variant="$(bash "$stage/pib-e2-select-variants" --variant "$variant")"
+[[ -d "$run_logs" && -d "$candidate_dir" ]] || { echo "Refusing: selected run does not exist: $run_id" >&2; exit 12; }
+[[ -s "$worker" ]] || { echo 'Refusing: versioned flash worker is missing.' >&2; exit 13; }
+flash_scope='full_matrix'
+if ((allow_single_variant)); then
+  [[ "$variant" == pib5advanced ]] || { echo 'Refusing: single-variant flashing is enabled only for pib5advanced.' >&2; exit 13; }
+  flash_scope='single_variant'
+fi
+python3 - "$build_lock" "$run_id" "$variant" "$flash_scope" <<'PY'
+import json, sys
+path, expected_run, expected_variant, scope = sys.argv[1:]
+lock=json.load(open(path, encoding='utf-8'))
+variants=lock.get('variants')
+if lock.get('run_id') != expected_run or not isinstance(variants, list) or expected_variant not in variants:
+    raise SystemExit('Refusing: build lock identity or selected variant does not match')
+if scope == 'single_variant' and variants != ['pib5advanced']:
+    raise SystemExit('Refusing: advanced-only flash requires a lock containing only pib5advanced')
+PY
+shopt -s nullglob
+manifest_matches=("$candidate_dir/"*"-$variant.img.zst.manifest.json")
+[[ "${#manifest_matches[@]}" == 1 ]] || { echo "Refusing: expected one compressed artifact manifest for $variant in run $run_id." >&2; exit 14; }
+manifest="${manifest_matches[0]}"
+
+log="$run_logs/flash-$variant-interlock.log"
+attempt=1
+while [[ -e "$log" ]]; do
+  next="$run_logs/flash-$variant-interlock-attempt-$attempt.log"
+  if [[ ! -e "$next" ]]; then mv -- "$log" "$next"; break; fi
+  attempt=$((attempt + 1))
+done
+exec > >(tee -a "$log") 2>&1
+finish_interlock() {
+  local rc=$?
+  trap - EXIT
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'FLASH_INTERLOCK_FAIL run_id=%s variant=%s stage=%s exit=%s time=%s\n' \
+      "$run_id" "$variant" "$current_stage" "$rc" "$(date -Is)"
+  fi
+  exit "$rc"
+}
+trap finish_interlock EXIT
+
+# tmux parses dots in target names as window/pane separators and normalizes
+# them when creating sessions. Use the same safe name for has/new/attach.
+tmux_run_id="${run_id//./_}"
+session="pib-e2-flash-$tmux_run_id-$variant"
+status="$run_logs/flash-$variant.status"
+confirmation_file="/run/pib-e2-flash-$run_id-$variant.confirmed"
+matrix_status="$run_logs/matrix.status"
+build_status="$run_logs/build-$variant.status"
+manifest_sum="$manifest.sha256"
+current_stage=matrix_evidence
+[[ -s "$matrix_status" && -s "$build_status" ]] || { echo 'Refusing: matrix or variant status is missing.'; exit 15; }
+[[ "$(grep -cx 'result=PASS' "$matrix_status")" == 1 ]] || { echo 'Refusing: matrix is not a single terminal PASS.'; exit 16; }
+grep -qx "run_id=$run_id" "$matrix_status" || { echo 'Refusing: matrix run ID mismatch.'; exit 17; }
+version="$(awk -F= '$1 == "software_version" { print $2 }' "$matrix_status")"
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo 'Refusing: matrix software version is missing or invalid.'; exit 18; }
+smart_chats="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["smart_chats"])' "$build_lock")"
+[[ "$smart_chats" == enabled || "$smart_chats" == disabled ]]
+grep -qx "smart_chats=$smart_chats" "$matrix_status" || { echo 'Refusing: matrix profile does not match the run lock.'; exit 18; }
+if ((allow_single_variant)); then
+  grep -qx 'variants=pib5advanced' "$matrix_status" || { echo 'Refusing: matrix does not contain only pib5advanced.'; exit 19; }
+  grep -qx 'variant=pib5advanced result=PASS' "$matrix_status" || { echo 'Refusing: pib5advanced is not PASS in the matrix.'; exit 19; }
+  [[ -s "$build_status" ]] && grep -qx 'result=PASS' "$build_status" && grep -qx 'preflight=PASS' "$build_status" || {
+    echo 'Refusing: pib5advanced final status/preflight is not PASS.'; exit 20;
+  }
+else
+  for required_variant in pib4advanced pib4edu pib5advanced pib5edu pib5museum; do
+    grep -qx "variant=$required_variant result=PASS" "$matrix_status" || {
+      echo "Refusing: matrix variant $required_variant is not PASS."; exit 19;
+    }
+    required_status="$run_logs/build-$required_variant.status"
+    [[ -s "$required_status" ]] && grep -qx 'result=PASS' "$required_status" && grep -qx 'preflight=PASS' "$required_status" || {
+      echo "Refusing: final status/preflight for $required_variant is not PASS."; exit 20;
+    }
+  done
+fi
+grep -qx "run_id=$run_id" "$build_status" || { echo 'Refusing: variant run ID mismatch.'; exit 21; }
+grep -qx "variant=$variant" "$build_status" || { echo 'Refusing: variant status mismatch.'; exit 22; }
+grep -qx 'result=PASS' "$build_status" && grep -qx 'preflight=PASS' "$build_status" || {
+  echo 'Refusing: selected variant build/preflight is not PASS.'; exit 23;
+}
+[[ ! -e "$status" ]] || { echo "Refusing: a flash status already exists; inspect it first: $status"; exit 24; }
+tmux has-session -t "$session" 2>/dev/null && { echo "Refusing: flash session already exists: $session"; exit 25; }
+[[ ! -e "$confirmation_file" ]] || { echo 'Refusing: a previous confirmation token remains; inspect worker state.'; exit 26; }
+
+current_stage=artifact_manifest
+[[ -s "$manifest" && -s "$manifest_sum" ]] || { echo 'Refusing: selected compressed image manifest is missing.'; exit 27; }
+sha256sum --check --status "$manifest_sum" || { echo 'Refusing: artifact manifest checksum failed.'; exit 28; }
+manifest_sum_sha=''
+manifest_sum_path=''
+read -r manifest_sum_sha manifest_sum_path <"$manifest_sum"
+[[ "$manifest_sum_sha" =~ ^[[:xdigit:]]{64}$ && "$manifest_sum_path" == "$manifest" ]] || {
+  echo 'Refusing: manifest checksum sidecar path or digest is invalid.'; exit 29;
+}
+image_info="$(python3 - "$manifest" "$run_id" "$variant" "$version" "$build_lock" <<'PY'
+import json, re, sys
+path, expected_run, expected_variant, expected_version, lock_path = sys.argv[1:]
+try:
+    m = json.load(open(path, encoding='utf-8'))
+except Exception as exc:
+    raise SystemExit(f'Invalid candidate manifest: {exc}')
+a = m.get('artifact', {})
+name = a.get('path', '')
+sha = a.get('sha256', '')
+size = a.get('size_bytes')
+raw_size = m.get('seed_raw_image_bytes')
+version = m.get('software_version', '')
+if m.get('run_id') != expected_run or m.get('variant') != expected_variant or m.get('software_version') != expected_version:
+    raise SystemExit('Manifest run ID or variant mismatch')
+if m.get('preflight') != 'PASS' or a.get('format') != 'zstd-compressed raw disk image':
+    raise SystemExit('Manifest preflight/format is not accepted')
+if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9.-]+)?', version):
+    raise SystemExit('Manifest software version is invalid')
+profile = json.load(open(lock_path, encoding='utf-8')).get('smart_chats')
+if profile not in ('enabled', 'disabled') or m.get('smart_chats') != profile:
+    raise SystemExit('Manifest Smart Chats profile does not match the run lock')
+suffix = 'smart-chats' if profile == 'enabled' else 'direct-llm'
+if name != f'pib-{version}-{suffix}-{expected_variant}.img.zst' or '/' in name or '\\' in name:
+    raise SystemExit('Manifest artifact name is invalid')
+if not isinstance(size, int) or size <= 0 or not isinstance(raw_size, int) or raw_size <= 0:
+    raise SystemExit('Manifest image sizes are invalid')
+if not re.fullmatch(r'[0-9a-f]{64}', sha):
+    raise SystemExit('Manifest image digest is invalid')
+print('\t'.join((version, name, sha, str(size), str(raw_size))))
+PY
+)" || { echo 'Refusing: candidate manifest validation failed.'; exit 30; }
+IFS=$'\t' read -r version image_name image_sha image_bytes raw_image_bytes <<<"$image_info"
+image="$candidate_dir/$image_name"
+image_sum="$image.sha256"
+[[ -s "$image" && -s "$image_sum" ]] || { echo 'Refusing: selected compressed image or SHA record is missing.'; exit 31; }
+[[ "$(stat -c %s "$image")" == "$image_bytes" ]] || { echo 'Refusing: compressed image byte count differs from manifest.'; exit 32; }
+read -r sidecar_sha sidecar_path <"$image_sum"
+[[ "$sidecar_sha" == "$image_sha" && "$sidecar_path" == "$image" ]] || {
+  echo 'Refusing: compressed-image SHA sidecar disagrees with the manifest.'; exit 33;
+}
+[[ "$raw_image_bytes" =~ ^[0-9]+$ && "$raw_image_bytes" -lt "$expected_size" ]] || {
+  echo 'Refusing: manifest raw image size does not fit the identified SD capacity.'; exit 34;
+}
+
+current_stage=target_identity
+printf 'FLASH_STAGE name=target_identity run_id=%s variant=%s time=%s\n' "$run_id" "$variant" "$(date -Is)"
+[[ "$(/usr/sbin/blockdev --getsize64 "$target")" == "$expected_size" ]]
+[[ "$(cat /sys/block/mmcblk0/device/cid)" == "$expected_cid" ]]
+[[ "$(lsblk -dno SERIAL "$target" | xargs)" == "$expected_serial" ]]
+! findmnt -rn -S /dev/mmcblk0p1 >/dev/null
+! findmnt -rn -S /dev/mmcblk0p2 >/dev/null
+! grep -q '^/dev/mmcblk0' /proc/swaps
+
+printf 'Target: %s (%s bytes, CID %s, serial %s)\n' "$target" "$expected_size" "$expected_cid" "$expected_serial"
+printf 'Run: %s; version: %s; variant: %s\n' "$run_id" "$version" "$variant"
+printf 'Image: %s (%s compressed bytes)\n' "$image" "$image_bytes"
+printf 'Manifest SHA-256: %s\nExpected image SHA-256 from manifest: %s\n' "$manifest_sum_sha" "$image_sha"
+echo 'Full compressed-image SHA-256 pass skipped; the zstd decoder will process the image during writing.'
+echo 'The SD partitions are unmounted, SD swap is inactive, and the NVMe root remains in use.'
+findmnt -nro SOURCE /
+current_stage=operator_confirmation
+IFS= read -r -p 'This erases the SD card. Type FLASH mmcblk0 to continue: ' answer
+answer="$(printf '%s' "$answer" | tr -d '\r')"
+[[ "$answer" == 'FLASH mmcblk0' ]] || { echo 'Confirmation did not match. Nothing was written.'; exit 2; }
+
+printf 'FLASH mmcblk0 run_id=%s variant=%s scope=%s\n' "$run_id" "$variant" "$flash_scope" >"$confirmation_file"
+chmod 0600 "$confirmation_file"
+current_stage=start_worker
+echo "Target-specific confirmation accepted at $(date -Is); scope=$flash_scope. Starting $session."
+worker_args=("$run_id" "$variant")
+if ((allow_single_variant)); then worker_args+=(--allow-single-variant); fi
+tmux new-session -d -s "$session" /bin/bash "$worker" "${worker_args[@]}"
+exec tmux attach-session -t "$session"

@@ -1,0 +1,198 @@
+#!/bin/bash
+set -Eeuo pipefail
+[[ "$EUID" -eq 0 ]] || { echo 'E2 finalization must run as root.' >&2; exit 1; }
+backend=/home/pib/app/pib-backend
+pib_group="$(id -gn pib)"
+[[ -f "$backend/docker-compose.yaml" ]] || { echo 'Pinned backend Compose file missing.' >&2; exit 1; }
+[[ -f /home/pib/app/cerebra/docker-compose.yaml ]] || { echo 'Pinned Cerebra Compose file missing.' >&2; exit 1; }
+[[ -s "$backend/setup/setup_files/pib-eyes-animated.gif" ]] || { echo 'Pinned PIB eyes animation is missing.' >&2; exit 1; }
+hardware_variant="$(/usr/local/lib/pib-e2/pib-e2-read-variant /etc/pib_hardware_variant)"
+printf '%s\n' "$hardware_variant" >/etc/pib_hardware_variant
+
+# The image root must remain searchable by unprivileged services.
+chmod 0755 /
+
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/app/data /home/pib/app/secrets \
+  /home/pib/app/.update /home/pib/app/homeassistant /home/pib/app/matter-server \
+  /home/pib/app/data/ollama /home/pib/programs/notebooks \
+  /home/pib/wav-files /home/pib/.config/pulse
+install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/homeassistant_configuration.yaml" \
+  /home/pib/app/homeassistant/configuration.yaml
+
+# Mirror the stock installer's Trixie Chromium password-store launcher override.
+browser_launcher=/usr/share/applications/x-www-browser.desktop
+[[ -s "$browser_launcher" ]] || { echo 'System x-www-browser desktop launcher is missing.' >&2; exit 1; }
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/.local/share/applications
+install -o pib -g "$pib_group" -m 0644 "$browser_launcher" \
+  /home/pib/.local/share/applications/x-www-browser.desktop
+sed -i 's|^Exec=x-www-browser %U$|Exec=x-www-browser --password-store=basic %U|' \
+  /home/pib/.local/share/applications/x-www-browser.desktop
+grep -qx 'Exec=x-www-browser --password-store=basic %U' \
+  /home/pib/.local/share/applications/x-www-browser.desktop || {
+    echo 'Could not apply the stock Chromium password-store launcher override.' >&2
+    exit 1
+  }
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /home/pib/.local/share/applications
+fi
+
+# Mirror the installer's desktop links/assets and launch Cerebra after autologin.
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/Desktop /home/pib/.local/bin \
+  /home/pib/.config/autostart
+smart_chats="$(python3 - /opt/pib-e2/build-lock.json <<'PY'
+import json, sys
+value = json.load(open(sys.argv[1], encoding='utf-8')).get('smart_chats')
+if value not in ('enabled', 'disabled'):
+    raise SystemExit('build lock has no valid Smart Chats profile')
+print(value)
+PY
+)"
+install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/pib-eyes-animated.gif" \
+  /home/pib/Desktop/pib-eyes-animated.gif
+cat >/home/pib/Desktop/Cerebra.html <<'HTML'
+<!doctype html>
+<html><head><meta http-equiv="refresh" content="0;url=http://localhost"></head>
+<body><a href="http://localhost">Open Cerebra</a></body></html>
+HTML
+cat >/home/pib/Desktop/pib_data.html <<'HTML'
+<!doctype html>
+<html><head><meta http-equiv="refresh" content="0;url=http://localhost:8000"></head>
+<body><a href="http://localhost:8000">Open PIB data</a></body></html>
+HTML
+cat >/home/pib/.local/bin/pib-cerebra-launch <<'LAUNCHER'
+#!/bin/bash
+set -euo pipefail
+url=http://127.0.0.1/
+for _ in $(seq 1 900); do
+  if /usr/bin/curl --silent --fail --output /dev/null "$url"; then
+    exec /usr/bin/chromium --password-store=basic --no-first-run --no-default-browser-check \
+      --user-data-dir="$HOME/.config/chromium-cerebra" --app="$url"
+  fi
+  sleep 1
+done
+logger -t pib-cerebra-launch 'Cerebra did not become ready within 15 minutes.'
+exit 1
+LAUNCHER
+cat >/home/pib/.config/autostart/pib-cerebra.desktop <<'AUTOSTART'
+[Desktop Entry]
+Type=Application
+Name=PIB Cerebra
+Comment=Open Cerebra after desktop login
+Exec=/home/pib/.local/bin/pib-cerebra-launch
+X-GNOME-Autostart-enabled=true
+AUTOSTART
+chown "pib:$pib_group" /home/pib/Desktop/Cerebra.html /home/pib/Desktop/pib_data.html \
+  /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/bin/pib-cerebra-launch \
+  /home/pib/.local/share/applications/x-www-browser.desktop \
+  /home/pib/.config/autostart/pib-cerebra.desktop
+chmod 0644 /home/pib/Desktop/Cerebra.html /home/pib/Desktop/pib_data.html \
+  /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop \
+  /home/pib/.config/autostart/pib-cerebra.desktop
+chmod 0755 /home/pib/.local/bin/pib-cerebra-launch
+printf 'TRYB_URL_PREFIX=https://platform.tryb.ai\n' >"$backend/password.env"
+chown "pib:$pib_group" "$backend/password.env"
+chmod 0640 "$backend/password.env"
+chown "pib:$pib_group" "$backend/ros-audio.env"
+
+install -d -o pib -g "$pib_group" -m 0755 /etc/NetworkManager/dispatcher.d
+chmod 0755 /etc/NetworkManager/dispatcher.d/99-pib-e2-update-ip
+printf '%s\n' "$smart_chats" >/etc/pib_smart_chats
+printf '127.0.0.1\n' >/etc/pib_host_ip
+printf '127.0.0.1\n' >"$backend/pib_api/flask/host_ip.txt"
+chmod 0644 /etc/pib_hardware_variant /etc/pib_smart_chats /etc/pib_host_ip "$backend/pib_api/flask/host_ip.txt"
+
+package_inventory=/etc/pib-e2-build
+install -d -m 0755 "$package_inventory"
+dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' | sort -t $'\t' -k1,1 >"$package_inventory/dpkg-packages.tsv"
+python3 -m pip freeze --all | sort >"$package_inventory/python-packages.txt"
+find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) -print0 \
+  | sort -z | xargs -0 -r sha256sum >"$package_inventory/apt-source-files.sha256"
+[[ -s "$package_inventory/apt-source-files.sha256" ]] || { echo 'APT source inventory is empty.' >&2; exit 1; }
+find /etc/apt/keyrings /etc/apt/trusted.gpg.d /usr/share/keyrings -maxdepth 1 -type f -print0 2>/dev/null \
+  | sort -z | xargs -0 -r sha256sum >"$package_inventory/apt-signing-key-files.sha256"
+if [[ "$smart_chats" == enabled ]]; then
+  install -d -o pib -g "$pib_group" -m 0755 /home/pib/.hermes/profiles
+  [[ -s /var/lib/pib-e2-build-provenance/hermes-install-script.json ]] || {
+    echo 'Hermes installer provenance is missing.' >&2
+    exit 1
+  }
+  install -m 0644 /var/lib/pib-e2-build-provenance/hermes-install-script.json "$package_inventory/hermes-install-script.json"
+fi
+
+PIB_E2_SMART_CHATS="$smart_chats" python3 - /opt/pib-e2/build-lock.json /etc/pib_image_build.json /etc/pib_hardware_variant <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+lock_path, output_path, variant_path = map(Path, sys.argv[1:])
+lock = json.loads(lock_path.read_text(encoding='utf-8'))
+variant = variant_path.read_text(encoding='ascii').strip()
+if lock.get('schema_version') != 1 or lock.get('state') != 'prepared':
+    raise SystemExit('cannot write provenance from an unprepared build lock')
+if variant not in lock.get('variants', []):
+    raise SystemExit('image variant is not included in the build lock')
+provenance = {
+    'schema_version': 1,
+    'run_id': lock['run_id'],
+    'software_version': lock['software_version'],
+    'hardware_variant': variant,
+    'smart_chats': __import__('os').environ['PIB_E2_SMART_CHATS'],
+    'created_at': lock['created_at'],
+    'source_commits': {name: lock['sources'][name]['commit'] for name in ('pib-backend', 'cerebra')},
+    'build_lock_sha256': hashlib.sha256(lock_path.read_bytes()).hexdigest(),
+  'input_manifests': {
+        name: entry['manifest_sha256']
+        for name, entry in lock.items()
+        if isinstance(entry, dict) and 'manifest_sha256' in entry
+    },
+  'build_plan_sha256': hashlib.sha256(Path('/opt/pib-e2/build-plan.json').read_bytes()).hexdigest(),
+  'recipe_manifest_sha256': hashlib.sha256(Path('/opt/pib-e2/recipe-manifest.json').read_bytes()).hexdigest(),
+  'resolved_build_environment': {
+    'dpkg_inventory_path': '/etc/pib-e2-build/dpkg-packages.tsv',
+    'dpkg_inventory_sha256': hashlib.sha256(Path('/etc/pib-e2-build/dpkg-packages.tsv').read_bytes()).hexdigest(),
+    'python_inventory_path': '/etc/pib-e2-build/python-packages.txt',
+    'python_inventory_sha256': hashlib.sha256(Path('/etc/pib-e2-build/python-packages.txt').read_bytes()).hexdigest(),
+    'apt_source_hashes_path': '/etc/pib-e2-build/apt-source-files.sha256',
+    'apt_source_hashes_sha256': hashlib.sha256(Path('/etc/pib-e2-build/apt-source-files.sha256').read_bytes()).hexdigest(),
+    'apt_signing_key_hashes_path': '/etc/pib-e2-build/apt-signing-key-files.sha256',
+    'apt_signing_key_hashes_sha256': hashlib.sha256(Path('/etc/pib-e2-build/apt-signing-key-files.sha256').read_bytes()).hexdigest(),
+  },
+}
+hermes = Path('/etc/pib-e2-build/hermes-install-script.json')
+if hermes.exists():
+    provenance['resolved_build_environment']['hermes_installer_path'] = str(hermes)
+    provenance['resolved_build_environment']['hermes_installer_sha256'] = hashlib.sha256(hermes.read_bytes()).hexdigest()
+output_path.write_text(json.dumps(provenance, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+PY
+chmod 0644 /etc/pib_image_build.json
+
+# sshd StrictModes rejects the user's key when the home directory is root-owned.
+# Normalize the complete image home tree after payload extraction, then restore
+# service-specific ownership below.
+chown -R "pib:$pib_group" /home/pib
+# Ollama runs as its own UID. Let it traverse the app directory to reach its
+# dedicated model store without allowing it to list the PIB application tree.
+chmod o+x /home/pib/app
+chown -R ollama:ollama /home/pib/app/data/ollama/models
+chmod 0750 /home/pib/app/data/ollama/models
+chmod 0700 /home/pib/.ssh
+chmod 0600 /home/pib/.ssh/authorized_keys
+
+systemctl enable docker.service ssh.service ollama.service brickd.service \
+  pib-e2-first-boot.service regenerate_ssh_host_keys.service
+if [[ "$smart_chats" == enabled ]]; then
+  systemctl enable pib-voice-hermes-view.service
+else
+  systemctl disable pib-voice-hermes-view.service >/dev/null 2>&1 || true
+fi
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/.config/systemd/user/default.target.wants
+ln -sfn /usr/lib/systemd/user/pib-e2-audio-defaults.service \
+  /home/pib/.config/systemd/user/default.target.wants/pib-e2-audio-defaults.service
+systemctl disable userconfig.service
+
+if find /etc/ssh -maxdepth 1 -name 'ssh_host_*_key' -print -quit | grep -q .; then
+  echo 'Refusing to ship generated SSH host keys.' >&2
+  exit 1
+fi
+echo 'E2_FINALIZE_PASS'

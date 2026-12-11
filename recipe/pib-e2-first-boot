@@ -1,0 +1,308 @@
+#!/bin/bash
+set -Eeuo pipefail
+umask 022
+
+state=/var/lib/pib-e2-image
+log=/var/log/pib-e2-firstboot.log
+lock=/run/lock/pib-e2-firstboot.lock
+archive=/opt/pib-e2/oci/containers.tar
+manifest=/opt/pib-e2/oci/oci-manifest.tsv
+lock_file=/opt/pib-e2/build-lock.json
+build_plan=/opt/pib-e2/build-plan.json
+recipe_manifest=/opt/pib-e2/recipe-manifest.json
+backend=/home/pib/app/pib-backend
+cerebra=/home/pib/app/cerebra
+override=/etc/pib-e2/docker-compose.offline.yaml
+
+mkdir -p "$state" /run/lock
+exec 9>"$lock"
+flock -n 9 || { echo 'Another E2 first-boot process is active.' >&2; exit 1; }
+exec > >(tee -a "$log") 2>&1
+
+boot_id="$(cat /proc/sys/kernel/random/boot_id)"
+firstboot_start_uptime="$(awk '{print $1}' /proc/uptime)"
+network_evidence="$state/firstboot-network.txt"
+{
+  printf 'boot_id=%s\nfirstboot_start_uptime_seconds=%s\n' "$boot_id" "$firstboot_start_uptime"
+  for interface in eth0 wlan0; do
+    if [[ -d "/sys/class/net/$interface" ]]; then
+      interface_state="$(cat "/sys/class/net/$interface/operstate" 2>/dev/null || echo unknown)"
+      carrier="$(cat "/sys/class/net/$interface/carrier" 2>/dev/null || echo unavailable)"
+      ipv4_count="$(ip -4 -o addr show dev "$interface" scope global 2>/dev/null | wc -l)"
+      printf '%s_state=%s\n%s_carrier=%s\n%s_ipv4_address_count=%s\n' \
+        "$interface" "$interface_state" "$interface" "$carrier" "$interface" "$ipv4_count"
+    else
+      printf '%s_state=missing\n' "$interface"
+    fi
+  done
+  printf 'ipv4_default_route_count=%s\n' "$(ip -4 route show default 2>/dev/null | wc -l)"
+  printf 'wifi_hardware_radio_state=%s\n' "$(nmcli -g WIFI-HW radio all 2>/dev/null || echo unknown)"
+  printf 'wifi_radio_state=%s\n' "$(nmcli -g WIFI radio all 2>/dev/null || echo unknown)"
+  printf 'networkmanager_devices_begin\n'
+  nmcli -t --escape no -f DEVICE,TYPE,STATE device 2>/dev/null || true
+  printf 'networkmanager_devices_end\n'
+} >"$network_evidence"
+
+record_failure() {
+  local exit_code="$1" reason="$2" temporary="$state/firstboot-failed.tmp.$$"
+  {
+    printf 'result=FAIL\nexit_code=%s\ntime=%s\nboot_id=%s\nreason=%s\n' \
+      "$exit_code" "$(date --iso-8601=seconds)" "$boot_id" "$reason"
+  } >"$temporary"
+  mv -f -- "$temporary" "$state/firstboot-failed"
+}
+fail() {
+  local reason="$*"
+  echo "E2 first boot failed: $reason" >&2
+  record_failure 1 "$reason"
+  exit 1
+}
+on_error() {
+  local exit_code=$? failed_command="$BASH_COMMAND"
+  echo "E2 first boot command failed with exit $exit_code: $failed_command" >&2
+  record_failure "$exit_code" "unexpected command failure: $failed_command"
+  exit "$exit_code"
+}
+trap on_error ERR
+
+[[ "$EUID" -eq 0 ]] || fail 'Must run as root.'
+[[ ! -e "$state/firstboot-complete" ]] || exit 0
+[[ -s "$lock_file" ]] || fail 'Prepared build lock is missing.'
+if ! (cd /opt/pib-e2 && sha256sum --check --status build-lock.json.sha256 build-plan.json.sha256 recipe-manifest.json.sha256); then
+  fail 'Embedded build lock or build-plan checksum is invalid.'
+fi
+lock_values="$(python3 - "$lock_file" "$build_plan" "$recipe_manifest" "$0" <<'PY'
+import hashlib
+import json, re, sys
+from pathlib import Path
+lock=json.load(open(sys.argv[1], encoding='utf-8'))
+plan=json.load(open(sys.argv[2], encoding='utf-8'))
+recipe=json.load(open(sys.argv[3], encoding='utf-8'))
+if lock.get('schema_version') != 1 or lock.get('state') != 'prepared':
+    raise SystemExit('build lock is not prepared')
+if hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest() != lock.get('build_plan', {}).get('manifest_sha256'):
+    raise SystemExit('build plan does not match the prepared lock')
+if hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest() != lock.get('recipe', {}).get('files_manifest_sha256'):
+    raise SystemExit('frozen recipe manifest does not match the prepared lock')
+if hashlib.sha256(Path(sys.argv[4]).read_bytes()).hexdigest() != plan.get('target_first_boot', {}).get('first_boot_recipe_sha256'):
+    raise SystemExit('installed first-boot script does not match the prepared build plan')
+if plan.get('target_first_boot', {}).get('package_install_or_upgrade') is not False or plan.get('target_first_boot', {}).get('docker_pull_or_build') is not False or plan.get('target_first_boot', {}).get('network_required_for_local_readiness') is not False:
+    raise SystemExit('build plan does not allow network-independent first boot')
+variant=open('/etc/pib_hardware_variant', encoding='ascii').read().strip()
+if variant not in lock.get('variants', []):
+    raise SystemExit('configured hardware variant is not in the lock')
+model=lock.get('ollama', {}).get('derived_model', '')
+if not re.fullmatch(r'[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+', model) or '..' in model.split('/'):
+    raise SystemExit('derived model ref is malformed')
+print(lock['run_id'])
+print(lock['software_version'])
+print(model)
+profile=lock.get('smart_chats')
+if profile not in ('enabled', 'disabled'):
+    raise SystemExit('build lock has no valid Smart Chats profile')
+if plan.get('smart_chats') != profile:
+    raise SystemExit('build plan Smart Chats profile does not match the build lock')
+print(profile)
+PY
+)" || fail 'Could not read the prepared build lock.'
+mapfile -t locked_values <<<"$lock_values"
+build_run_id="${locked_values[0]}"
+software_version="${locked_values[1]}"
+derived_model="${locked_values[2]}"
+smart_chats="${locked_values[3]}"
+[[ -f "$backend/docker-compose.yaml" && -f "$cerebra/docker-compose.yaml" ]] || fail 'Pinned Compose sources are missing.'
+[[ -s "$archive" && -s "$manifest" ]] || fail 'Pinned Docker image archive or manifest is missing.'
+python3 - "$manifest" <<'PY' || fail 'Pinned OCI manifest has an invalid row format or image identity.'
+import re, sys
+path=sys.argv[1]
+seen=set()
+with open(path, encoding='utf-8') as stream:
+    for number, line in enumerate(stream, 1):
+        fields=line.rstrip('\n').split('\t')
+        if len(fields) != 4:
+            raise SystemExit(f'OCI manifest line {number}: expected 4 tab-separated fields, found {len(fields)}')
+        image_ref, registry_digest, image_id, platform=fields
+        if not image_ref or any(ch.isspace() for ch in image_ref) or image_ref in seen:
+            raise SystemExit(f'OCI manifest line {number}: invalid or duplicate image reference')
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', registry_digest):
+            raise SystemExit(f'OCI manifest line {number}: invalid registry digest')
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
+            raise SystemExit(f'OCI manifest line {number}: invalid image ID')
+        if platform != 'linux/arm64':
+            raise SystemExit(f'OCI manifest line {number}: unexpected platform {platform!r}')
+        seen.add(image_ref)
+if not seen:
+    raise SystemExit('OCI manifest contains no image rows')
+print(f'OCI manifest validated: {len(seen)} linux/arm64 images')
+PY
+[[ -x /usr/local/bin/ollama ]] || fail 'Pinned local Ollama runtime binary is missing or not executable.'
+[[ -d /usr/local/lib/ollama ]] || fail 'Pinned local Ollama runtime libraries are missing.'
+model_name="${derived_model%:*}"
+model_tag="${derived_model##*:}"
+model_store=/home/pib/app/data/ollama/models
+if [[ "$model_name" == */* ]]; then
+  legacy_model_manifest="$model_store/manifests/registry.ollama.ai/$model_name/$model_tag"
+  modern_model_manifest="$model_store/manifests-v2/ollama.com/$model_name/$model_tag"
+else
+  legacy_model_manifest="$model_store/manifests/registry.ollama.ai/library/$model_name/$model_tag"
+  modern_model_manifest="$model_store/manifests-v2/ollama.com/library/$model_name/$model_tag"
+fi
+if [[ -s "$legacy_model_manifest" ]]; then
+  model_manifest="$legacy_model_manifest"
+  model_manifest_format=legacy
+elif [[ -s "$modern_model_manifest" ]]; then
+  model_manifest="$modern_model_manifest"
+  model_manifest_format=v2
+else
+  fail "Local model $derived_model is missing; checked $legacy_model_manifest and $modern_model_manifest."
+fi
+echo "Local model manifest found: $derived_model format=$model_manifest_format path=$model_manifest"
+
+echo "Starting offline E2 first boot at $(date --iso-8601=seconds)"
+systemctl start docker.service ollama.service
+
+wait_for() {
+  local description="$1" command="$2" timeout="$3" elapsed=0
+  while (( elapsed < timeout )); do
+    if eval "$command"; then return 0; fi
+    sleep 3
+    elapsed=$((elapsed + 3))
+  done
+  fail "Timed out waiting for $description."
+}
+
+wait_for 'Docker' 'systemctl is-active --quiet docker.service' 180
+wait_for 'Ollama API' 'curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null' 180
+
+docker_storage_driver="$(docker info --format '{{.Driver}}')" || fail 'Could not read the Docker storage driver.'
+[[ "$docker_storage_driver" == overlay2 ]] || fail "Expected the classic overlay2 image store, found $docker_storage_driver."
+echo "Docker storage driver verified: $docker_storage_driver"
+
+need_load=0
+invalid_images=()
+while IFS=$'\t' read -r image_ref _digest image_id platform; do
+  [[ -n "$image_ref" ]] || continue
+  image_metadata="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref" 2>/dev/null || true)"
+  if [[ "$image_metadata" != "$image_id $platform" ]]; then
+    echo "OCI_IMAGE_METADATA=FAIL image=$image_ref expected_id=$image_id expected_platform=$platform actual=${image_metadata:-missing}"
+    need_load=1
+    [[ -z "$image_metadata" ]] || invalid_images+=("$image_ref")
+    continue
+  fi
+  if ! probe_id="$(docker create --pull=never --entrypoint /bin/true "$image_ref" 2>&1)"; then
+    echo "OCI_IMAGE_ROOTFS_PROBE=FAIL image=$image_ref error=$probe_id"
+    need_load=1
+    invalid_images+=("$image_ref")
+    continue
+  fi
+  docker rm "$probe_id" >/dev/null
+  echo "OCI_IMAGE_ROOTFS_PROBE=PASS image=$image_ref"
+done <"$manifest"
+
+if (( need_load )); then
+  if (( ${#invalid_images[@]} > 0 )); then
+    for project in pib-backend cerebra; do
+      mapfile -t project_containers < <(docker ps -aq --filter "label=com.docker.compose.project=$project")
+      if (( ${#project_containers[@]} > 0 )); then
+        echo "Removing incomplete $project containers before replacing unusable image registrations."
+        docker rm -f "${project_containers[@]}" >/dev/null || fail "Could not remove incomplete $project containers"
+      fi
+    done
+  fi
+  for image_ref in "${invalid_images[@]}"; do
+    echo "Removing unusable local image registration before archive import: $image_ref"
+    docker image rm "$image_ref" >/dev/null || fail "Could not remove unusable image registration for $image_ref"
+  done
+  echo 'Importing the pinned local OCI archive; Docker pull is disabled for this boot.'
+  docker load --input "$archive"
+fi
+
+while IFS=$'\t' read -r image_ref _digest image_id platform; do
+  [[ -n "$image_ref" ]] || continue
+  image_metadata="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref" 2>/dev/null || true)"
+  [[ "$image_metadata" == "$image_id $platform" ]] || fail "Pinned image identity/platform verification failed for $image_ref: ${image_metadata:-missing}"
+  if ! probe_id="$(docker create --pull=never --entrypoint /bin/true "$image_ref" 2>&1)"; then
+    fail "Pinned image rootfs probe failed for $image_ref: $probe_id"
+  fi
+  docker rm "$probe_id" >/dev/null
+  case "$image_ref" in
+    ghcr.io/home-assistant/home-assistant:e2-*|ghcr.io/home-assistant-libs/python-matter-server:e2-*)
+      repository="${image_ref%:*}"
+      docker image tag "$image_ref" "$repository:stable"
+      ;;
+  esac
+done <"$manifest"
+
+export PIB_IMAGE_TAG="$software_version"
+export APP_VERSION="$software_version"
+PIB_HARDWARE_VARIANT="$(/usr/local/lib/pib-e2/pib-e2-read-variant /etc/pib_hardware_variant)"
+export PIB_HARDWARE_VARIANT
+if [[ "$smart_chats" == enabled ]]; then PIB_SMART_CHATS=1; else PIB_SMART_CHATS=0; fi
+export PIB_SMART_CHATS
+backend_compose=(docker compose --project-directory "$backend" --project-name pib-backend -f "$backend/docker-compose.yaml" -f "$override" --profile all)
+if [[ "$smart_chats" == enabled ]]; then backend_compose+=(--profile hermes); fi
+cerebra_compose=(docker compose --project-directory "$cerebra" --project-name cerebra -f "$cerebra/docker-compose.yaml")
+
+echo 'Starting pinned PIB and Cerebra containers with --no-build --pull never.'
+"${backend_compose[@]}" up -d --no-build --pull never
+"${cerebra_compose[@]}" up -d --no-build --pull never
+
+expected_backend="$("${backend_compose[@]}" config --services | sort)"
+expected_cerebra="$("${cerebra_compose[@]}" config --services | sort)"
+elapsed=0
+while (( elapsed < 900 )); do
+  running_backend="$("${backend_compose[@]}" ps --services --status running | sort)"
+  running_cerebra="$("${cerebra_compose[@]}" ps --services --status running | sort)"
+  if [[ "$running_backend" == "$expected_backend" && "$running_cerebra" == "$expected_cerebra" ]]; then break; fi
+  sleep 10
+  elapsed=$((elapsed + 10))
+done
+[[ "$running_backend" == "$expected_backend" ]] || { "${backend_compose[@]}" ps; fail 'Not all pinned backend services are running.'; }
+[[ "$running_cerebra" == "$expected_cerebra" ]] || { "${cerebra_compose[@]}" ps; fail 'Cerebra service is not running.'; }
+
+# Match the installer acceptance check after bringing up Docker. The pinned
+# helper itself reports and skips the missing voice container in direct-LLM mode.
+echo 'Running the pinned installer voice health check.'
+bash "$backend/setup/installation_scripts/voice_healthcheck.sh"
+
+# Stock installation provides Marimo as a ready host service.
+wait_for 'Marimo notebook service' 'curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:2718/' 180
+
+wait_for 'Cerebra local web UI' 'curl -fsS --max-time 5 http://127.0.0.1/ >/dev/null' 180
+wait_for 'Flask API after database migration' 'curl -fsS --max-time 5 http://127.0.0.1:5000/host-ip >/dev/null' 900
+wait_for 'local model generation' "curl -fsS --max-time 300 http://127.0.0.1:11434/api/generate -H 'Content-Type: application/json' -d '{\"model\":\"$derived_model\",\"prompt\":\"Reply with READY.\",\"stream\":false}' | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"response\"].strip())' | grep -q ." 900
+
+recovery_smart_chats=0
+[[ "$smart_chats" == enabled ]] && recovery_smart_chats=1
+if [[ -x /home/pib/app/.update/deployment_recovery.py && -s /etc/systemd/system/pib-deployment-recovery.service ]]; then
+  echo 'Recording the verified Compose deployment for subsequent-boot recovery.'
+  recovery_backend_config="$(mktemp /run/pib-e2-deployment-backend.XXXXXX)"
+  recovery_cerebra_config="$(mktemp /run/pib-e2-deployment-cerebra.XXXXXX)"
+  trap 'rm -f -- "$recovery_backend_config" "$recovery_cerebra_config"' EXIT
+  "${backend_compose[@]}" config --format json >"$recovery_backend_config"
+  "${cerebra_compose[@]}" config --format json >"$recovery_cerebra_config"
+  chown pib "$recovery_backend_config" "$recovery_cerebra_config"
+  chmod 0600 "$recovery_backend_config" "$recovery_cerebra_config"
+  runuser --user=pib -- /usr/bin/env \
+    PIB_UPDATE_DIR=/home/pib/app/.update \
+    PIB_IMAGE_TAG="$software_version" APP_VERSION="$software_version" \
+    PIB_HARDWARE_VARIANT="$PIB_HARDWARE_VARIANT" PIB_SMART_CHATS="$recovery_smart_chats" \
+    /usr/bin/python3 /home/pib/app/.update/deployment_recovery.py record \
+    --backend-tag "$software_version" --cerebra-tag "$software_version" \
+    --backend-version "$software_version" --cerebra-version "$software_version" \
+    --hardware-variant "$PIB_HARDWARE_VARIANT" --smart-chats "$recovery_smart_chats" \
+    --backend-compose-config "$recovery_backend_config" --cerebra-compose-config "$recovery_cerebra_config"
+  rm -f -- "$recovery_backend_config" "$recovery_cerebra_config"
+  trap - EXIT
+  systemctl enable pib-deployment-recovery.service
+else
+  echo 'This pinned release has no deployment-recovery service; continuing without it.'
+fi
+
+ready_uptime="$(awk '{print $1}' /proc/uptime)"
+firstboot_elapsed="$(awk -v start="$firstboot_start_uptime" -v end="$ready_uptime" 'BEGIN { printf "%.3f", end - start }')"
+printf 'ready %s\nboot_id=%s\nready_uptime_seconds=%s\nfirstboot_script_elapsed_seconds=%s\n' \
+  "$(date --iso-8601=seconds)" "$boot_id" "$ready_uptime" "$firstboot_elapsed" \
+  >"$state/firstboot-complete"
+rm -f "$state/firstboot-failed" || true
+echo "E2_FIRSTBOOT_READY run_id=$build_run_id version=$software_version boot_id=$boot_id ready_uptime_seconds=$ready_uptime firstboot_script_elapsed_seconds=$firstboot_elapsed"

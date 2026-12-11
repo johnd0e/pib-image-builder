@@ -1,0 +1,51 @@
+FROM @@BASE_IMAGE@@
+TO @@RAW_IMAGE@@
+PUMP 40G
+
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-apt-diagnostics /usr/local/sbin/pib-e2-apt-diagnostics
+
+RUN /usr/local/sbin/pib-e2-apt-diagnostics run bootstrap-update apt-get update
+RUN /usr/local/sbin/pib-e2-apt-diagnostics run bootstrap-packages env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd curl ca-certificates gnupg
+RUN mkdir -p /opt/pib-e2/oci /etc/pib-e2 /usr/local/lib/pib-e2
+
+INSTALL 644 @@PAYLOAD_ARCHIVE@@ /opt/pib-e2/application-payload.tar.zst
+INSTALL 644 @@CONTAINERS_ARCHIVE@@ /opt/pib-e2/oci/containers.tar
+INSTALL 644 @@CONTAINERS_MANIFEST@@ /opt/pib-e2/oci/oci-manifest.tsv
+INSTALL 644 @@ASSET_MANIFEST@@ /opt/pib-e2/assets-manifest.json
+INSTALL 644 @@OLLAMA_MANIFEST@@ /opt/pib-e2/ollama-manifest.json
+INSTALL 644 @@BUILD_LOCK@@ /opt/pib-e2/build-lock.json
+INSTALL 644 @@BUILD_LOCK_SHA@@ /opt/pib-e2/build-lock.json.sha256
+INSTALL 644 @@BUILD_PLAN@@ /opt/pib-e2/build-plan.json
+INSTALL 644 @@BUILD_PLAN_SHA@@ /opt/pib-e2/build-plan.json.sha256
+INSTALL 644 @@RECIPE_MANIFEST@@ /opt/pib-e2/recipe-manifest.json
+INSTALL 644 @@RECIPE_MANIFEST_SHA@@ /opt/pib-e2/recipe-manifest.json.sha256
+INSTALL 644 @@VARIANT_FILE@@ /opt/pib-e2/hardware-variant
+INSTALL 644 @@AUTHORIZED_KEYS@@ /opt/pib-e2/authorized_keys
+INSTALL 600 @@PASSWORD_HASH@@ /opt/pib-e2/pib-password-hash
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-os-packages /usr/local/sbin/pib-e2-os-packages
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-configure-base /usr/local/sbin/pib-e2-configure-base
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-read-variant /usr/local/lib/pib-e2/pib-e2-read-variant
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-build-apps /usr/local/sbin/pib-e2-build-apps
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-install-parity-services /usr/local/sbin/pib-e2-install-parity-services
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-finalize /usr/local/sbin/pib-e2-finalize
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-first-boot /usr/local/sbin/pib-e2-first-boot
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-enable-wifi-radio-first-boot /usr/local/sbin/pib-e2-enable-wifi-radio-first-boot
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-audio-defaults /usr/local/bin/pib-e2-audio-defaults
+INSTALL 755 @@RECIPE_DIR@@/99-pib-e2-update-ip /etc/NetworkManager/dispatcher.d/99-pib-e2-update-ip
+INSTALL 644 @@RECIPE_DIR@@/pib-e2-first-boot.service /etc/systemd/system/pib-e2-first-boot.service
+INSTALL 644 @@RECIPE_DIR@@/pib-e2-wifi-radio-first-boot.service /etc/systemd/system/pib-e2-wifi-radio-first-boot.service
+INSTALL 644 @@RECIPE_DIR@@/pib-e2-ollama.service /etc/systemd/system/ollama.service
+INSTALL 644 @@RECIPE_DIR@@/pib-voice-hermes-view.service /etc/systemd/system/pib-voice-hermes-view.service
+INSTALL 644 @@RECIPE_DIR@@/pib-e2-audio-defaults.service /usr/lib/systemd/user/pib-e2-audio-defaults.service
+INSTALL 644 @@RECIPE_DIR@@/docker-compose.offline.yaml /etc/pib-e2/docker-compose.offline.yaml
+
+RUN /usr/local/sbin/pib-e2-os-packages
+RUN /usr/local/sbin/pib-e2-configure-base
+RUN tar --zstd -xf /opt/pib-e2/application-payload.tar.zst -C /
+RUN /usr/local/sbin/pib-e2-build-apps
+RUN /usr/local/sbin/pib-e2-install-parity-services
+RUN /usr/local/sbin/pib-e2-finalize
+RUN rm -f /opt/pib-e2/application-payload.tar.zst
+RUN apt-get clean
+RUN rm -rf /var/lib/apt/lists/*
+RUN systemctl enable docker.service ssh.service ollama.service brickd.service pib-e2-first-boot.service pib-e2-wifi-radio-first-boot.service regenerate_ssh_host_keys.service

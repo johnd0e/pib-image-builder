@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Upload a verified JSON manifest asset without editing release metadata."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+
+def fail(message: str) -> "NoReturn":
+    raise SystemExit(f"Release manifest upload failed: {message}")
+
+
+def request(method: str, url: str, token: str, data: bytes | None = None, content_type: str = "application/vnd.github+json"):
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": content_type,
+        "User-Agent": "pib-image-builder-release-manifest",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as error:
+        message = error.read().decode("utf-8", errors="replace")[:1200]
+        return error.code, message
+
+
+def main() -> None:
+    if len(sys.argv) != 3:
+        fail("Usage: publish-release-manifest.py TAG MANIFEST_PATH")
+    tag, manifest_path = sys.argv[1:]
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        fail("only stable vX.Y.Z releases are supported")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not repo or not token:
+        fail("GITHUB_REPOSITORY and GITHUB_TOKEN are required")
+    path = Path(manifest_path)
+    if not path.is_file() or path.stat().st_size > 1024 * 1024:
+        fail("manifest is missing or larger than 1 MiB")
+    content = path.read_bytes()
+    try:
+        manifest = json.loads(content)
+    except json.JSONDecodeError as error:
+        fail(f"manifest JSON is invalid: {error}")
+    # The release tag is checked below, after loading the release object.
+    if manifest.get("repository") != repo:
+        fail("manifest repository does not match the workflow target")
+    if not manifest.get("images") or any(item.get("build_preflight") != "PASS" for item in manifest["images"]):
+        fail("manifest has no verified images")
+
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+    repo_path = urllib.parse.quote(repo, safe="/")
+    tag_path = urllib.parse.quote(tag, safe="")
+    status, release = request("GET", f"{api}/repos/{repo_path}/releases/tags/{tag_path}", token)
+    if status != 200 or release.get("draft") or release.get("prerelease"):
+        fail(f"target must be an existing published stable release: HTTP {status} {release}")
+    if release.get("tag_name") != tag or not release.get("upload_url"):
+        fail("GitHub release response does not match the requested tag or lacks an asset upload URL")
+    if manifest.get("software_version") != tag:
+        fail("manifest version does not match the target release tag")
+
+    run_id = os.environ.get("GITHUB_RUN_ID", "unknown")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    name = f"pib-image-manifest-{tag}-run-{run_id}-attempt-{attempt}.json"
+    upload_base = release["upload_url"].split("{", 1)[0]
+    upload_url = f"{upload_base}?{urllib.parse.urlencode({'name': name})}"
+    status, asset = request("POST", upload_url, token, data=content, content_type="application/octet-stream")
+    if status not in (200, 201) or not isinstance(asset, dict) or asset.get("state") != "uploaded" or asset.get("size") != len(content):
+        fail(f"GitHub did not confirm a complete asset upload: HTTP {status} {asset}")
+    print(f"PIB_RELEASE_MANIFEST_UPLOAD=PASS tag={tag} name={name} bytes={len(content)} url={asset.get('browser_download_url', '')}")
+    print("PIB_RELEASE_METADATA_EDITED=NO")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,92 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+die() { echo "E2 standard-installer parity setup failed: $*" >&2; exit 1; }
+[[ "$EUID" -eq 0 ]] || die 'Must run as root in the image build.'
+pib_group="$(id -gn pib 2>/dev/null)" || die 'The pib account is missing from the target image.'
+[[ -n "$pib_group" ]] || die 'The pib account has no primary group.'
+backend=/home/pib/app/pib-backend
+files=(
+  docker_cleaner.service
+  pib-update.service pib-update.path
+  pib-update-check.service pib-update-check.path
+  pib-display-web.service pib-display-web.path
+  pib-marimo.service
+)
+for name in "${files[@]}"; do
+  source="$backend/setup/setup_files/$name"
+  [[ -s "$source" ]] || die "Pinned installer unit is missing: $name"
+  install -o root -g root -m 0644 "$source" "/etc/systemd/system/$name"
+done
+recovery_unit="$backend/setup/setup_files/pib-deployment-recovery.service"
+recovery_helper="$backend/setup/deployment_recovery.py"
+install -d -o pib -g "$pib_group" -m 2770 /home/pib/app/.update
+if [[ -s "$recovery_unit" && -s "$recovery_helper" ]]; then
+  recovery_unit_source="$(mktemp /tmp/pib-e2-deployment-recovery.XXXXXX)"
+  python3 - "$recovery_unit" "$recovery_unit_source" "$pib_group" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1])
+destination = Path(sys.argv[2])
+pib_group = sys.argv[3]
+lines = source.read_text(encoding='utf-8').splitlines()
+normalized = []
+after_count = 0
+for line in lines:
+    if line == 'Group=pib' and pib_group != 'pib':
+        line = f'Group={pib_group}'
+        print(f'Normalized invalid Group=pib to Group={pib_group}.')
+    if line.startswith('After='):
+        after_count += 1
+        dependencies = line.split('=', 1)[1].split()
+        for dependency in ('docker_cleaner.service', 'pib-e2-first-boot.service'):
+            if dependency not in dependencies:
+                dependencies.append(dependency)
+        line = 'After=' + ' '.join(dependencies)
+    normalized.append(line)
+if after_count != 1:
+    raise SystemExit('Expected exactly one After= line in pinned deployment-recovery unit.')
+destination.write_text('\n'.join(normalized) + '\n', encoding='utf-8')
+PY
+  install -o root -g root -m 0644 "$recovery_unit_source" /etc/systemd/system/pib-deployment-recovery.service
+  rm -f -- "$recovery_unit_source"
+  install -o pib -g "$pib_group" -m 0750 "$recovery_helper" /home/pib/app/.update/deployment_recovery.py
+  recovery_installed=1
+else
+  recovery_installed=0
+  echo 'Pinned backend release has no deployment-recovery integration; omitting it.'
+fi
+
+install -o root -g root -m 0755 "$backend/setup/setup_files/pib-update-watchdog.sh" \
+  /usr/local/sbin/pib-update-watchdog
+marker_tmp="$(mktemp /tmp/pib-e2-update-service.XXXXXX)"
+printf '{"schemaVersion":1,"installedAt":"%s","runner":"%s","updateCheck":true,"units":["pib-update.path","pib-update.service","pib-update-check.path","pib-update-check.service"]}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$backend/setup/update_runner.sh" >"$marker_tmp"
+install -o pib -g "$pib_group" -m 0664 "$marker_tmp" /home/pib/app/.update/service.json
+rm -f -- "$marker_tmp"
+printf '%s\n' 'pib ALL=(root) NOPASSWD: /usr/local/sbin/pib-update-watchdog' \
+  >/etc/sudoers.d/pib-update-watchdog
+chown root:root /etc/sudoers.d/pib-update-watchdog
+chmod 0440 /etc/sudoers.d/pib-update-watchdog
+visudo -c -f /etc/sudoers.d/pib-update-watchdog >/dev/null || die 'Restricted watchdog sudo rule is invalid.'
+rm -f /etc/sudoers.d/010_pib-nopasswd
+
+install -d -m 0755 /etc/udev/rules.d
+printf '%s\n' 'SUBSYSTEM=="usb", ATTRS{idVendor}=="03e7", MODE="0666"' \
+  >/etc/udev/rules.d/80-movidius.rules
+
+install -d -m 0755 /home/pib/programs/notebooks
+chmod 0777 /home/pib/programs/notebooks
+python3 -m marimo --version >/dev/null || die 'Marimo is not importable in the target Python environment.'
+
+systemctl daemon-reload
+systemctl enable docker_cleaner.service pib-update.path pib-update-check.path \
+  pib-display-web.path pib-marimo.service
+if (( recovery_installed )); then systemctl disable pib-deployment-recovery.service >/dev/null 2>&1 || true; fi
+if [[ "$(cat /etc/pib_smart_chats)" == enabled ]]; then
+  systemctl enable pib-voice-hermes-view.service
+else
+  systemctl disable pib-voice-hermes-view.service >/dev/null 2>&1 || true
+fi
+echo 'E2_INSTALLER_PARITY_SERVICES_PASS'

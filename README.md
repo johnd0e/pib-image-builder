@@ -1,0 +1,69 @@
+# PIB Image Builder
+
+Reproducible, on-demand Raspberry Pi image builds on a self-hosted Linux runner. This repository contains the operator scripts, tag-triggered GitHub Actions workflow, release-manifest tooling, and an agent skill for setting up or moving a runner.
+
+## What this repository does
+
+- On a published `vX.Y.Z` GitHub Release, asks a compatible, already-prepared PIB build host to build the configured default variant (`pib5edu`).
+- Verifies the image against the prepared run status and provenance, then uploads one JSON manifest asset to that existing release.
+- Leaves the release title and description untouched. The manifest records the image filename, compressed size and SHA-256, extracted image size and SHA-256, variant, source revisions, build run, and checks.
+- Allows an operator to start a build for any supported variant or `all` from **Actions → PIB image builder → Run workflow**.
+
+GitHub Releases cannot host the full multi-gigabyte image used here. The manifest therefore names the image file and records its integrity metadata; it does not pretend the image itself is downloadable from GitHub. A separate image host can be added later without changing the build record format.
+
+## Host requirements
+
+The Actions runner registration scripts support Linux x86-64 and ARM64. The **PIB image build** currently requires the prepared ARM64 Linux build environment and the PIB E2 recipe: Docker, QEMU/binfmt, loop devices, `kpartx`, PIMOD, PiShrink, the immutable run inputs and the guarded privilege wrapper. The build workflow expects the runner account `pib` because the current privilege wrapper enforces that account. It is not a generic build on any arbitrary computer. See [the host guide](docs/host-setup.md).
+
+The workflow uses a dedicated label (`pib-e2-image-builder`) so it does not consume the existing `pib-image` runner registration. The second runner must use a separate installation directory and separate systemd unit. Never configure a second runner into the existing runner directory. The cloned repository supplies the recipe in `$GITHUB_WORKSPACE/recipe`; prepared run inputs and the guarded wrapper remain on the host's NVMe.
+
+## Add a second runner
+
+On the compatible Linux host, as the account that will own the runner:
+
+```bash
+./scripts/register-runner.sh \
+  --url https://github.com/OWNER/REPOSITORY \
+  --name pib-image-builder-demo \
+  --labels pib-e2-image-builder
+```
+
+The script downloads the official runner for the host architecture, checks its published SHA-256, and prompts GitHub's `config.sh` interactively for the short-lived registration token. It never accepts a token as a command-line argument. It creates a new runner directory and systemd service without removing or changing any other runner.
+
+## Move an existing runner
+
+To move an existing installation to another repository, group, name, or labels, run:
+
+```bash
+./scripts/transfer-runner.sh \
+  --directory "$HOME/actions-runner" \
+  --url https://github.com/NEW_OWNER/NEW_REPOSITORY \
+  --name NEW_RUNNER_NAME \
+  --labels pib-e2-image-builder
+```
+
+This is a destructive registration change: it stops and uninstalls that directory's service, removes its current GitHub registration, then registers and starts the new one. It asks for an exact confirmation before removing anything. The removal token is read without echo and passed briefly to the official `config.sh --token` interface because GitHub's removal command has no stdin token option; the registration token is entered at the configuration prompt. Neither token is written to a file or log. It does not touch other runner directories. If registration fails after removal, the old registration is gone; follow the recovery instructions in [the runner guide](docs/runner-operations.md).
+
+## Release workflow
+
+Create a GitHub Release with a stable `vX.Y.Z` tag. Publishing the release triggers the build. The workflow currently selects `pib5edu` for this release path. Its runner calls the checked-out recipe at `$GITHUB_WORKSPACE/recipe/pib-e2-ci-build`, validates the resulting candidate and uploads a single `pib-image-manifest-*.json` asset. It makes no release-edit API call, so existing release notes are preserved exactly.
+
+Manual dispatch accepts a prepared run ID and any variant in that run (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). The optional manifest upload targets an already-existing release; dispatch does not create a release or rewrite its description.
+
+The one-variant release default is a deliberate current setting. The manifest schema and workflow support multiple variants in one build record, so the release selector can expand later without introducing one manifest per variant.
+
+## Agent setup guidance
+
+See [`skills/pib-image-builder-runner/SKILL.md`](skills/pib-image-builder-runner/SKILL.md) for the agent workflow. It requires the agent to verify the machine, use a visible terminal for interactive tokens and sudo prompts, preserve logs, avoid duplicate runner registrations, and report verified state rather than assuming a process launch succeeded.
+
+## Security
+
+- Never run self-hosted jobs for `pull_request` from untrusted forks.
+- Keep runner registration and removal tokens out of saved scripts, logs, chat, and repository secrets. The transfer helper must pass GitHub's short-lived removal token through the official `config.sh --token` argument; that token may briefly be visible in the host process list while removal runs.
+- The release workflow needs only `contents: write` to upload the manifest asset. It does not need to modify release metadata.
+- Restrict who can publish release tags and access the self-hosted runner host.
+- Keep image data and prepared inputs on the build host; do not commit generated images or credentials.
+
+## License
+
+GNU Affero General Public License v3.0. See [LICENSE](LICENSE).

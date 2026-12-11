@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+die() { echo "E2 release marking failed: $*" >&2; exit 1; }
+[[ $# == 1 ]] || die 'Usage: pib-e2-mark-release-ready RUN_ID'
+run_id=$1
+[[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'malformed run ID'
+[[ "$(id -un)" == pib ]] || die 'must run as pib'
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'Pi must be booted from the NVMe root'
+run_dir="/home/pib/e2-stage/runs/$run_id"
+lock="$run_dir/build-lock.json"
+[[ -f "$lock" ]] || die "prepared run lock is missing: $lock"
+bash "$run_dir/recipe/pib-e2-validate-build-lock" "$lock"
+version="$(python3 - "$lock" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+version = lock.get("software_version", "")
+if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
+    raise SystemExit("release-ready runs require a stable vX.Y.Z version")
+sources = lock.get("sources", {})
+if lock.get("release_match") != "same_tag_in_both_repositories" or any(
+    sources.get(name, {}).get("tag") != version for name in ("pib-backend", "cerebra")
+):
+    raise SystemExit("run backend and Cerebra tags must match the stable software version")
+if "pib5edu" not in lock.get("variants", []):
+    raise SystemExit("release-ready runs must contain the automatic pib5edu release image")
+print(version)
+PY
+)"
+releases_dir=/home/pib/e2-stage/releases
+marker="$releases_dir/$version.run"
+mkdir -p -- "$releases_dir"
+exec 9>/home/pib/e2-stage/.release-ready.lock
+flock -x 9
+if [[ -e "$marker" ]]; then
+  existing=$(<"$marker")
+  [[ "$existing" == "$run_id" ]] || die "$version is already mapped to $existing; refusing to replace the release selection"
+  printf 'RELEASE_READY_ALREADY_SET version=%s run_id=%s\n' "$version" "$run_id"
+  exit 0
+fi
+temporary="$(mktemp "$releases_dir/.${version}.run.XXXXXX")"
+trap 'rm -f -- "$temporary"' EXIT
+printf '%s\n' "$run_id" >"$temporary"
+chmod 600 "$temporary"
+mv -- "$temporary" "$marker"
+trap - EXIT
+printf 'RELEASE_READY_SET version=%s run_id=%s marker=%s\n' "$version" "$run_id" "$marker"

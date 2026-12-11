@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: sudo bash pib-e2-bootstrap-runner --expected-root-partuuid PARTUUID
+
+Guarded, idempotent setup for the PIB image runner on the Pi's internal NVMe.
+It installs host tools, pinned PIMOD and PiShrink, and creates missing E2 data
+directories. Existing build data and mismatched tool installations are kept.
+EOF
+}
+die() { echo "E2 runner bootstrap refused: $*" >&2; exit 1; }
+
+expected_partuuid=''
+while (($#)); do
+  case "$1" in
+    --expected-root-partuuid)
+      (($# >= 2)) || { usage; exit 2; }
+      expected_partuuid="$2"
+      shift 2
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *) usage; die "unknown argument: $1" ;;
+  esac
+done
+
+[[ "$EUID" -eq 0 ]] || die 'run this command through sudo'
+[[ "$expected_partuuid" =~ ^[[:xdigit:]]{4,}-[[:xdigit:]-]+$ ]] || { usage; die 'an explicit root PARTUUID is required'; }
+[[ "$(uname -m)" == aarch64 ]] || die "host architecture is $(uname -m), expected aarch64"
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" == '/dev/nvme0n1p2' ]] || die "root is $root_source, expected /dev/nvme0n1p2"
+root_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
+[[ "$root_partuuid" == "$expected_partuuid" ]] || die "root PARTUUID is $root_partuuid, expected $expected_partuuid"
+readonly data_root='/var/lib/pib-image-build/e2'
+data_mount="$(findmnt -nro SOURCE --target /var/lib/pib-image-build 2>/dev/null || true)"
+[[ -z "$data_mount" || "$data_mount" == "$root_source" ]] || die "build data mount is $data_mount, not the NVMe root device"
+if [[ -d "$data_root" && "$(stat -c %d "$data_root")" != "$(stat -c %d /)" ]]; then
+  die 'existing build data is on a different filesystem; refusing to alter it'
+fi
+[[ ! -L "$data_root" ]] || die 'build data root is a symlink; refusing to follow it'
+if [[ -e "$data_root" ]]; then
+  [[ -d "$data_root" ]] || die "build data path is not a directory: $data_root"
+  [[ "$(stat -c %U "$data_root")" == pib ]] || die 'existing build data root is not owned by pib; preserving it'
+fi
+available_bytes="$(df -B1 --output=avail / | tail -n 1 | tr -d ' ')"
+[[ "$available_bytes" =~ ^[0-9]+$ && "$available_bytes" -ge 107374182400 ]] || die "less than 100 GiB is free on NVMe ($available_bytes bytes)"
+id pib >/dev/null 2>&1 || die 'operator account pib does not exist'
+pib_primary_group="$(id -gn pib)"
+getent group "$pib_primary_group" >/dev/null || die "primary group for pib does not exist: $pib_primary_group"
+command -v apt-get >/dev/null || die 'apt-get is missing'
+
+readonly pimod_commit='27a294976825366e1faca7df03deea0cc0a5efe8'
+readonly pimod_url='https://github.com/Nature40/pimod.git'
+readonly pimod_dir='/usr/local/lib/pib-image-build/pimod'
+readonly pishrink_version='v26.03.16'
+readonly pishrink_commit='a5f9463c01607ab07402c7e75c9cfd4bb3a0e886'
+readonly pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777'
+readonly pishrink_path="/home/pib/e2-stage/tools/pishrink-${pishrink_version}.sh"
+readonly check_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pib-e2-check-runner"
+readonly ci_wrapper_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pib-e2-ci-runner-privileged"
+readonly ci_sudoers_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pib-e2-ci-runner.sudoers"
+readonly ci_validator_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pib-e2-validate-build-lock"
+readonly http_service_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pib-e2-image-http.service"
+readonly ci_wrapper_path='/usr/local/sbin/pib-e2-ci-runner-privileged'
+readonly ci_sudoers_path='/etc/sudoers.d/pib-e2-ci-runner'
+readonly ci_validator_path='/usr/local/sbin/pib-e2-validate-build-lock'
+[[ -s "$check_source" ]] || die "runner check script is missing next to bootstrap: $check_source"
+for source in "$ci_wrapper_source" "$ci_sudoers_source" "$ci_validator_source"; do
+  [[ -s "$source" ]] || die "required CI runner source file is missing: $source"
+done
+[[ -s "$http_service_source" ]] || die "Imager HTTP service unit is missing next to bootstrap: $http_service_source"
+[[ -s /home/pib/e2-stage/recipe/pib-e2-ci-image-http-server ]] || die 'Imager HTTP server helper is missing from the staged recipe'
+
+for pair in "$ci_wrapper_source:$ci_wrapper_path" "$ci_sudoers_source:$ci_sudoers_path" "$ci_validator_source:$ci_validator_path"; do
+  source=${pair%%:*}
+  destination=${pair#*:}
+  if [[ -e "$destination" ]]; then
+    [[ -f "$destination" && ! -L "$destination" ]] || die "CI runner destination is unsafe; preserving it: $destination"
+    cmp -s "$source" "$destination" || die "installed CI runner file differs; preserving it: $destination"
+  fi
+done
+if [[ -e "$ci_sudoers_path" ]]; then
+  [[ "$(stat -c '%U:%G:%a' "$ci_sudoers_path")" == 'root:root:440' ]] || die 'installed CI sudoers policy has unsafe ownership or mode'
+fi
+
+if [[ -e "$pimod_dir" ]]; then
+  command -v git >/dev/null || die 'git is needed to verify the existing PIMOD checkout'
+  [[ -d "$pimod_dir/.git" ]] || die "PIMOD destination exists but is not a Git checkout: $pimod_dir"
+  [[ "$(git -C "$pimod_dir" rev-parse HEAD)" == "$pimod_commit" ]] || die 'PIMOD exists at a different commit; preserving it and stopping'
+  [[ -x "$pimod_dir/pimod.sh" ]] || die 'pinned PIMOD checkout has no executable pimod.sh'
+fi
+if [[ -e "$pishrink_path" ]]; then
+  [[ -s "$pishrink_path" ]] || die "existing PiShrink file is empty: $pishrink_path"
+  [[ "$(sha256sum "$pishrink_path" | awk '{print $1}')" == "$pishrink_sha" ]] || die 'PiShrink already exists with a different hash; preserving it and stopping'
+fi
+if [[ -e /etc/pib-image-builder/root-partuuid ]]; then
+  [[ "$(cat /etc/pib-image-builder/root-partuuid)" == "$expected_partuuid" ]] || die 'recorded runner root PARTUUID differs; refusing to replace the marker'
+fi
+if [[ -e "$data_root/runner-tools.json" ]]; then
+  command -v python3 >/dev/null || die 'Python 3 is needed to verify the existing runner-tools manifest'
+  python3 - "$data_root/runner-tools.json" "$pimod_commit" "$pishrink_version" "$pishrink_commit" "$pishrink_sha" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+expected = (sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+actual = (
+    document.get("pimod", {}).get("commit"),
+    document.get("pishrink", {}).get("version"),
+    document.get("pishrink", {}).get("commit"),
+    document.get("pishrink", {}).get("sha256"),
+)
+if actual != expected:
+    raise SystemExit("runner-tools.json has a different tool pin; preserving it and stopping")
+PY
+fi
+for directory in candidate logs work input recipe; do
+  path="$data_root/$directory"
+  if [[ -e "$path" ]]; then
+    [[ -d "$path" && ! -L "$path" ]] || die "expected a real directory, refusing to alter: $path"
+    [[ "$(stat -c %d "$path")" == "$(stat -c %d /)" ]] || die "directory is not on root NVMe filesystem: $path"
+    [[ "$(stat -c %U "$path")" == pib ]] || die "existing directory is not owned by pib; preserving it: $path"
+  fi
+done
+staging_root='/home/pib/e2-stage'
+[[ -d "$staging_root" && ! -L "$staging_root" ]] || die "pib NVMe staging directory is missing or unsafe: $staging_root"
+[[ "$(stat -c %d "$staging_root")" == "$(stat -c %d /)" ]] || die 'pib staging directory is not on the NVMe root filesystem'
+[[ "$(stat -c %U "$staging_root")" == pib ]] || die 'pib staging directory is not owned by pib'
+if [[ ! -e "$staging_root/runs" ]]; then install -d -o pib -g pib -m 0750 "$staging_root/runs"; fi
+[[ -d "$staging_root/runs" && ! -L "$staging_root/runs" ]] || die 'per-run staging path is not a real directory'
+[[ "$(stat -c %U "$staging_root/runs")" == pib ]] || die 'per-run staging path is not owned by pib'
+[[ "$(stat -c %d "$staging_root/runs")" == "$(stat -c %d /)" ]] || die 'per-run staging path is not on NVMe'
+
+echo "ROOT_DEVICE=$root_source ROOT_PARTUUID=$root_partuuid FREE_BYTES=$available_bytes"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends \
+  ca-certificates curl git gnupg python3 python3-yaml
+install -d -m 0755 /etc/apt/keyrings
+docker_key_tmp="$(mktemp /tmp/pib-docker-key.XXXXXX)"
+docker_list_tmp="$(mktemp /tmp/pib-docker-list.XXXXXX)"
+trap 'rm -f -- "$docker_key_tmp" "$docker_list_tmp"' EXIT
+curl -fsSL https://download.docker.com/linux/debian/gpg -o "$docker_key_tmp"
+if [[ -e /etc/apt/keyrings/docker.asc ]]; then
+  cmp -s /etc/apt/keyrings/docker.asc "$docker_key_tmp" || die 'existing Docker signing key differs; preserving it and stopping'
+else
+  install -m 0644 "$docker_key_tmp" /etc/apt/keyrings/docker.asc
+fi
+printf '%s\n' 'deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable' >"$docker_list_tmp"
+if [[ -e /etc/apt/sources.list.d/docker.list ]]; then
+  cmp -s /etc/apt/sources.list.d/docker.list "$docker_list_tmp" || die 'existing Docker APT source differs; preserving it and stopping'
+else
+  install -m 0644 "$docker_list_tmp" /etc/apt/sources.list.d/docker.list
+fi
+rm -f -- "$docker_key_tmp" "$docker_list_tmp"
+trap - EXIT
+apt-get update
+apt-get install -y --no-install-recommends \
+  docker-ce=5:29.10.1-1~debian.13~trixie \
+  docker-ce-cli=5:29.10.1-1~debian.13~trixie \
+  containerd.io=2.4.2-4~debian.13~trixie \
+  docker-buildx-plugin=0.39.1-1~debian.13~trixie \
+  docker-compose-plugin=5.8.1-1~debian.13~trixie \
+  zstd xz-utils rsync tmux util-linux kpartx parted dosfstools e2fsprogs \
+  qemu-user-static binfmt-support qemu-user-binfmt sudo
+
+if [[ ! -e "$pimod_dir" ]]; then
+  install -d -m 0755 "$(dirname -- "$pimod_dir")"
+  temp_dir="$(mktemp -d "$(dirname -- "$pimod_dir")/.pimod-bootstrap.XXXXXX")"
+  trap 'rm -rf -- "$temp_dir"' EXIT
+  git -C "$temp_dir" init --quiet
+  git -C "$temp_dir" remote add origin "$pimod_url"
+  git -C "$temp_dir" fetch --quiet --depth 1 origin "$pimod_commit"
+  git -C "$temp_dir" checkout --quiet --detach FETCH_HEAD
+  [[ "$(git -C "$temp_dir" rev-parse HEAD)" == "$pimod_commit" ]] || die 'PIMOD commit verification failed'
+  [[ -s "$temp_dir/pimod.sh" ]] || die 'PIMOD source checkout is missing pimod.sh'
+  chmod 0755 "$temp_dir/pimod.sh"
+  git -C "$temp_dir" config --local --unset-all safe.directory >/dev/null 2>&1 || true
+  mv -- "$temp_dir" "$pimod_dir"
+  trap - EXIT
+fi
+
+install -d -o pib -g pib -m 0750 /home/pib/e2-stage/tools
+if [[ ! -e "$pishrink_path" ]]; then
+  pishrink_tmp="${pishrink_path}.tmp.$$"
+  trap 'rm -f -- "$pishrink_tmp"' EXIT
+  curl -fL --retry 3 --retry-delay 2 \
+    "https://raw.githubusercontent.com/Drewsif/PiShrink/$pishrink_commit/pishrink.sh" \
+    -o "$pishrink_tmp"
+  [[ "$(sha256sum "$pishrink_tmp" | awk '{print $1}')" == "$pishrink_sha" ]] || die 'PiShrink release script hash verification failed'
+  grep -qx "version=\"$pishrink_version\"" "$pishrink_tmp" || die 'PiShrink script version marker does not match the pinned release'
+  install -o pib -g pib -m 0755 "$pishrink_tmp" "$pishrink_path"
+  rm -f -- "$pishrink_tmp"
+  trap - EXIT
+fi
+
+if ! id -nG pib | tr ' ' '\n' | grep -qx docker; then
+  usermod -aG docker pib
+  echo 'pib Docker-group membership added; a new login session is required before acquisitions can access Docker.'
+fi
+
+if [[ ! -e /etc/pib-image-builder/root-partuuid ]]; then
+  install -d -m 0755 /etc/pib-image-builder
+  printf '%s\n' "$expected_partuuid" > /etc/pib-image-builder/root-partuuid.tmp
+  chmod 0644 /etc/pib-image-builder/root-partuuid.tmp
+  mv -- /etc/pib-image-builder/root-partuuid.tmp /etc/pib-image-builder/root-partuuid
+fi
+
+if [[ ! -e "$data_root" ]]; then install -d -o pib -g pib -m 0750 "$data_root"; fi
+for directory in candidate logs work input recipe; do
+  path="$data_root/$directory"
+  if [[ ! -e "$path" ]]; then install -d -o pib -g pib -m 0750 "$path"; fi
+  [[ -d "$path" && ! -L "$path" ]] || die "expected a real directory, refusing to replace: $path"
+  [[ "$(stat -c %d "$path")" == "$(stat -c %d /)" ]] || die "directory is not on root NVMe filesystem: $path"
+  [[ "$(stat -c %U "$path")" == pib ]] || die "directory is not owned by pib: $path"
+done
+
+if [[ ! -e "$data_root/runner-tools.json" ]]; then
+  python3 - "$data_root/runner-tools.json.tmp" "$pimod_commit" "$pishrink_version" "$pishrink_commit" "$pishrink_sha" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path, pimod_commit, pishrink_version, pishrink_commit, pishrink_sha = sys.argv[1:]
+document = {
+    "schema_version": 1,
+    "architecture": "aarch64",
+    "pimod": {"repository": "https://github.com/Nature40/pimod.git", "version": "0.9.4", "commit": pimod_commit},
+    "pishrink": {"version": pishrink_version, "commit": pishrink_commit, "sha256": pishrink_sha},
+}
+Path(path).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+  mv -- "$data_root/runner-tools.json.tmp" "$data_root/runner-tools.json"
+fi
+
+install -o root -g root -m 0755 "$check_source" /usr/local/sbin/pib-e2-check-runner
+install -o root -g root -m 0755 "$ci_wrapper_source" "$ci_wrapper_path"
+install -o root -g root -m 0755 "$ci_validator_source" "$ci_validator_path"
+install -o root -g root -m 0440 "$ci_sudoers_source" "$ci_sudoers_path"
+visudo -c -f "$ci_sudoers_path"
+http_service_path='/etc/systemd/system/pib-e2-image-http.service'
+if [[ -e "$http_service_path" ]]; then
+  if ! cmp -s "$http_service_source" "$http_service_path"; then
+    previous_http_service="$(mktemp)"
+    trap 'rm -f -- "$previous_http_service"' EXIT
+    sed '/^User=pib$/a Group=pi' "$http_service_source" >"$previous_http_service"
+    if cmp -s "$previous_http_service" "$http_service_path"; then
+      install -o root -g root -m 0644 "$http_service_source" "$http_service_path"
+    else
+      die 'existing Imager HTTP service unit differs; preserving it and stopping'
+    fi
+    rm -f -- "$previous_http_service"
+    trap - EXIT
+  fi
+else
+  install -o root -g root -m 0644 "$http_service_source" "$http_service_path"
+fi
+install -d -o pib -g "$pib_primary_group" -m 0750 /home/pib/.local/state/pib-e2-image-http
+systemctl daemon-reload
+systemctl enable --now pib-e2-image-http.service
+/usr/bin/systemctl is-active --quiet pib-e2-image-http.service || die 'Imager HTTP service did not remain active'
+/usr/local/sbin/pib-e2-check-runner
+echo 'E2_RUNNER_BOOTSTRAP=PASS'

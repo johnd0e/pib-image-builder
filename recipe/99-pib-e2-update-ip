@@ -1,0 +1,14 @@
+#!/bin/bash
+set -eu
+
+primary=/etc/pib_host_ip
+legacy=/home/pib/app/pib-backend/pib_api/flask/host_ip.txt
+ip_address="$(ip -4 route get 1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+case "$ip_address" in
+  ''|*[!0-9.]*|.*|*..*|*.) exit 0 ;;
+esac
+for destination in "$primary" "$legacy"; do
+  install -D -o root -g root -m 0644 /dev/null "$destination.tmp"
+  printf '%s\n' "$ip_address" >"$destination.tmp"
+  mv -f "$destination.tmp" "$destination"
+done

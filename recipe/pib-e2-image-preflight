@@ -1,0 +1,381 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+if [[ "$#" -ne 3 ]]; then
+  echo 'Usage: pib-e2-image-preflight IMAGE EXPECTED_VARIANT AUTHORIZED_KEYS' >&2
+  exit 2
+fi
+
+image="$1"
+expected_variant="$2"
+authorized_keys="$3"
+work=''
+loop=''
+current_stage='argument_validation'
+begin_stage() {
+  current_stage="$1"
+  printf 'PREFLIGHT_STAGE name=%s time=%s\n' "$current_stage" "$(date -Is)"
+}
+cleanup() {
+  rc=$?
+  set +e
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'PREFLIGHT_FAIL stage=%s exit=%s time=%s\n' "$current_stage" "$rc" "$(date -Is)" >&2
+  fi
+  if [[ -n "$work" ]]; then
+    mountpoint -q "$work/boot" && umount "$work/boot"
+    mountpoint -q "$work/root" && umount "$work/root"
+  fi
+  [[ -z "$loop" ]] || losetup -d "$loop"
+  [[ -z "$work" ]] || rm -rf -- "$work"
+  return "$rc"
+}
+trap cleanup EXIT
+
+begin_stage host_guard
+rootfs_source="$(findmnt -nro SOURCE /)"
+[[ "$rootfs_source" == /dev/nvme0n1p2 ]] || { echo "Refusing: preflight host root is $rootfs_source, expected NVMe." >&2; exit 20; }
+[[ -s "$image" && -s "$authorized_keys" ]] || { echo 'Image or expected authorized_keys file is missing.' >&2; exit 21; }
+case "$expected_variant" in
+  pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;;
+  *) echo "Unsupported expected hardware variant: $expected_variant" >&2; exit 22 ;;
+esac
+[[ -z "$(losetup -j "$image")" ]] || { echo 'Image is already attached to a loop device.' >&2; exit 23; }
+
+begin_stage loop_attach
+echo "Image preflight: $image; expected variant=$expected_variant"
+loop="$(losetup --find --show --read-only --partscan "$image")"
+udevadm settle
+begin_stage partition_layout
+lsblk -o NAME,TYPE,SIZE,FSTYPE,PARTUUID "$loop"
+[[ "$(lsblk -nro FSTYPE "${loop}p1" | tr -d '[:space:]')" == vfat ]]
+[[ "$(lsblk -nro FSTYPE "${loop}p2" | tr -d '[:space:]')" == ext4 ]]
+[[ -n "$(lsblk -nro PARTUUID "${loop}p1" | tr -d '[:space:]')" ]]
+[[ -n "$(lsblk -nro PARTUUID "${loop}p2" | tr -d '[:space:]')" ]]
+
+begin_stage ext4_integrity
+echo 'Read-only ext4 integrity check:'
+e2fsck -fn "${loop}p2"
+begin_stage read_only_mounts
+work="$(mktemp -d /mnt/pib-e2-preflight.XXXXXX)"
+mkdir "$work/root" "$work/boot"
+mount -o ro,noload "${loop}p2" "$work/root"
+mount -o ro "${loop}p1" "$work/boot"
+rootfs="$work/root"
+
+begin_stage image_configuration
+[[ "$(cat "$rootfs/etc/pib_hardware_variant")" == "$expected_variant" ]]
+[[ "$(stat -c %a "$rootfs")" == 755 ]] || { echo 'Image root directory must be mode 0755 for unprivileged services.' >&2; exit 32; }
+grep -qx 'Storage=persistent' "$rootfs/etc/systemd/journald.conf.d/99-pib-persistent.conf"
+grep -qx 'SystemMaxUse=256M' "$rootfs/etc/systemd/journald.conf.d/99-pib-persistent.conf"
+grep -qx 'SystemKeepFree=1G' "$rootfs/etc/systemd/journald.conf.d/99-pib-persistent.conf"
+[[ -d "$rootfs/var/log/journal" ]]
+[[ "$(stat -c %a "$rootfs/var/log/journal")" == 2755 ]]
+profile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["smart_chats"])' "$rootfs/opt/pib-e2/build-lock.json")"
+[[ "$profile" == enabled || "$profile" == disabled ]]
+[[ "$(cat "$rootfs/etc/pib_smart_chats")" == "$profile" ]]
+python3 - "$rootfs/etc/docker/daemon.json" <<'PY'
+import json
+import sys
+
+config = json.load(open(sys.argv[1], encoding='utf-8'))
+features = config.get('features')
+if not isinstance(features, dict) or features.get('containerd-snapshotter') is not False:
+    raise SystemExit('Docker containerd snapshotter must be explicitly disabled for offline OCI import.')
+PY
+app_mode="$(stat -c %a "$rootfs/home/pib/app")"
+case "${app_mode: -1}" in
+  1|3|5|7) ;;
+  *) echo "Ollama cannot traverse /home/pib/app (mode=$app_mode)." >&2; exit 32 ;;
+esac
+grep -qx 'ConditionPathIsExecutable=/usr/local/bin/ollama' "$rootfs/etc/systemd/system/ollama.service"
+grep -qx 'StartLimitIntervalSec=60' "$rootfs/etc/systemd/system/ollama.service"
+grep -qx 'StartLimitBurst=5' "$rootfs/etc/systemd/system/ollama.service"
+grep -qx 'RestartSec=5' "$rootfs/etc/systemd/system/ollama.service"
+grep -qx 'PasswordAuthentication yes' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
+grep -qx 'PubkeyAuthentication yes' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
+grep -qx 'KbdInteractiveAuthentication no' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
+grep -qx 'PermitRootLogin no' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
+[[ "$(stat -c %u:%g "$rootfs/home/pib")" == 1000:1000 ]]
+[[ "$(stat -c %a "$rootfs/home/pib/.ssh")" == 700 ]]
+[[ "$(stat -c %a "$rootfs/home/pib/.ssh/authorized_keys")" == 600 ]]
+cmp -s "$authorized_keys" "$rootfs/home/pib/.ssh/authorized_keys"
+
+begin_stage ssh_identity_checks
+if find "$rootfs/etc/ssh" -maxdepth 1 -name 'ssh_host_*_key' -print -quit | grep -q .; then
+  echo 'Generated SSH host private key is present in the image.' >&2
+  exit 31
+fi
+[[ ! -e "$rootfs/opt/pib-e2/pib-password-hash" ]]
+[[ ! -e "$rootfs/var/lib/pib-e2-image/firstboot-complete" ]]
+[[ -s "$rootfs/opt/pib-e2/build-lock.json" && -s "$rootfs/opt/pib-e2/build-lock.json.sha256" ]]
+[[ -s "$rootfs/opt/pib-e2/build-plan.json" && -s "$rootfs/opt/pib-e2/build-plan.json.sha256" ]]
+[[ -s "$rootfs/opt/pib-e2/recipe-manifest.json" && -s "$rootfs/opt/pib-e2/recipe-manifest.json.sha256" ]]
+[[ -s "$rootfs/etc/pib_image_build.json" ]]
+(
+  cd "$rootfs/opt/pib-e2"
+  sha256sum --check --status build-lock.json.sha256 build-plan.json.sha256 recipe-manifest.json.sha256
+)
+python3 - "$rootfs/etc/pib_image_build.json" "$rootfs/opt/pib-e2/build-lock.json" \
+  "$rootfs/opt/pib-e2/build-plan.json" "$rootfs/opt/pib-e2/recipe-manifest.json" \
+  "$rootfs/usr/local/sbin/pib-e2-first-boot" "$rootfs/etc/pib-e2-build" \
+  "$rootfs/opt/pib-e2/oci/oci-manifest.tsv" "$rootfs/opt/pib-e2/oci/containers.tar" "$expected_variant" <<'PY'
+import hashlib
+import json
+import re
+import sys
+import tarfile
+from pathlib import Path
+
+manifest_path, lock_path, plan_path, recipe_path, first_boot_path, package_dir, oci_manifest_path, archive_path, variant = sys.argv[1:]
+manifest = json.load(open(manifest_path, encoding='utf-8'))
+lock = json.load(open(lock_path, encoding='utf-8'))
+plan = json.load(open(plan_path, encoding='utf-8'))
+if manifest.get('run_id') != lock.get('run_id') or manifest.get('software_version') != lock.get('software_version'):
+    raise SystemExit('embedded provenance identifies a different build lock')
+if manifest.get('hardware_variant') != variant or variant not in lock.get('variants', []):
+    raise SystemExit('embedded provenance variant does not match the expected variant')
+if manifest.get('build_lock_sha256') != hashlib.sha256(open(lock_path, 'rb').read()).hexdigest():
+    raise SystemExit('embedded provenance build-lock checksum is invalid')
+if manifest.get('build_plan_sha256') != hashlib.sha256(Path(plan_path).read_bytes()).hexdigest():
+    raise SystemExit('embedded build-plan checksum is invalid')
+if manifest.get('recipe_manifest_sha256') != hashlib.sha256(Path(recipe_path).read_bytes()).hexdigest():
+    raise SystemExit('embedded recipe-manifest checksum is invalid')
+if hashlib.sha256(Path(plan_path).read_bytes()).hexdigest() != lock.get('build_plan', {}).get('manifest_sha256'):
+    raise SystemExit('build plan does not match the prepared lock')
+if hashlib.sha256(Path(recipe_path).read_bytes()).hexdigest() != lock.get('recipe', {}).get('files_manifest_sha256'):
+    raise SystemExit('recipe manifest does not match the prepared lock')
+if hashlib.sha256(Path(first_boot_path).read_bytes()).hexdigest() != plan.get('target_first_boot', {}).get('first_boot_recipe_sha256'):
+    raise SystemExit('first-boot script does not match the build plan')
+if manifest.get('smart_chats') != lock.get('smart_chats') or plan.get('smart_chats') != lock.get('smart_chats'):
+    raise SystemExit('embedded Smart Chats profile does not match the build lock')
+environment = manifest.get('resolved_build_environment', {})
+environment_files = [('dpkg_inventory_path', 'dpkg_inventory_sha256'), ('python_inventory_path', 'python_inventory_sha256'), ('apt_source_hashes_path', 'apt_source_hashes_sha256'), ('apt_signing_key_hashes_path', 'apt_signing_key_hashes_sha256')]
+if lock.get('smart_chats') == 'enabled':
+    environment_files.append(('hermes_installer_path', 'hermes_installer_sha256'))
+for key, field in environment_files:
+    path = Path(package_dir) / Path(environment.get(key, '')).name
+    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != environment.get(field):
+        raise SystemExit(f'build package provenance file is missing or changed: {key}')
+for name in ('pib-backend', 'cerebra'):
+    if manifest.get('source_commits', {}).get(name) != lock.get('sources', {}).get(name, {}).get('commit'):
+        raise SystemExit(f'embedded provenance {name} commit does not match the build lock')
+containers = lock.get('containers', {})
+if containers.get('manifest_path') != 'inputs/oci-manifest.tsv':
+    raise SystemExit('build lock has an unexpected OCI manifest path')
+if containers.get('archive_path') != 'inputs/containers.tar' or containers.get('platform') != 'linux/arm64':
+    raise SystemExit('build lock has an unexpected OCI archive path or platform')
+oci_data = Path(oci_manifest_path).read_bytes()
+if hashlib.sha256(oci_data).hexdigest() != containers.get('manifest_sha256'):
+    raise SystemExit('embedded OCI manifest does not match the build lock')
+archive = Path(archive_path)
+if not archive.is_file() or archive.stat().st_size != containers.get('archive_bytes'):
+    raise SystemExit('embedded OCI archive is missing or has the wrong size')
+references = set()
+expected_image_ids = {}
+for number, line in enumerate(oci_data.decode('utf-8').splitlines(), 1):
+    fields = line.split('\t')
+    if len(fields) != 4:
+        raise SystemExit(f'OCI manifest line {number} must have exactly four tab-separated fields')
+    image_ref, registry_digest, image_id, platform = fields
+    if not image_ref or any(ch.isspace() for ch in image_ref) or image_ref in references:
+        raise SystemExit(f'OCI manifest line {number} has an invalid or duplicate image reference')
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', registry_digest) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
+        raise SystemExit(f'OCI manifest line {number} has an invalid digest or image ID')
+    if platform != 'linux/arm64':
+        raise SystemExit(f'OCI manifest line {number} has unexpected platform {platform!r}')
+    references.add(image_ref)
+    expected_image_ids[image_ref] = image_id
+if not references:
+    raise SystemExit('embedded OCI manifest contains no image rows')
+try:
+    with tarfile.open(archive, 'r:') as source:
+        manifest_member = source.getmember('manifest.json')
+        manifest_stream = source.extractfile(manifest_member)
+        if manifest_stream is None:
+            raise SystemExit('embedded OCI archive manifest.json is unreadable')
+        archive_manifest = json.load(manifest_stream)
+        archived_image_ids = {}
+        for item in archive_manifest:
+            config_name = item.get('Config')
+            tags = item.get('RepoTags') or []
+            if not isinstance(config_name, str) or not tags:
+                raise SystemExit('embedded OCI archive entry has no config or repository tags')
+            config_stream = source.extractfile(config_name)
+            if config_stream is None:
+                raise SystemExit(f'embedded OCI archive config is missing: {config_name}')
+            config_data = config_stream.read()
+            config = json.loads(config_data)
+            if config.get('os') != 'linux' or config.get('architecture') != 'arm64':
+                raise SystemExit(f'embedded OCI config has unexpected platform for {tags}: {config.get("os")}/{config.get("architecture")}')
+            config_id = 'sha256:' + hashlib.sha256(config_data).hexdigest()
+            for tag in tags:
+                if tag in archived_image_ids:
+                    raise SystemExit(f'embedded OCI archive has duplicate repository tag: {tag}')
+                archived_image_ids[tag] = config_id
+except (tarfile.TarError, OSError, json.JSONDecodeError, KeyError) as error:
+    raise SystemExit(f'cannot inspect embedded OCI archive manifest: {error}')
+if set(archived_image_ids) != references:
+    missing = sorted(references - set(archived_image_ids))
+    unexpected = sorted(set(archived_image_ids) - references)
+    raise SystemExit(f'embedded OCI archive tags do not match manifest; missing={missing}, unexpected={unexpected}')
+for reference, expected_id in expected_image_ids.items():
+    if archived_image_ids[reference] != expected_id:
+        raise SystemExit(f'embedded OCI config ID mismatch for {reference}: manifest={expected_id} archive={archived_image_ids[reference]}')
+print(f'OCI archive identity mapping validated: {len(references)} images')
+PY
+begin_stage ollama_model_manifest
+[[ -x "$rootfs/usr/local/bin/ollama" ]] || { echo 'Pinned Ollama runtime binary is missing or not executable.' >&2; exit 35; }
+[[ -d "$rootfs/usr/local/lib/ollama" ]] || { echo 'Pinned Ollama runtime libraries are missing.' >&2; exit 36; }
+derived_model="$(python3 - "$rootfs/opt/pib-e2/build-lock.json" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding='utf-8')).get('ollama', {}).get('derived_model', ''))
+PY
+)"
+[[ "$derived_model" =~ ^[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+$ && "$derived_model" != *..* ]] || {
+  echo 'Embedded Ollama derived-model reference is invalid.' >&2
+  exit 32
+}
+model_name="${derived_model%:*}"
+model_tag="${derived_model##*:}"
+if [[ "$model_name" == */* ]]; then
+  legacy_model_manifest="$rootfs/home/pib/app/data/ollama/models/manifests/registry.ollama.ai/$model_name/$model_tag"
+  modern_model_manifest="$rootfs/home/pib/app/data/ollama/models/manifests-v2/ollama.com/$model_name/$model_tag"
+else
+  legacy_model_manifest="$rootfs/home/pib/app/data/ollama/models/manifests/registry.ollama.ai/library/$model_name/$model_tag"
+  modern_model_manifest="$rootfs/home/pib/app/data/ollama/models/manifests-v2/ollama.com/library/$model_name/$model_tag"
+fi
+if [[ -s "$legacy_model_manifest" ]]; then
+  model_manifest="$legacy_model_manifest"
+elif [[ -s "$modern_model_manifest" ]]; then
+  model_manifest="$modern_model_manifest"
+else
+  echo "Expected local Ollama model manifest is missing: $legacy_model_manifest or $modern_model_manifest" >&2
+  exit 33
+fi
+if [[ "$model_manifest" == "$modern_model_manifest" ]]; then
+  resolved_manifest="$(readlink -e -- "$model_manifest")"
+  blob_dir="$rootfs/home/pib/app/data/ollama/models/blobs"
+  [[ "$resolved_manifest" == "$blob_dir"/sha256-* ]] || {
+    echo "Ollama v2 model manifest link does not resolve to a model-store blob: $model_manifest" >&2
+    exit 34
+  }
+fi
+echo "IMAGE_OLLAMA_MODEL_MANIFEST=PASS model=$derived_model"
+
+begin_stage desktop_browser_configuration
+browser_launcher="$rootfs/home/pib/.local/share/applications/x-www-browser.desktop"
+grep -qx 'Exec=x-www-browser --password-store=basic %U' "$browser_launcher"
+[[ -x "$rootfs/home/pib/.local/bin/pib-cerebra-launch" ]]
+grep -q -- '--password-store=basic' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
+grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch' \
+  "$rootfs/home/pib/.config/autostart/pib-cerebra.desktop"
+[[ -s "$rootfs/home/pib/Desktop/Cerebra.html" ]]
+grep -q 'http://localhost' "$rootfs/home/pib/Desktop/Cerebra.html"
+[[ -s "$rootfs/home/pib/Desktop/pib_data.html" ]]
+grep -q 'http://localhost:8000' "$rootfs/home/pib/Desktop/pib_data.html"
+[[ -s "$rootfs/home/pib/Desktop/pib-eyes-animated.gif" ]]
+echo 'IMAGE_DESKTOP_BROWSER_CONFIGURATION=PASS'
+
+begin_stage standard_installer_services
+for unit in docker_cleaner.service pib-update.service pib-update.path pib-update-check.service \
+  pib-update-check.path pib-display-web.service pib-display-web.path pib-marimo.service; do
+  [[ -s "$rootfs/etc/systemd/system/$unit" ]] || { echo "Missing installer unit: $unit" >&2; exit 37; }
+done
+for unit in docker_cleaner.service pib-update.path pib-update-check.path \
+  pib-display-web.path pib-marimo.service; do
+  systemctl --root="$rootfs" is-enabled "$unit" >/dev/null || { echo "Installer unit is not enabled: $unit" >&2; exit 38; }
+done
+[[ -x "$rootfs/usr/local/sbin/pib-update-watchdog" ]]
+if [[ -s "$rootfs/home/pib/app/pib-backend/setup/setup_files/pib-deployment-recovery.service" && \
+      -s "$rootfs/home/pib/app/pib-backend/setup/deployment_recovery.py" ]]; then
+  [[ -s "$rootfs/etc/systemd/system/pib-deployment-recovery.service" ]]
+  [[ -s "$rootfs/home/pib/app/.update/deployment_recovery.py" ]]
+  if systemctl --root="$rootfs" is-enabled pib-deployment-recovery.service >/dev/null 2>&1; then
+    echo 'Deployment recovery must remain disabled until E2 first boot records a valid Compose state.' >&2
+    exit 42
+  fi
+  python3 - "$rootfs/etc/systemd/system/pib-deployment-recovery.service" "$rootfs/etc/passwd" "$rootfs/etc/group" <<'PY'
+import sys
+from pathlib import Path
+
+unit_path, passwd_path, group_path = map(Path, sys.argv[1:])
+unit = unit_path.read_text(encoding='utf-8').splitlines()
+passwd = [line.split(':') for line in passwd_path.read_text(encoding='utf-8').splitlines() if line]
+groups = [line.split(':') for line in group_path.read_text(encoding='utf-8').splitlines() if line]
+pib = next((entry for entry in passwd if entry[0] == 'pib'), None)
+if pib is None:
+    raise SystemExit('deployment recovery unit requires the pib account')
+settings = {}
+for line in unit:
+    if '=' in line and not line.startswith('#'):
+        key, value = line.split('=', 1)
+        if key in {'User', 'Group', 'After'}:
+            settings[key] = value
+if settings.get('User') != 'pib':
+    raise SystemExit('deployment recovery unit must run as pib')
+group_name = settings.get('Group')
+if group_name:
+    group = next((entry for entry in groups if entry[0] == group_name), None)
+    if group is None or group[2] != pib[3]:
+        raise SystemExit('deployment recovery Group must resolve to pib primary group')
+dependencies = settings.get('After', '').split()
+for dependency in ('docker_cleaner.service', 'pib-e2-first-boot.service'):
+    if dependency not in dependencies:
+        raise SystemExit(f'deployment recovery must start after {dependency}')
+PY
+elif [[ -e "$rootfs/etc/systemd/system/pib-deployment-recovery.service" || \
+        -e "$rootfs/home/pib/app/.update/deployment_recovery.py" ]]; then
+  echo 'Deployment-recovery unit/helper is only partially installed.' >&2
+  exit 41
+fi
+[[ -s "$rootfs/home/pib/app/.update/service.json" ]]
+[[ -s "$rootfs/etc/udev/rules.d/80-movidius.rules" ]]
+grep -Fqx 'SUBSYSTEM=="usb", ATTRS{idVendor}=="03e7", MODE="0666"' "$rootfs/etc/udev/rules.d/80-movidius.rules"
+grep -qx 'CPUQuota=15%' "$rootfs/etc/systemd/system/brickd.service.d/override.conf"
+[[ -s "$rootfs/usr/lib/systemd/user/pib-e2-audio-defaults.service" ]]
+[[ -x "$rootfs/usr/local/bin/pib-e2-audio-defaults" ]]
+[[ -L "$rootfs/home/pib/.config/systemd/user/default.target.wants/pib-e2-audio-defaults.service" ]]
+grep -Fqx 'pib ALL=(root) NOPASSWD: /usr/local/sbin/pib-update-watchdog' "$rootfs/etc/sudoers.d/pib-update-watchdog"
+if grep -Rqs 'NOPASSWD:ALL' "$rootfs/etc/sudoers.d"; then echo 'Broad passwordless sudo rule remains.' >&2; exit 39; fi
+if [[ "$profile" == enabled ]]; then
+  systemctl --root="$rootfs" is-enabled pib-voice-hermes-view.service >/dev/null
+elif systemctl --root="$rootfs" is-enabled pib-voice-hermes-view.service >/dev/null 2>&1; then
+  echo 'Hermes view must be disabled in direct-LLM profile.' >&2
+  exit 40
+fi
+echo 'IMAGE_STANDARD_INSTALLER_SERVICES=PASS'
+
+begin_stage network_configuration
+[[ "$(bash "$rootfs/usr/local/lib/pib-e2/pib-e2-read-variant" "$rootfs/etc/pib_hardware_variant")" == "$expected_variant" ]]
+[[ -s "$rootfs/usr/local/sbin/pib-e2-first-boot" ]]
+grep -q 'firstboot-network.txt' "$rootfs/usr/local/sbin/pib-e2-first-boot"
+grep -q 'PIB_HARDWARE_VARIANT' "$rootfs/usr/local/sbin/pib-e2-first-boot"
+[[ -x "$rootfs/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot" ]]
+[[ -s "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service" ]]
+grep -qx 'ExecStart=/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
+grep -qx 'Before=pib-e2-first-boot.service graphical.target' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
+grep -qx 'After=local-fs.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+grep -qx 'Wants=docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+systemctl --root="$rootfs" is-enabled pib-e2-wifi-radio-first-boot.service >/dev/null
+grep -q "docker create --pull=never --entrypoint /bin/true" "$rootfs/usr/local/sbin/pib-e2-first-boot"
+grep -q "containerd-snapshotter" "$rootfs/etc/docker/daemon.json"
+[[ ! -e "$rootfs/var/lib/pib-e2-image/wifi-radio-enabled" ]]
+profile_count=0
+if [[ -d "$rootfs/etc/NetworkManager/system-connections" ]]; then
+  profile_count="$(find "$rootfs/etc/NetworkManager/system-connections" -maxdepth 1 -type f | wc -l)"
+fi
+[[ "$profile_count" -eq 0 ]]
+systemctl --root="$rootfs" is-enabled NetworkManager.service >/dev/null
+begin_stage resize_configuration
+grep -Eq '(^|[[:space:]])resize([[:space:]]|$)' "$work/boot/cmdline.txt"
+[[ -s "$work/boot/initramfs_2712" ]]
+systemctl --root="$rootfs" is-enabled rpi-resize.service >/dev/null
+[[ -L "$rootfs/etc/systemd/system/sysinit.target.wants/rpi-resize.service" ]]
+[[ -f "$rootfs/usr/lib/systemd/system/systemd-growfs-root.service" ]]
+
+printf 'PREFLIGHT_PASS variant=%s p1=%s p2=%s image_bytes=%s\n' \
+  "$expected_variant" \
+  "$(lsblk -nro PARTUUID "${loop}p1" | tr -d '[:space:]')" \
+  "$(lsblk -nro PARTUUID "${loop}p2" | tr -d '[:space:]')" \
+  "$(stat -c %s "$image")"

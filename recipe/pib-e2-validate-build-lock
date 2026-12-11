@@ -1,0 +1,109 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+die() { echo "E2 build-lock validation failed: $*" >&2; exit 1; }
+[[ "$#" -eq 1 ]] || { echo 'Usage: pib-e2-validate-build-lock BUILD_LOCK.json' >&2; exit 2; }
+lock_file="$(realpath -e -- "$1")" || die 'build lock does not exist'
+case "$lock_file" in /home/pib/e2-stage/runs/*/build-lock.json) ;; *) die 'build lock must be under /home/pib/e2-stage/runs/RUN_ID' ;; esac
+run_dir="$(dirname -- "$lock_file")"
+(cd "$run_dir" && sha256sum --check --status build-lock.json.sha256) || die 'build-lock checksum does not match'
+
+python3 - "$lock_file" "$run_dir" <<'PY'
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+lock_path, run_dir = map(Path, sys.argv[1:])
+lock = json.loads(lock_path.read_text(encoding="utf-8"))
+if lock.get("schema_version") != 1 or lock.get("state") != "prepared":
+    raise SystemExit("build lock must be schema 1 in prepared state")
+run_id = lock.get("run_id")
+if not isinstance(run_id, str) or run_id != run_dir.name:
+    raise SystemExit("build lock run_id does not match its directory")
+if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+", run_id):
+    raise SystemExit("build lock run_id is malformed")
+if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9.-]+)?", str(lock.get("software_version", ""))):
+    raise SystemExit("build lock software_version is malformed")
+if lock.get("smart_chats") not in {"enabled", "disabled"}:
+    raise SystemExit("build lock Smart Chats profile is missing or invalid")
+allowed = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
+variants = lock.get("variants")
+if not isinstance(variants, list) or not variants or len(set(variants)) != len(variants) or not set(variants) <= allowed:
+    raise SystemExit("build lock has an empty, duplicate, or unsupported variant set")
+for name in ("pib-backend", "cerebra"):
+    source = lock.get("sources", {}).get(name, {})
+    if not re.fullmatch(r"[0-9a-f]{40}", str(source.get("commit", ""))):
+        raise SystemExit(f"build lock has an invalid {name} commit")
+
+root = run_dir.resolve(strict=True)
+def input_file(section, path_key, sha_key, size_key=None):
+    entry = lock.get(section)
+    if not isinstance(entry, dict):
+        raise SystemExit(f"build lock is missing {section}")
+    rel = entry.get(path_key)
+    if not isinstance(rel, str) or not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        raise SystemExit(f"{section}.{path_key} must be a safe run-relative path")
+    path = (run_dir / rel).resolve(strict=True)
+    if root not in path.parents:
+        raise SystemExit(f"{section}.{path_key} escapes the run directory")
+    expected = entry.get(sha_key)
+    if not re.fullmatch(r"[0-9a-f]{64}", str(expected or "")):
+        raise SystemExit(f"{section}.{sha_key} is missing or malformed")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected:
+        raise SystemExit(f"{section}.{path_key} does not match the build lock")
+    if size_key and path.stat().st_size != entry.get(size_key):
+        raise SystemExit(f"{section}.{path_key} size does not match the build lock")
+    return path
+
+input_file("base_os", "image_path", "image_sha256", "image_size_bytes")
+input_file("base_os", "manifest_path", "manifest_sha256")
+input_file("containers", "archive_path", "archive_sha256", "archive_bytes")
+input_file("containers", "manifest_path", "manifest_sha256")
+input_file("assets", "manifest_path", "manifest_sha256")
+input_file("ollama", "manifest_path", "manifest_sha256")
+input_file("payload", "archive_path", "archive_sha256", "archive_size_bytes")
+input_file("payload", "manifest_path", "manifest_sha256")
+plan_path = input_file("build_plan", "manifest_path", "manifest_sha256")
+plan = json.loads(plan_path.read_text(encoding="utf-8"))
+if plan.get("schema_version") != 1 or plan.get("run_id") != run_id or plan.get("software_version") != lock["software_version"] or plan.get("smart_chats") != lock["smart_chats"]:
+    raise SystemExit("build plan identity does not match the build lock")
+target = plan.get("target_first_boot", {})
+if target.get("package_install_or_upgrade") is not False or target.get("docker_pull_or_build") is not False or target.get("network_required_for_local_readiness") is not False:
+    raise SystemExit("build plan does not guarantee network-independent target first boot")
+recipe_path = input_file("recipe", "files_manifest_path", "files_manifest_sha256")
+recipe_manifest = json.loads(recipe_path.read_text(encoding="utf-8"))
+required_recipe = {
+    "pib-e2-resolve-version", "pib-e2-acquire-containers", "pib-e2-acquire-assets",
+    "pib-e2-acquire-base-os", "pib-e2-acquire-ollama", "pib-e2-prepare-payload",
+    "pib-e2-prepare-inputs", "pib-e2-finalize-inputs",
+    "pib-e2-validate-build-lock", "pib-e2-render-locked-pifile", "pib-e2-set-image-variant",
+    "pib-e2-select-variants",
+    "pib-build-e2-locked-variants", "pib-blockly-e2-locked.Pifile", "pib-e2-image-preflight",
+    "pib-e2-apt-diagnostics", "pib-e2-os-packages", "pib-e2-configure-base", "pib-e2-read-variant", "pib-e2-build-apps",
+    "pib-e2-install-parity-services", "pib-e2-audio-defaults", "pib-e2-audio-defaults.service",
+    "pib-e2-finalize", "pib-e2-first-boot", "pib-e2-first-boot.service",
+    "pib-e2-enable-wifi-radio-first-boot", "pib-e2-wifi-radio-first-boot.service", "pib-e2-ollama.service",
+    "pib-voice-hermes-view.service", "99-pib-e2-update-ip", "docker-compose.offline.yaml",
+}
+files = recipe_manifest.get("files")
+if not isinstance(files, list) or {Path(item.get("path", "")).name for item in files if isinstance(item, dict)} != required_recipe:
+    raise SystemExit("frozen recipe manifest has a missing, extra, or malformed file entry")
+for item in files:
+    rel = item.get("path", "")
+    path_rel = Path(rel)
+    if path_rel.is_absolute() or ".." in path_rel.parts:
+        raise SystemExit("frozen recipe manifest contains an unsafe path")
+    path = (run_dir / path_rel).resolve(strict=True)
+    if root not in path.parents or path.stat().st_size != item.get("size_bytes"):
+        raise SystemExit(f"frozen recipe file path/size mismatch: {rel}")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != item.get("sha256"):
+        raise SystemExit(f"frozen recipe file checksum mismatch: {rel}")
+print(f"LOCK_INPUTS_PASS run_id={run_id} version={lock['software_version']} smart_chats={lock['smart_chats']} variants={','.join(variants)}")
+PY

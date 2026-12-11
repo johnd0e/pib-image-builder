@@ -1,0 +1,103 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ "$#" -eq 0 ]]; then
+  variant=pib5edu
+elif [[ "$#" -eq 2 && "$1" == --variant ]]; then
+  variant="$2"
+else
+  echo 'Usage: pib-e2-flash-interlock [--variant NAME]' >&2
+  exit 2
+fi
+
+root='/var/lib/pib-image-build/e2'
+stage='/home/pib/e2-stage/recipe'
+variant="$(bash "$stage/pib-e2-select-variants" --variant "$variant")"
+image="$root/candidate/pib-e2-v0.7.19-${variant}-r2.img"
+manifest="$image.manifest.tsv"
+build_status="$root/logs/build-${variant}-r2.status"
+worker='/home/pib/e2-stage/recipe/pib-e2-flash-worker'
+target=/dev/mmcblk0
+expected_cid=035344534b3634478634e3235101a700
+expected_serial=0x34e32351
+expected_size=63998787584
+status="$root/logs/flash-${variant}-r2.status"
+log="$root/logs/flash-${variant}-r2-interlock.log"
+confirmation_file="/run/pib-e2-flash-${variant}.confirmed"
+current_stage='initialization'
+
+[[ "$EUID" -eq 0 ]] || { echo 'Run this helper through sudo.' >&2; exit 10; }
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || { echo 'Refusing: running root is not the NVMe build host.' >&2; exit 11; }
+[[ -s "$image" && -s "$image.sha256" && -s "$manifest" && -s "$build_status" ]] || { echo 'Refusing: selected variant image or its evidence is missing.' >&2; exit 12; }
+[[ -s "$worker" ]] || { echo 'Refusing: persistent flash worker is missing.' >&2; exit 13; }
+grep -qx 'result=PASS' "$build_status" || { echo 'Refusing: variant build status is not PASS.' >&2; exit 14; }
+grep -qx $'variant\t'"$variant" "$manifest" || { echo 'Refusing: manifest variant does not match the selection.' >&2; exit 15; }
+grep -qx $'preflight\tPASS' "$manifest" || { echo 'Refusing: image preflight did not pass.' >&2; exit 16; }
+[[ ! -e "$status" ]] || { echo "Refusing: flash status already exists; inspect it first: $status" >&2; exit 17; }
+
+attempt=1
+while [[ -e "$log" ]]; do
+  if [[ ! -e "$root/logs/flash-${variant}-r2-interlock-attempt-${attempt}.log" ]]; then
+    mv -- "$log" "$root/logs/flash-${variant}-r2-interlock-attempt-${attempt}.log"
+    break
+  fi
+  attempt=$((attempt + 1))
+done
+exec > >(tee -a "$log") 2>&1
+finish_interlock() {
+  local rc=$?
+  trap - EXIT
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'FLASH_INTERLOCK_FAIL stage=%s exit=%s time=%s\n' "$current_stage" "$rc" "$(date -Is)"
+  fi
+  exit "$rc"
+}
+trap finish_interlock EXIT
+
+if tmux has-session -t "pib-e2-flash-$variant" 2>/dev/null; then
+  echo "Refusing: flash session already exists for $variant."
+  exit 18
+fi
+[[ ! -e "$confirmation_file" ]] || { echo 'Refusing: a prior confirmation token remains; inspect the flash worker state.'; exit 19; }
+
+current_stage=target_identity
+printf 'FLASH_STAGE name=target_identity time=%s\n' "$(date -Is)"
+[[ "$(/usr/sbin/blockdev --getsize64 "$target")" == "$expected_size" ]]
+[[ "$(cat /sys/block/mmcblk0/device/cid)" == "$expected_cid" ]]
+[[ "$(lsblk -dno SERIAL "$target" | xargs)" == "$expected_serial" ]]
+! findmnt -rn -S /dev/mmcblk0p1 >/dev/null
+! findmnt -rn -S /dev/mmcblk0p2 >/dev/null
+! grep -q '^/dev/mmcblk0' /proc/swaps
+
+read -r image_sha image_path <"$image.sha256"
+manifest_sha="$(awk -F '\t' '$1 == "image_sha256" { print $2 }' "$manifest")"
+manifest_bytes="$(awk -F '\t' '$1 == "image_bytes" { print $2 }' "$manifest")"
+[[ "$image_sha" =~ ^[[:xdigit:]]{64}$ && "$image_path" == "$image" ]]
+[[ "$manifest_sha" == "$image_sha" ]]
+[[ "$(stat -c %s "$image")" == "$manifest_bytes" ]]
+[[ "$manifest_bytes" -lt "$expected_size" ]]
+
+current_stage=image_checksum
+printf 'FLASH_STAGE name=image_checksum time=%s\n' "$(date -Is)"
+sha256sum --check "$image.sha256"
+label_id="$(/usr/sbin/sfdisk --dump "$image" | sed -n 's/^label-id: 0x//p' | tr '[:upper:]' '[:lower:]')"
+[[ "$label_id" =~ ^[[:xdigit:]]{8}$ ]]
+expected_p1="${label_id}-01"
+expected_p2="${label_id}-02"
+
+printf 'Target: %s (%s bytes, CID %s, serial %s)\n' "$target" "$expected_size" "$expected_cid" "$expected_serial"
+printf 'Variant: %s\nImage: %s (%s bytes, SHA-256 %s)\n' "$variant" "$image" "$manifest_bytes" "$image_sha"
+printf 'Expected image PARTUUIDs: %s / %s\nRoot remains: ' "$expected_p1" "$expected_p2"
+findmnt -nro SOURCE /
+echo 'SD partitions are unmounted; no SD swap is active.'
+current_stage=operator_confirmation
+IFS= read -r -p 'This erases the SD card. Type FLASH mmcblk0 to continue: ' answer
+answer="$(printf '%s' "$answer" | tr -d '\r')"
+[[ "$answer" == 'FLASH mmcblk0' ]] || { echo 'Confirmation did not match. Nothing was written.'; exit 2; }
+
+printf 'FLASH mmcblk0\n' >"$confirmation_file"
+chmod 0600 "$confirmation_file"
+current_stage=start_worker
+echo "FLASH mmcblk0 accepted at $(date -Is). Starting persistent worker."
+tmux new-session -d -s "pib-e2-flash-$variant" /bin/bash "$worker" "$variant"
+exec tmux attach-session -t "pib-e2-flash-$variant"

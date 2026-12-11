@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() {
+  echo 'Usage: pib-e2-acquire-containers /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2
+}
+die() { echo "E2 container acquisition refused: $*" >&2; exit 1; }
+
+[[ "$#" -eq 1 ]] || { usage; exit 2; }
+[[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
+[[ "$(uname -m)" == 'aarch64' ]] || die "host architecture is $(uname -m), expected aarch64"
+
+readonly staging_root='/home/pib/e2-stage'
+readonly runs_root="$staging_root/runs"
+lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
+case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
+run_dir="$(dirname -- "$lock_file")"
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected a partition on the internal NVMe"
+[[ -d "$staging_root" && -w "$staging_root" && "$(findmnt -nro SOURCE --target "$staging_root")" == "$root_source" ]] || die 'the pib staging directory is not writable on the running NVMe root device'
+
+(( $(stat -c %u "$lock_file") == EUID )) || die 'build lock must be owned by the pib operator'
+[[ -s "$lock_file.sha256" ]] || die 'build lock checksum sidecar is missing'
+(cd "$run_dir" && sha256sum --check --status "$(basename -- "$lock_file").sha256") || die 'build lock checksum does not match'
+[[ ! -e "$run_dir/inputs/oci-manifest.tsv" && ! -e "$run_dir/inputs/containers.tar" ]] || die 'container outputs already exist; refusing to overwrite'
+command -v docker >/dev/null || die 'Docker CLI is missing'
+docker info >/dev/null 2>&1 || die 'Docker daemon is unavailable to the pib operator'
+command -v python3 >/dev/null || die 'Python 3 is missing'
+
+printf 'DOCKER_SERVER_VERSION=%s\n' "$(docker version --format '{{.Server.Version}}')"
+printf 'DOCKER_STORAGE_DRIVER=%s\n' "$(docker info --format '{{.Driver}}')"
+printf 'DOCKER_IMAGE_STORE_STATUS=%s\n' "$(docker info --format '{{json .DriverStatus}}' 2>/dev/null || echo unavailable)"
+
+exec 9>"$run_dir/containers.lock"
+flock -n 9 || die 'another acquisition is using this run directory'
+
+mapfile -t lock_values < <(python3 - "$lock_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+if lock.get("schema_version") != 1 or lock.get("state") != "sources-resolved":
+    raise SystemExit("build lock must be schema 1 in sources-resolved state")
+if not lock.get("run_id") or not lock.get("software_version"):
+    raise SystemExit("build lock is missing run_id or software_version")
+if not isinstance(lock.get("variants"), list) or not lock["variants"]:
+    raise SystemExit("build lock has no hardware variants")
+if lock.get("smart_chats") not in ("enabled", "disabled"):
+    raise SystemExit("build lock has no valid Smart Chats profile")
+sources = lock.get("sources", {})
+for name in ("pib-backend", "cerebra"):
+    item = sources.get(name, {})
+    if item.get("tag") != lock["software_version"]:
+        raise SystemExit(f"{name} tag does not match software_version")
+    if not item.get("commit") or len(item["commit"]) != 40:
+        raise SystemExit(f"{name} commit is missing or malformed")
+print(lock["run_id"])
+print(lock["software_version"])
+print("sources/backend")
+print("sources/cerebra")
+print(lock["smart_chats"])
+PY
+)
+[[ "${#lock_values[@]}" -eq 5 ]] || die 'could not read source lock metadata'
+run_id="${lock_values[0]}"
+version="${lock_values[1]}"
+backend="$run_dir/${lock_values[2]}"
+cerebra="$run_dir/${lock_values[3]}"
+smart_chats="${lock_values[4]}"
+[[ "$(basename -- "$run_dir")" == "$run_id" ]] || die 'build lock run_id does not match its directory'
+for source in "$backend" "$cerebra"; do [[ -d "$source/.git" ]] || die "source checkout is missing: $source"; done
+[[ "$(git -C "$backend" rev-parse HEAD)" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"]["pib-backend"]["commit"])' "$lock_file")" ]] || die 'backend checkout does not match the lock'
+[[ "$(git -C "$cerebra" rev-parse HEAD)" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"]["cerebra"]["commit"])' "$lock_file")" ]] || die 'Cerebra checkout does not match the lock'
+
+available_bytes="$(df -B1 --output=avail "$run_dir" | tail -n 1 | tr -d ' ')"
+required_bytes=107374182400
+printf 'available_bytes=%s required_bytes=%s\n' "$available_bytes" "$required_bytes"
+[[ "$available_bytes" =~ ^[0-9]+$ && "$available_bytes" -ge "$required_bytes" ]] || die 'less than 100 GiB is free for input and image artifacts'
+
+for path in "$run_dir/inputs" "$run_dir/logs" "$run_dir/logs/containers"; do
+  [[ ! -L "$path" ]] || die "acquisition directory is a symlink: $path"
+done
+mkdir -p -m 0750 "$run_dir/inputs" "$run_dir/logs/containers"
+log="$run_dir/logs/containers/acquire.log"
+exec > >(tee -a "$log") 2>&1
+status="$run_dir/logs/containers/acquire.status"
+: >"$status"
+current_stage='start'
+on_exit() {
+  local rc=$?
+  if ((rc == 0)); then
+    printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$status"
+  else
+    printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
+      "$current_stage" "$rc" "$(date -Is)" >"$status"
+    echo "E2_CONTAINER_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+  fi
+}
+trap on_exit EXIT
+
+current_stage='prepare_nonsecret_compose_env'
+printf 'STAGE_START name=prepare_nonsecret_compose_env time=%s\n' "$(date -Is)"
+runtime_env="$backend/password.env"
+python3 - "$backend/setup/installation_scripts/docker_install.sh" "$runtime_env" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+installer = Path(sys.argv[1]).read_text(encoding="utf-8")
+matches = re.findall(
+    r'echo\s+"(TRYB_URL_PREFIX=https://[^"\r\n]+)"\s*>\s*"\$BACKEND_DIR"/password\.env',
+    installer,
+)
+if len(matches) != 1:
+    raise SystemExit("selected release does not declare one non-secret TRYB_URL_PREFIX default")
+path = Path(sys.argv[2])
+expected = matches[0] + "\n"
+if path.is_symlink():
+    raise SystemExit("backend password.env is a symlink; refusing to follow it")
+if path.exists():
+    if path.read_text(encoding="utf-8") != expected:
+        raise SystemExit("backend password.env exists with non-default content; preserving it and refusing to expose credentials")
+    os.chmod(path, 0o644)
+else:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as destination:
+        destination.write(expected)
+PY
+runtime_env_sha="$(sha256sum "$runtime_env" | awk '{print $1}')"
+printf 'COMPOSE_RUNTIME_ENV=nonsecret-default sha256=%s\n' "$runtime_env_sha"
+
+current_stage='resolve_backend_compose_images'
+printf 'STAGE_START name=%s time=%s\n' "$current_stage" "$(date -Is)"
+backend_profile_args=(--profile all)
+if [[ "$smart_chats" == enabled ]]; then backend_profile_args+=(--profile hermes); fi
+PIB_IMAGE_TAG="$version" docker compose --project-directory "$backend" -f "$backend/docker-compose.yaml" \
+  "${backend_profile_args[@]}" config --images >"$run_dir/inputs/backend-images.raw"
+[[ -s "$run_dir/inputs/backend-images.raw" ]] || die 'backend Compose resolved no image references'
+
+current_stage='resolve_cerebra_compose_images'
+printf 'STAGE_START name=%s time=%s\n' "$current_stage" "$(date -Is)"
+PIB_IMAGE_TAG="$version" docker compose --project-directory "$cerebra" -f "$cerebra/docker-compose.yaml" \
+  config --images >"$run_dir/inputs/cerebra-images.raw"
+[[ -s "$run_dir/inputs/cerebra-images.raw" ]] || die 'Cerebra Compose resolved no image references'
+
+current_stage='pull_arm64_images'
+sort -u "$run_dir/inputs/backend-images.raw" "$run_dir/inputs/cerebra-images.raw" >"$run_dir/inputs/images.txt"
+[[ -s "$run_dir/inputs/images.txt" ]] || die 'no container images were selected'
+while IFS= read -r image; do
+  [[ -n "$image" && "$image" != *$'\t'* ]] || die 'Compose returned an invalid image reference'
+  printf 'STAGE_START name=pull_image time=%s image=%s platform=linux/arm64\n' "$(date -Is)" "$image"
+  docker pull --platform=linux/arm64 "$image"
+  platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
+  [[ "$platform" == 'linux/arm64' ]] || die "$image resolved to $platform, expected linux/arm64"
+  if [[ "$image" == *@sha256:* ]]; then
+    repository="${image%@*}"
+  elif [[ "${image##*/}" == *:* ]]; then
+    repository="${image%:*}"
+  else
+    repository="$image"
+  fi
+  digest_ref="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F -m1 "$repository@sha256:" || true)"
+  [[ -n "$digest_ref" ]] || die "registry digest is unavailable for $image"
+  digest="${digest_ref##*@}"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "malformed registry digest for $image: $digest"
+  printf '%s\t%s\t%s\t%s\n' "$image" "$digest" pending "$platform" >>"$run_dir/inputs/oci-manifest.tsv"
+done <"$run_dir/inputs/images.txt"
+
+current_stage='save_oci_archive'
+archive="$run_dir/inputs/containers.tar"
+mapfile -t image_refs <"$run_dir/inputs/images.txt"
+docker save --output "$archive.tmp" "${image_refs[@]}"
+current_stage='validate_saved_archive_manifest'
+python3 - "$archive.tmp" "$run_dir/inputs/oci-manifest.tsv" "$run_dir/inputs/oci-manifest.tsv.tmp" <<'PY'
+import hashlib
+import json
+import sys
+import tarfile
+from pathlib import Path
+
+archive_path, source_path, output_path = map(Path, sys.argv[1:])
+rows = []
+expected = {}
+for number, line in enumerate(source_path.read_text(encoding="utf-8").splitlines(), 1):
+    fields = line.split("\t")
+    if len(fields) != 4 or fields[2] != "pending":
+        raise SystemExit(f"invalid pending OCI manifest row {number}")
+    reference, registry_digest, _, platform = fields
+    if reference in expected:
+        raise SystemExit(f"duplicate OCI image reference: {reference}")
+    expected[reference] = (registry_digest, platform)
+    rows.append((reference, registry_digest, platform))
+
+try:
+    with tarfile.open(archive_path, "r:") as source:
+        member = source.getmember("manifest.json")
+        manifest_stream = source.extractfile(member)
+        if manifest_stream is None:
+            raise SystemExit("Docker archive manifest.json is unreadable")
+        archive_manifest = json.load(manifest_stream)
+        config_ids = {}
+        for item in archive_manifest:
+            config_name = item.get("Config")
+            tags = item.get("RepoTags") or []
+            if not isinstance(config_name, str) or not tags:
+                raise SystemExit("Docker archive entry has no config or repository tags")
+            config_member = source.extractfile(config_name)
+            if config_member is None:
+                raise SystemExit(f"Docker archive config is missing: {config_name}")
+            config_data = config_member.read()
+            config = json.loads(config_data)
+            if config.get("os") != "linux" or config.get("architecture") != "arm64":
+                raise SystemExit(f"Docker archive config has unexpected platform for {tags}: {config.get('os')}/{config.get('architecture')}")
+            config_id = "sha256:" + hashlib.sha256(config_data).hexdigest()
+            for tag in tags:
+                if tag in config_ids:
+                    raise SystemExit(f"duplicate Docker archive repository tag: {tag}")
+                config_ids[tag] = config_id
+except (tarfile.TarError, OSError, json.JSONDecodeError, KeyError) as error:
+    raise SystemExit(f"cannot inspect Docker archive manifest: {error}")
+
+if set(config_ids) != set(expected):
+    missing = sorted(set(expected) - set(config_ids))
+    unexpected = sorted(set(config_ids) - set(expected))
+    raise SystemExit(f"Docker archive tags do not match selected references; missing={missing}, unexpected={unexpected}")
+
+with output_path.open("w", encoding="utf-8", newline="\n") as output:
+    for reference, registry_digest, platform in rows:
+        output.write(f"{reference}\t{registry_digest}\t{config_ids[reference]}\t{platform}\n")
+print(f"DOCKER_ARCHIVE_CONFIG_IDS=PASS images={len(rows)}")
+PY
+mv -- "$run_dir/inputs/oci-manifest.tsv.tmp" "$run_dir/inputs/oci-manifest.tsv"
+mv -- "$archive.tmp" "$archive"
+sha256sum "$archive" >"$archive.sha256"
+archive_bytes="$(stat -c %s "$archive")"
+archive_sha="$(awk '{print $1}' "$archive.sha256")"
+manifest_sha="$(sha256sum "$run_dir/inputs/oci-manifest.tsv" | awk '{print $1}')"
+
+current_stage='update_build_lock'
+PIB_E2_LOCK="$lock_file" \
+PIB_E2_ARCHIVE_RELATIVE='inputs/containers.tar' \
+PIB_E2_ARCHIVE_BYTES="$archive_bytes" \
+PIB_E2_ARCHIVE_SHA="$archive_sha" \
+PIB_E2_MANIFEST_RELATIVE='inputs/oci-manifest.tsv' \
+PIB_E2_MANIFEST_SHA="$manifest_sha" \
+PIB_E2_RUNTIME_ENV_RELATIVE='sources/backend/password.env' \
+PIB_E2_RUNTIME_ENV_SHA="$runtime_env_sha" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["PIB_E2_LOCK"])
+lock = json.loads(path.read_text(encoding="utf-8"))
+if lock.get("state") != "sources-resolved":
+    raise SystemExit("source lock changed during container acquisition")
+lock["containers"] = {
+    "platform": "linux/arm64",
+    "runtime_env_path": os.environ["PIB_E2_RUNTIME_ENV_RELATIVE"],
+    "runtime_env_sha256": os.environ["PIB_E2_RUNTIME_ENV_SHA"],
+    "manifest_path": os.environ["PIB_E2_MANIFEST_RELATIVE"],
+    "manifest_sha256": os.environ["PIB_E2_MANIFEST_SHA"],
+    "archive_path": os.environ["PIB_E2_ARCHIVE_RELATIVE"],
+    "archive_bytes": int(os.environ["PIB_E2_ARCHIVE_BYTES"]),
+    "archive_sha256": os.environ["PIB_E2_ARCHIVE_SHA"],
+}
+lock["state"] = "containers-prepared"
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+temporary.replace(path)
+PY
+sha256sum "$lock_file" >"$lock_file.sha256"
+current_stage='complete'
+printf 'CONTAINERS_ARCHIVE=%s\n' "$archive"
+printf 'CONTAINERS_BYTES=%s\nCONTAINERS_SHA256=%s\n' "$archive_bytes" "$archive_sha"
+printf 'OCI_MANIFEST_SHA256=%s\n' "$manifest_sha"
+echo 'E2_CONTAINER_ACQUISITION_PASS'

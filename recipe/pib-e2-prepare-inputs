@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+stage='/home/pib/e2-stage/recipe'
+runs='/home/pib/e2-stage/runs'
+session='pib-e2-prepare-inputs'
+worker=0
+version=''
+run_id=''
+variant_args=()
+log=''
+status=''
+current_step='initialization'
+status_written=0
+initial_log=''
+original_args=("$@")
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  pib-e2-prepare-inputs --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
+  pib-e2-prepare-inputs --resume RUN_ID
+
+Resolve or resume one immutable PIB input run, then acquire its containers,
+assets, base OS, Ollama model/runtime, and deterministic application payload.
+The command runs in tmux and refuses to call a run complete while package
+provenance is still missing.
+--direct-llm excludes the Hermes profile and is frozen in the run lock.
+EOF
+}
+die() { echo "E2 input preparation refused: $*" >&2; exit 1; }
+on_exit() {
+  local rc=$?
+  set +e
+  if [[ -n "$status" && "$status_written" -eq 0 ]]; then
+    printf 'result=FAIL\nrun_id=%s\nfailed_step=%s\nexit_code=%s\nupdated_at=%s\n' \
+      "${run_id:-unknown}" "$current_step" "$rc" "$(date -Is)" >"$status"
+  fi
+  if [[ -n "$initial_log" && -f "$initial_log" ]]; then
+    if [[ "$rc" -ne 0 && -z "$log" ]]; then
+      local failure_dir="$runs/preparation-failures" failed_log early_status
+      mkdir -p "$failure_dir"
+      failed_log="$failure_dir/$(basename "$initial_log").failed.log"
+      early_status="${failed_log%.log}.status"
+      mv -- "$initial_log" "$failed_log"
+      printf 'result=FAIL\nrun_id=%s\nfailed_step=%s\nexit_code=%s\nlog=%s\nupdated_at=%s\n' \
+        "${run_id:-unknown}" "$current_step" "$rc" "$failed_log" "$(date -Is)" >"$early_status"
+      printf 'E2_PREPARATION_EARLY_FAILURE step=%s exit=%s log=%s\n' "$current_step" "$rc" "$failed_log" >&2
+    else
+      rm -f -- "$initial_log"
+    fi
+  fi
+  return "$rc"
+}
+trap on_exit EXIT
+run_helper() {
+  local helper="$1" expected="$2" rc after
+  shift 2
+  local old_errexit=0
+  [[ $- == *e* ]] && old_errexit=1
+  set +e
+  bash "$stage/$helper" "$lock_file" "$@"
+  rc=$?
+  (( old_errexit == 0 )) || set -e
+  (( rc == 0 )) || return "$rc"
+  after="$(python3 - "$lock_file" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding='utf-8')).get('state', ''))
+PY
+)" || return $?
+  [[ "$after" == "$expected" ]] || { echo "Expected lock state $expected, found $after" >&2; return 21; }
+  (cd "$(dirname -- "$lock_file")" && sha256sum --check --status build-lock.json.sha256) || {
+    echo 'Build-lock checksum did not validate after acquisition.' >&2
+    return 22
+  }
+}
+
+while (($#)); do
+  case "$1" in
+    --worker) worker=1; shift ;;
+    --version)
+      (($# >= 2)) || { usage; exit 2; }
+      version="$2"; shift 2 ;;
+    --resume)
+      (($# >= 2)) || { usage; exit 2; }
+      run_id="$2"; shift 2 ;;
+    --variant|--all)
+      variant_args+=("$1")
+      if [[ "$1" == --variant ]]; then
+        (($# >= 2)) || { usage; exit 2; }
+        variant_args+=("$2"); shift 2
+      else shift
+      fi ;;
+    --direct-llm) variant_args+=(--direct-llm); shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage; die "unknown argument: $1" ;;
+  esac
+done
+
+if (( worker == 1 )) && [[ -d "$runs" ]]; then
+  initial_log="$(mktemp "$runs/prepare-inputs.XXXXXX.log")"
+  exec > >(tee -a "$initial_log") 2>&1
+  current_step='startup_validation'
+fi
+
+[[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
+[[ -d "$stage" && -d "$runs" ]] || die 'the E2 NVMe staging tree is missing'
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected an internal NVMe partition"
+[[ -z "$version" || -z "$run_id" ]] || die 'choose either --version or --resume'
+if [[ -n "$version" ]]; then
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'version must be an explicit release tag'
+  [[ ${#variant_args[@]} -gt 0 ]] || variant_args=(--variant pib5edu)
+else
+  [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'supply a valid run ID with --resume'
+  ((${#variant_args[@]} == 0)) || die '--variant/--all can be selected only with --version'
+fi
+
+for helper in pib-e2-resolve-version pib-e2-acquire-containers pib-e2-acquire-assets \
+  pib-e2-acquire-base-os pib-e2-acquire-ollama pib-e2-prepare-payload \
+  pib-e2-finalize-inputs pib-e2-validate-build-lock; do
+  [[ -s "$stage/$helper" ]] || die "staged helper is missing: $helper"
+done
+command -v tmux >/dev/null || die 'tmux is not installed'
+
+if (( worker == 0 )); then
+  if tmux has-session -t "$session" 2>/dev/null; then
+    die "input-preparation session already exists: $session"
+  fi
+  tmux new-session -d -s "$session" /bin/bash "$0" --worker "${original_args[@]}"
+  echo "E2_INPUT_PREPARATION_LAUNCHED session=$session"
+  exec tmux attach-session -t "$session"
+fi
+
+if [[ -n "$version" ]]; then
+  current_step='version_resolution'
+  set +e
+  bash "$stage/pib-e2-resolve-version" --version "$version" "${variant_args[@]}"
+  resolver_rc=$?
+  set -e
+  (( resolver_rc == 0 )) || die "version resolution failed with exit code $resolver_rc"
+  lock_file="$(sed -n 's/^BUILD_LOCK=//p' "$initial_log" | tail -n 1)"
+  [[ -n "$lock_file" ]] || die 'resolver did not report BUILD_LOCK'
+else
+  current_step='existing_lock_lookup'
+  lock_file="$runs/$run_id/build-lock.json"
+  [[ -s "$lock_file" ]] || die "run lock is missing: $lock_file"
+fi
+lock_file="$(realpath -e -- "$lock_file")"
+case "$lock_file" in "$runs"/*/build-lock.json) ;; *) die 'build lock escaped the run directory' ;; esac
+run_dir="$(dirname -- "$lock_file")"
+log="$run_dir/logs/prepare-inputs.log"
+status="$run_dir/logs/prepare-inputs.status"
+mkdir -p "$(dirname -- "$log")"
+cat "$initial_log" >>"$log"
+run_id="$(basename -- "$run_dir")"
+printf 'result=RUNNING\nrun_id=%s\nstarted_at=%s\n' "$run_id" "$(date -Is)" >"$status"
+current_step='input_acquisition'
+exec > >(tee -a "$log") 2>&1
+printf 'E2_INPUT_PREPARATION_START run_id=%s at=%s\n' "$run_id" "$(date -Is)"
+
+state="$(python3 - "$lock_file" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding='utf-8')).get('state', ''))
+PY
+)"
+while :; do
+  case "$state" in
+    sources-resolved) helper=pib-e2-acquire-containers; expected=containers-prepared ;;
+    containers-prepared) helper=pib-e2-acquire-assets; expected=assets-prepared ;;
+    assets-prepared) helper=pib-e2-acquire-base-os; expected=base-os-prepared ;;
+    base-os-prepared) helper=pib-e2-acquire-ollama; expected=ollama-prepared ;;
+    ollama-prepared) helper=pib-e2-prepare-payload; expected=payload-prepared ;;
+    payload-prepared)
+      helper=pib-e2-finalize-inputs; expected=prepared ;;
+    prepared)
+      bash "$run_dir/recipe/pib-e2-validate-build-lock" "$lock_file"
+      printf 'result=PASS\nrun_id=%s\nstate=prepared\nupdated_at=%s\n' \
+        "$run_id" "$(date -Is)" >"$status"
+      status_written=1
+      echo 'E2_INPUT_PREPARATION_PASS'
+      exit 0 ;;
+    *) die "unsupported build-lock state: $state" ;;
+  esac
+  current_step="$helper"
+  printf 'PREPARE_STEP_START helper=%s input_state=%s at=%s\n' "$helper" "$state" "$(date -Is)"
+  if run_helper "$helper" "$expected"; then
+    state="$expected"
+    printf 'PREPARE_STEP_END helper=%s result=PASS state=%s at=%s\n' "$helper" "$state" "$(date -Is)"
+  else
+    rc=$?
+    printf 'result=FAIL\nrun_id=%s\nstate=%s\nfailed_step=%s\nexit_code=%s\nupdated_at=%s\n' \
+      "$run_id" "$state" "$helper" "$rc" "$(date -Is)" >"$status"
+    status_written=1
+    echo "E2_INPUT_PREPARATION_FAIL helper=$helper exit=$rc"
+    exit "$rc"
+  fi
+done

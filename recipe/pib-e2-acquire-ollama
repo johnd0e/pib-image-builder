@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() { echo 'Usage: pib-e2-acquire-ollama /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+die() { echo "E2 Ollama acquisition refused: $*" >&2; exit 1; }
+
+[[ "$#" -eq 1 ]] || { usage; exit 2; }
+[[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
+[[ "$(uname -m)" == 'aarch64' ]] || die "host architecture is $(uname -m), expected aarch64"
+
+readonly staging_root='/home/pib/e2-stage'
+readonly runs_root="$staging_root/runs"
+readonly ollama_version='v0.40.18'
+readonly ollama_url="https://github.com/ollama/ollama/releases/download/$ollama_version/ollama-linux-arm64.tar.zst"
+readonly ollama_sha256='63f01dae3b65641866991e75e2aecb7aed8a4041f4c2c3c7d92862c5a47ebed6'
+readonly model_alias='qwen-fast'
+lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
+case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
+run_dir="$(dirname -- "$lock_file")"
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected a partition on the internal NVMe"
+[[ -d "$staging_root" && -w "$staging_root" && "$(findmnt -nro SOURCE --target "$staging_root")" == "$root_source" ]] || die 'the pib staging directory is not writable on the running NVMe root device'
+(( $(stat -c %u "$lock_file") == EUID )) || die 'build lock must be owned by the pib operator'
+[[ -s "$lock_file.sha256" ]] || die 'build lock checksum sidecar is missing'
+(cd "$run_dir" && sha256sum --check --status "$(basename -- "$lock_file").sha256") || die 'build lock checksum does not match'
+
+mkdir -p -m 0750 "$run_dir/logs/ollama"
+exec 9>"$run_dir/ollama.lock"
+flock -n 9 || die 'another acquisition is using this run directory'
+
+log="$run_dir/logs/ollama/acquire.log"
+status="$run_dir/logs/ollama/acquire.status"
+exec > >(tee -a "$log") 2>&1
+current_stage='preflight'
+ollama_pid=''
+on_exit() {
+  local rc=$?
+  if [[ -n "$ollama_pid" ]] && kill -0 "$ollama_pid" 2>/dev/null; then
+    kill "$ollama_pid" 2>/dev/null || true
+    wait "$ollama_pid" 2>/dev/null || true
+  fi
+  if ((rc == 0)); then
+    printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$status"
+  else
+    printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
+      "$current_stage" "$rc" "$(date -Is)" >"$status"
+    echo "E2_OLLAMA_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+  fi
+}
+trap on_exit EXIT
+
+for path in \
+  "$run_dir/ollama.json"; do
+  [[ ! -e "$path" ]] || die "Ollama output already exists; refusing to overwrite: $path"
+done
+for tool in curl python3 sha256sum tar zstd; do command -v "$tool" >/dev/null || die "required host tool is missing: $tool"; done
+
+current_stage='validate_build_lock'
+mapfile -t lock_values < <(python3 - "$lock_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+if lock.get("schema_version") != 1 or lock.get("state") != "base-os-prepared":
+    raise SystemExit("build lock must be schema 1 in base-os-prepared state")
+base = lock.get("base_os", {})
+assets = lock.get("assets", {})
+if base.get("manifest_path") != "base-os.json" or not base.get("manifest_sha256"):
+    raise SystemExit("build lock has no verified base OS manifest")
+if assets.get("manifest_path") != "asset-manifest.json" or not assets.get("manifest_sha256"):
+    raise SystemExit("build lock has no verified application asset manifest")
+if lock.get("sources", {}).get("pib-backend", {}).get("checkout") != "sources/backend":
+    raise SystemExit("backend checkout path in lock is invalid")
+print(lock["run_id"])
+print(lock["software_version"])
+print(lock["sources"]["pib-backend"]["commit"])
+print(base["manifest_sha256"])
+print(assets["manifest_sha256"])
+PY
+)
+[[ "${#lock_values[@]}" -eq 5 ]] || die 'could not read build lock metadata'
+run_id="${lock_values[0]}"
+version="${lock_values[1]}"
+backend="$run_dir/sources/backend"
+current_stage='verify_source_and_manifests'
+[[ "$(basename -- "$run_dir")" == "$run_id" ]] || die 'build lock run_id does not match its directory'
+[[ "$(git -C "$backend" rev-parse HEAD)" == "${lock_values[2]}" ]] || die 'backend checkout does not match the build lock'
+[[ "$(sha256sum "$run_dir/base-os.json" | awk '{print $1}')" == "${lock_values[3]}" ]] || die 'base OS manifest does not match the build lock'
+[[ "$(sha256sum "$run_dir/asset-manifest.json" | awk '{print $1}')" == "${lock_values[4]}" ]] || die 'application asset manifest does not match the build lock'
+
+current_stage='resolve_model_reference'
+modelfile="$backend/setup/ollama/Modelfile"
+[[ -s "$modelfile" ]] || die "selected backend release has no Ollama Modelfile: $modelfile"
+model="$(python3 - "$modelfile" <<'PY'
+import sys
+from pathlib import Path
+
+entries = []
+for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    line = line.partition("#")[0].strip()
+    if line and line.split(None, 1)[0].upper() == "FROM":
+        parts = line.split()
+        if len(parts) != 2:
+            raise SystemExit("Ollama Modelfile FROM must contain exactly one model reference")
+        entries.append(parts[1])
+if len(entries) != 1:
+    raise SystemExit(f"expected exactly one FROM model in selected Modelfile, found {len(entries)}")
+print(entries[0])
+PY
+)" || die 'could not resolve base model from the selected backend Modelfile'
+[[ "$model" =~ ^[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+)?$ ]] || die "unsupported Ollama model reference in Modelfile: $model"
+
+mkdir -p -m 0750 "$run_dir/inputs" "$run_dir/inputs/payload-root/home/pib/app/data/ollama"
+
+runtime_archive="$run_dir/inputs/ollama-runtime.tar.zst"
+runtime_dir="$run_dir/inputs/ollama-runtime"
+model_root="$run_dir/inputs/payload-root/home/pib/app/data/ollama/models"
+if [[ -e "$model_root" ]]; then
+  [[ -d "$model_root" && ! -L "$model_root" ]] || die 'existing Ollama model store is not a regular directory; preserving it'
+  if [[ -z "$(find "$model_root" -mindepth 1 -print -quit)" ]]; then
+    echo 'OLLAMA_MODEL_STORE=REUSED_EMPTY_DIRECTORY'
+  else
+    model_name="${model%%:*}"
+    model_tag="${model#*:}"
+    [[ "$model_tag" != "$model" ]] || model_tag='latest'
+    model_manifest="$model_root/manifests/registry.ollama.ai/library/$model_name/$model_tag"
+    [[ -d "$model_root/blobs" && -d "$model_root/manifests" && -f "$model_manifest" && ! -L "$model_manifest" ]] || die 'existing Ollama model store is non-empty but does not contain the selected base model; preserving it'
+    python3 - "$model_root" <<'PY' || die 'existing Ollama model store contains an unexpected symlink; preserving it'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve(strict=True)
+for path in root.rglob("*"):
+    if not path.is_symlink():
+        continue
+    target = path.resolve(strict=True)
+    relative = path.relative_to(root)
+    if relative.parts[0] != "manifests-v2" or target.parent != (root / "blobs") or not target.name.startswith("sha256-"):
+        raise SystemExit(1)
+PY
+    echo "OLLAMA_MODEL_STORE=RESUMING_VERIFIED_LAYOUT model=$model"
+  fi
+else
+  mkdir -m 0750 "$model_root"
+fi
+current_stage='download_runtime'
+printf 'STAGE_START name=%s time=%s version=%s\n' "$current_stage" "$(date -Is)" "$ollama_version"
+if [[ -e "$runtime_archive" ]]; then
+  [[ -f "$runtime_archive" && ! -L "$runtime_archive" ]] || die 'existing Ollama runtime archive is not a regular file; preserving it'
+  [[ "$(sha256sum "$runtime_archive" | awk '{print $1}')" == "$ollama_sha256" ]] || die 'existing Ollama runtime archive does not match the pinned official release artifact'
+  echo 'OLLAMA_RUNTIME_ARCHIVE=REUSED_PINNED'
+else
+  curl -fL --retry 3 --retry-delay 2 "$ollama_url" -o "$runtime_archive.tmp"
+  [[ "$(sha256sum "$runtime_archive.tmp" | awk '{print $1}')" == "$ollama_sha256" ]] || die 'Ollama runtime archive SHA-256 does not match the pinned official release artifact'
+  mv -- "$runtime_archive.tmp" "$runtime_archive"
+fi
+current_stage='extract_runtime'
+if [[ -e "$runtime_dir" ]]; then
+  [[ -d "$runtime_dir" && ! -L "$runtime_dir" && -x "$runtime_dir/bin/ollama" ]] || die 'existing Ollama runtime directory is incomplete or unsafe; preserving it'
+  echo 'OLLAMA_RUNTIME_TREE=REUSED_EXISTING'
+else
+  mkdir -m 0750 "$runtime_dir"
+  tar --zstd -xf "$runtime_archive" -C "$runtime_dir" --exclude='lib/ollama/cuda_v*'
+fi
+[[ -x "$runtime_dir/bin/ollama" ]] || die 'Ollama runtime archive has no executable bin/ollama'
+current_stage='verify_runtime_version'
+runtime_report="$("$runtime_dir/bin/ollama" --version 2>&1)" || die 'Ollama runtime could not execute on the ARM64 host'
+expected_runtime_version="${ollama_version#v}"
+grep -Fq "version is $expected_runtime_version" <<<"$runtime_report" || die "downloaded runtime version differs from $expected_runtime_version: $runtime_report"
+
+current_stage='resolve_registry_model_digest'
+model_path="${model%%:*}"
+model_tag="${model##*:}"
+if [[ "$model_path" == "$model" ]]; then model_tag='latest'; fi
+if [[ "$model_path" != */* ]]; then model_path="library/$model_path"; fi
+registry_manifest="$run_dir/inputs/ollama-base-model.registry.json"
+registry_headers="$run_dir/inputs/ollama-base-model.registry.headers"
+curl -fsSL --retry 3 --retry-delay 2 \
+  -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+  -D "$registry_headers.tmp" "https://registry.ollama.ai/v2/$model_path/manifests/$model_tag" \
+  -o "$registry_manifest.tmp"
+registry_manifest_sha="$(sha256sum "$registry_manifest.tmp" | awk '{print "sha256:" $1}')"
+header_digest="$(awk 'tolower($1) == "docker-content-digest:" {gsub("\r", ""); print $2}' "$registry_headers.tmp" | tail -n 1)"
+if [[ -n "$header_digest" ]]; then
+  [[ "$header_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die 'Ollama registry returned a malformed Docker-Content-Digest header'
+  [[ "$registry_manifest_sha" == "$header_digest" ]] || die 'Ollama registry manifest bytes do not match Docker-Content-Digest'
+  registry_digest="$header_digest"
+  registry_digest_source='docker-content-digest-header'
+else
+  registry_digest="$registry_manifest_sha"
+  registry_digest_source='sha256-of-tls-verified-manifest-bytes'
+  printf 'NOTE Ollama registry omitted Docker-Content-Digest; using SHA-256 of exact HTTPS response bytes\n'
+fi
+mv -- "$registry_manifest.tmp" "$registry_manifest"
+mv -- "$registry_headers.tmp" "$registry_headers"
+
+current_stage='prepare_local_model_store'
+export OLLAMA_HOST='127.0.0.1:11435'
+export OLLAMA_MODELS="$model_root"
+export OLLAMA_NO_CLOUD=1
+export OLLAMA_KEEP_ALIVE=0
+"$runtime_dir/bin/ollama" serve >"$run_dir/logs/ollama/server.log" 2>&1 &
+ollama_pid=$!
+ready=0
+for _ in $(seq 1 60); do
+  if ! kill -0 "$ollama_pid" 2>/dev/null; then die 'Ollama server stopped during startup'; fi
+  if curl -fsS --max-time 2 http://127.0.0.1:11435/api/tags >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
+((ready == 1)) || die 'Ollama API did not become ready within 60 seconds'
+printf 'STAGE_START name=pull_base_model time=%s model=%s registry_digest=%s\n' "$(date -Is)" "$model" "$registry_digest"
+"$runtime_dir/bin/ollama" pull "$model"
+base_model_json="$run_dir/inputs/ollama-base-model.local.json"
+curl -fsS --max-time 5 http://127.0.0.1:11435/api/tags -o "$base_model_json.tmp"
+base_local_digest="$(python3 - "$base_model_json.tmp" "$model" <<'PY'
+import json
+import sys
+
+requested = sys.argv[2]
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+matches = [entry for entry in document.get("models", []) if entry.get("name") == requested or entry.get("model") == requested]
+if len(matches) != 1:
+    raise SystemExit(f"expected one local Ollama model named {requested}, found {len(matches)}")
+print(matches[0].get("digest", ""))
+PY
+)"
+[[ "sha256:$base_local_digest" == "$registry_digest" ]] || die "pulled Ollama model digest $base_local_digest differs from the registry digest $registry_digest"
+mv -- "$base_model_json.tmp" "$base_model_json"
+
+current_stage='create_release_model_alias'
+"$runtime_dir/bin/ollama" create "$model_alias" -f "$modelfile"
+curl -fsS --max-time 5 http://127.0.0.1:11435/api/tags -o "$run_dir/inputs/ollama-models.local.json.tmp"
+derived_local_digest="$(python3 - "$run_dir/inputs/ollama-models.local.json.tmp" "$model_alias:latest" <<'PY'
+import json
+import sys
+
+requested = sys.argv[2]
+document = json.load(open(sys.argv[1], encoding="utf-8"))
+matches = [entry for entry in document.get("models", []) if entry.get("name") == requested or entry.get("model") == requested]
+if len(matches) != 1:
+    raise SystemExit(f"expected one local Ollama model named {requested}, found {len(matches)}")
+print(matches[0].get("digest", ""))
+PY
+)"
+[[ "$derived_local_digest" =~ ^[0-9a-f]{64}$ ]] || die 'derived Ollama model alias has no local content digest'
+mv -- "$run_dir/inputs/ollama-models.local.json.tmp" "$run_dir/inputs/ollama-models.local.json"
+legacy_derived_manifest="$model_root/manifests/registry.ollama.ai/library/$model_alias/latest"
+modern_derived_manifest="$model_root/manifests-v2/ollama.com/library/$model_alias/latest"
+[[ -s "$legacy_derived_manifest" || -s "$modern_derived_manifest" ]] || \
+  die "Ollama API reports $model_alias:latest, but neither supported local manifest exists: $legacy_derived_manifest; $modern_derived_manifest"
+
+current_stage='verify_model_store_and_write_manifest'
+python3 - "$model_root" "$run_dir" "$run_id" "$version" "$model" "$registry_digest" "$derived_local_digest" "$ollama_version" "$ollama_sha256" "$modelfile" "$registry_digest_source" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+model_root, run_dir, run_id, version, base_model, registry_digest, derived_digest, ollama_version, runtime_sha, modelfile, registry_digest_source = sys.argv[1:]
+root = Path(model_root)
+blobs = sorted((root / "blobs").glob("sha256-*"))
+if not blobs:
+    raise SystemExit("Ollama model store has no content blobs")
+files = []
+for path in sorted(p for p in root.rglob("*") if p.is_file()):
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Ollama also writes descriptive JSON sidecars under metadata/ using the
+    # referenced blob digest in the filename. Only blob bytes are content-addressed.
+    if path.parent == root / "blobs" and path.name.startswith("sha256-") and digest != path.name.removeprefix("sha256-"):
+        raise SystemExit(f"Ollama blob hash does not match its filename: {path.name}")
+    files.append({"path": path.relative_to(root).as_posix(), "size_bytes": path.stat().st_size, "sha256": digest})
+document = {
+    "schema_version": 1,
+    "run_id": run_id,
+    "software_version": version,
+    "runtime": {"version": ollama_version, "url": "https://github.com/ollama/ollama/releases/download/" + ollama_version + "/ollama-linux-arm64.tar.zst", "archive_sha256": runtime_sha},
+    "base_model": {"reference": base_model, "registry_digest": registry_digest, "registry_digest_source": registry_digest_source},
+    "derived_model": {"name": "qwen-fast:latest", "local_digest": derived_digest, "modelfile_sha256": hashlib.sha256(Path(modelfile).read_bytes()).hexdigest()},
+    "model_store": {"path": "inputs/payload-root/home/pib/app/data/ollama/models", "files": files},
+    "runtime_path": "inputs/ollama-runtime",
+    "runtime_archive_path": "inputs/ollama-runtime.tar.zst",
+}
+destination = Path(run_dir) / "ollama.json"
+destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+manifest_sha="$(sha256sum "$run_dir/ollama.json" | awk '{print $1}')"
+sha256sum "$run_dir/ollama.json" >"$run_dir/ollama.json.sha256"
+
+PIB_E2_LOCK="$lock_file" PIB_E2_OLLAMA_SHA="$manifest_sha" PIB_E2_RUNTIME_SHA="$ollama_sha256" \
+PIB_E2_BASE_MODEL="$model" PIB_E2_REGISTRY_DIGEST="$registry_digest" PIB_E2_DERIVED_DIGEST="$derived_local_digest" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["PIB_E2_LOCK"])
+lock = json.loads(path.read_text(encoding="utf-8"))
+if lock.get("state") != "base-os-prepared":
+    raise SystemExit("build lock changed during Ollama acquisition")
+lock["ollama"] = {
+    "manifest_path": "ollama.json",
+    "manifest_sha256": os.environ["PIB_E2_OLLAMA_SHA"],
+    "runtime_archive_sha256": os.environ["PIB_E2_RUNTIME_SHA"],
+    "base_model": os.environ["PIB_E2_BASE_MODEL"],
+    "base_model_registry_digest": os.environ["PIB_E2_REGISTRY_DIGEST"],
+    "derived_model": "qwen-fast:latest",
+    "derived_model_digest": os.environ["PIB_E2_DERIVED_DIGEST"],
+}
+lock["state"] = "ollama-prepared"
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+temporary.replace(path)
+PY
+sha256sum "$lock_file" >"$lock_file.sha256"
+current_stage='complete'
+printf 'OLLAMA_BASE_MODEL=%s\nOLLAMA_BASE_DIGEST=%s\nOLLAMA_DERIVED_MODEL=%s:latest\nOLLAMA_DERIVED_DIGEST=%s\nOLLAMA_MANIFEST_SHA256=%s\n' \
+  "$model" "$registry_digest" "$model_alias" "$derived_local_digest" "$manifest_sha"
+echo 'E2_OLLAMA_ACQUISITION_PASS'

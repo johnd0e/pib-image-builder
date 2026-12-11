@@ -1,0 +1,15 @@
+[Unit]
+Description=Enable Wi-Fi radio once for local network provisioning
+After=NetworkManager.service
+Wants=NetworkManager.service
+Before=pib-e2-first-boot.service graphical.target
+ConditionPathExists=!/var/lib/pib-e2-image/wifi-radio-enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot
+TimeoutStartSec=20
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

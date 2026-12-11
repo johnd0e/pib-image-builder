@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() { echo 'Usage: pib-e2-prepare-payload /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+die() { echo "E2 payload preparation refused: $*" >&2; exit 1; }
+
+[[ "$#" -eq 1 ]] || { usage; exit 2; }
+[[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
+readonly staging_root='/home/pib/e2-stage'
+readonly runs_root="$staging_root/runs"
+lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
+case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
+run_dir="$(dirname -- "$lock_file")"
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected a partition on the internal NVMe"
+[[ -d "$staging_root" && -w "$staging_root" && "$(findmnt -nro SOURCE --target "$staging_root")" == "$root_source" ]] || die 'the pib staging directory is not writable on the running NVMe root device'
+(( $(stat -c %u "$lock_file") == EUID )) || die 'build lock must be owned by the pib operator'
+[[ -s "$lock_file.sha256" ]] || die 'build lock checksum sidecar is missing'
+(cd "$run_dir" && sha256sum --check --status "$(basename -- "$lock_file").sha256") || die 'build lock checksum does not match'
+for tool in cp diff git python3 sha256sum tar zstd; do command -v "$tool" >/dev/null || die "required host tool is missing: $tool"; done
+
+exec 9>"$run_dir/payload.lock"
+flock -n 9 || die 'another payload operation is using this run directory'
+
+mkdir -p -m 0750 "$run_dir/logs/payload"
+log="$run_dir/logs/payload/prepare.log"
+status="$run_dir/logs/payload/prepare.status"
+exec > >(tee -a "$log") 2>&1
+current_stage='preflight'
+assembly=''
+temporary_archive=''
+runtime_tmp=''
+on_exit() {
+  local rc=$?
+  [[ -z "$assembly" ]] || rm -rf -- "$assembly"
+  [[ -z "$temporary_archive" ]] || rm -f -- "$temporary_archive"
+  [[ -z "$runtime_tmp" ]] || rm -rf -- "$runtime_tmp"
+  if ((rc == 0)); then
+    printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$status"
+  else
+    printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
+      "$current_stage" "$rc" "$(date -Is)" >"$status"
+    echo "E2_PAYLOAD_PREPARATION_FAIL stage=$current_stage exit=$rc" >&2
+  fi
+  return "$rc"
+}
+trap on_exit EXIT
+
+mapfile -t values < <(python3 - "$lock_file" <<'PY'
+import json
+import sys
+
+lock = json.load(open(sys.argv[1], encoding="utf-8"))
+if lock.get("schema_version") != 1 or lock.get("state") not in {"ollama-prepared", "payload-prepared"}:
+    raise SystemExit("build lock must be schema 1 in ollama-prepared or payload-prepared state")
+for name in ("containers", "assets", "base_os", "ollama"):
+    if not lock.get(name):
+        raise SystemExit(f"build lock is missing {name} inputs")
+print(lock["run_id"])
+print(lock["sources"]["pib-backend"]["commit"])
+print(lock["sources"]["cerebra"]["commit"])
+print(lock["assets"]["manifest_sha256"])
+print(lock["ollama"]["manifest_sha256"])
+PY
+)
+[[ "${#values[@]}" -eq 5 ]] || die 'could not read build lock inputs'
+run_id="${values[0]}"
+backend="$run_dir/sources/backend"
+cerebra="$run_dir/sources/cerebra"
+payload_root="$run_dir/inputs/payload-root"
+assets_manifest="$run_dir/asset-manifest.json"
+ollama_manifest="$run_dir/ollama.json"
+archive="$run_dir/inputs/application-payload.tar.zst"
+payload_manifest="$run_dir/payload.json"
+[[ "$(basename -- "$run_dir")" == "$run_id" ]] || die 'build lock run_id does not match its directory'
+[[ "$(git -c safe.directory="$backend" -C "$backend" rev-parse HEAD)" == "${values[1]}" ]] || die 'backend checkout does not match the build lock'
+[[ "$(git -c safe.directory="$cerebra" -C "$cerebra" rev-parse HEAD)" == "${values[2]}" ]] || die 'Cerebra checkout does not match the build lock'
+[[ -d "$payload_root" && ! -L "$payload_root" ]] || die 'selected application payload root is missing or unsafe'
+[[ "$(sha256sum "$assets_manifest" | awk '{print $1}')" == "${values[3]}" ]] || die 'asset manifest does not match the build lock'
+[[ "$(sha256sum "$ollama_manifest" | awk '{print $1}')" == "${values[4]}" ]] || die 'Ollama manifest does not match the build lock'
+
+mapfile -t runtime_values < <(python3 - "$ollama_manifest" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+relative = Path(manifest.get("runtime_path", ""))
+version = manifest.get("runtime", {}).get("version", "")
+if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+    raise SystemExit("Ollama manifest has an unsafe runtime path")
+if not isinstance(version, str) or not version:
+    raise SystemExit("Ollama manifest has no runtime version")
+print(relative.as_posix())
+print(version)
+PY
+)
+[[ "${#runtime_values[@]}" -eq 2 ]] || die 'could not read pinned Ollama runtime metadata'
+ollama_runtime="$run_dir/${runtime_values[0]}"
+expected_ollama_version="${runtime_values[1]#v}"
+[[ -x "$ollama_runtime/bin/ollama" && -d "$ollama_runtime/lib/ollama" ]] || die 'pinned Ollama runtime binary or library directory is missing'
+ollama_runtime_report="$("$ollama_runtime/bin/ollama" --version 2>&1)" || die 'pinned Ollama runtime cannot execute on the ARM64 builder'
+grep -Fq "version is $expected_ollama_version" <<<"$ollama_runtime_report" || die "pinned Ollama runtime version mismatch: $ollama_runtime_report"
+
+current_stage='validate_asset_manifest'
+python3 - "$payload_root" "$assets_manifest" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve(strict=True)
+manifest = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+files = manifest.get("files")
+if not isinstance(files, list) or not files:
+    raise SystemExit("asset manifest has no file entries")
+for item in files:
+    path = root / item["path"]
+    if not path.is_file() or path.is_symlink() or path.stat().st_size != item["size_bytes"]:
+        raise SystemExit(f"asset path/type/size differs from manifest: {item['path']}")
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != item["sha256"]:
+        raise SystemExit(f"asset SHA-256 differs from manifest: {item['path']}")
+print(f"ASSET_MANIFEST_RECHECK=PASS files={len(files)}")
+PY
+
+current_stage='validate_ollama_model_store'
+python3 - "$payload_root" "$ollama_manifest" <<'PY'
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+payload_root = Path(sys.argv[1]).resolve(strict=True)
+manifest = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+store = manifest.get("model_store", {})
+relative_store = store.get("path")
+if not isinstance(relative_store, str) or not relative_store.startswith("inputs/payload-root/"):
+    raise SystemExit("Ollama manifest has an invalid payload model-store path")
+model_root = Path(relative_store.removeprefix("inputs/payload-root/"))
+if model_root.is_absolute() or ".." in model_root.parts:
+    raise SystemExit("Ollama manifest has an unsafe payload model-store path")
+derived = manifest.get("derived_model", {}).get("name", "")
+match = re.fullmatch(r"([A-Za-z0-9._/-]+):([A-Za-z0-9._-]+)", derived)
+if not match or ".." in match.group(1).split("/"):
+    raise SystemExit("Ollama manifest has an invalid derived-model name")
+name, tag = match.groups()
+model_path = Path(name) if "/" in name else Path("library") / name
+manifest_relatives = {
+    (Path("manifests/registry.ollama.ai") / model_path / tag).as_posix(),
+    (Path("manifests-v2/ollama.com") / model_path / tag).as_posix(),
+}
+files = store.get("files")
+if not isinstance(files, list) or not files:
+    raise SystemExit("Ollama model-store manifest has no files")
+seen = set()
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+for item in files:
+    relative = item.get("path")
+    if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
+        raise SystemExit("Ollama model-store manifest contains an unsafe path")
+    if relative in seen:
+        raise SystemExit(f"Ollama model-store manifest contains a duplicate path: {relative}")
+    seen.add(relative)
+    path = payload_root / model_root / relative
+    try:
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError:
+        raise SystemExit(f"Ollama model-store path is missing: {relative}")
+    if path.is_symlink():
+        blob_dir = (payload_root / model_root / "blobs").resolve(strict=True)
+        if not relative.startswith("manifests-v2/") or resolved.parent != blob_dir or not resolved.name.startswith("sha256-"):
+            raise SystemExit(f"Ollama model-store has an unexpected symlink: {relative}")
+    if not resolved.is_file() or resolved.stat().st_size != item.get("size_bytes"):
+        raise SystemExit(f"Ollama model-store path/type/size differs from manifest: {relative}")
+    digest = sha256_file(resolved)
+    if digest != item.get("sha256"):
+        raise SystemExit(f"Ollama model-store SHA-256 differs from manifest: {relative}")
+if not (manifest_relatives & seen):
+    raise SystemExit(f"Ollama model-store manifest omits required derived model {derived}")
+print(f"OLLAMA_MODEL_STORE_RECHECK=PASS files={len(files)} derived_model={derived}")
+PY
+
+current_stage='stage_ollama_runtime_in_application_payload'
+runtime_binary="$payload_root/usr/local/bin/ollama"
+runtime_libraries="$payload_root/usr/local/lib/ollama"
+if [[ -e "$runtime_binary" || -L "$runtime_binary" || -e "$runtime_libraries" || -L "$runtime_libraries" ]]; then
+  [[ -f "$runtime_binary" && ! -L "$runtime_binary" && -x "$runtime_binary" && -d "$runtime_libraries" && ! -L "$runtime_libraries" ]] || \
+    die 'payload contains a partial or unsafe Ollama runtime; preserving it'
+  cmp -s "$ollama_runtime/bin/ollama" "$runtime_binary" || die 'payload Ollama binary differs from the pinned runtime; preserving it'
+  diff -qr -- "$ollama_runtime/lib/ollama" "$runtime_libraries" >/dev/null || die 'payload Ollama libraries differ from the pinned runtime; preserving them'
+  echo 'OLLAMA_RUNTIME=REUSED_VERIFIED'
+else
+  runtime_tmp="$(mktemp -d "$run_dir/inputs/.ollama-runtime.XXXXXX")"
+  install -d "$runtime_tmp/usr/local/bin" "$runtime_tmp/usr/local/lib"
+  install -m 0755 "$ollama_runtime/bin/ollama" "$runtime_tmp/usr/local/bin/ollama"
+  cp -a --no-preserve=ownership "$ollama_runtime/lib/ollama" "$runtime_tmp/usr/local/lib/"
+  [[ -x "$runtime_tmp/usr/local/bin/ollama" && -d "$runtime_tmp/usr/local/lib/ollama" ]] || die 'staged Ollama runtime is incomplete'
+  install -d "$payload_root/usr/local/bin" "$payload_root/usr/local/lib"
+  mv -- "$runtime_tmp/usr/local/bin/ollama" "$runtime_binary"
+  mv -- "$runtime_tmp/usr/local/lib/ollama" "$runtime_libraries"
+  rmdir "$runtime_tmp/usr/local/bin" "$runtime_tmp/usr/local/lib" "$runtime_tmp/usr/local" "$runtime_tmp/usr" "$runtime_tmp"
+  runtime_tmp=''
+  echo "OLLAMA_RUNTIME=STAGED version=$expected_ollama_version"
+fi
+runtime_binary_sha="$(sha256sum "$runtime_binary" | awk '{print $1}')"
+
+if [[ -f "$payload_manifest" && ! -L "$payload_manifest" && -s "$archive" && ! -L "$archive" ]]; then
+  current_stage='verify_existing_payload'
+  PIB_E2_OLLAMA_RUNTIME_VERSION="$expected_ollama_version" \
+  PIB_E2_OLLAMA_RUNTIME_BINARY_SHA="$runtime_binary_sha" \
+  python3 - "$payload_manifest" "$archive" "$lock_file" <<'PY'
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+manifest_path, archive_path, lock_path = map(Path, sys.argv[1:])
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+lock = json.loads(lock_path.read_text(encoding="utf-8"))
+digest = hashlib.sha256()
+with archive_path.open("rb") as source:
+    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(chunk)
+expected = manifest.get("archive", {})
+if digest.hexdigest() != expected.get("sha256") or archive_path.stat().st_size != expected.get("size_bytes"):
+    raise SystemExit("existing payload archive does not match its manifest")
+runtime = manifest.get("ollama_runtime", {})
+if runtime.get("version") != os.environ["PIB_E2_OLLAMA_RUNTIME_VERSION"] or runtime.get("binary_sha256") != os.environ["PIB_E2_OLLAMA_RUNTIME_BINARY_SHA"]:
+    raise SystemExit("existing payload does not record the pinned Ollama runtime; preserving it")
+if manifest.get("run_id") != lock.get("run_id") or manifest.get("source_commits") != {name: lock["sources"][name]["commit"] for name in ("pib-backend", "cerebra")}:
+    raise SystemExit("existing payload manifest does not match selected source commits")
+if manifest.get("asset_manifest_sha256") != lock.get("assets", {}).get("manifest_sha256") or manifest.get("ollama_manifest_sha256") != lock.get("ollama", {}).get("manifest_sha256"):
+    raise SystemExit("existing payload manifest does not match selected assets/model inputs")
+print("EXISTING_PAYLOAD=VERIFIED")
+PY
+else
+  [[ ! -e "$payload_manifest" && ! -e "$archive" && ! -e "$archive.sha256" ]] || die 'partial payload output exists; preserving it for diagnosis'
+  current_stage='assemble_versioned_application_tree'
+  assembly="$(mktemp -d "$run_dir/inputs/.payload-assembly.XXXXXX")"
+  cp -al -- "$payload_root/." "$assembly/"
+  install -d -m 0750 "$assembly/home/pib/app"
+  cp -al -- "$backend" "$assembly/home/pib/app/pib-backend"
+  cp -al -- "$cerebra" "$assembly/home/pib/app/cerebra"
+
+  current_stage='create_deterministic_payload_archive'
+  temporary_archive="$archive.tmp.$$"
+  tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -C "$assembly" -cf - . \
+    | zstd -q -T0 -3 -o "$temporary_archive"
+  [[ -s "$temporary_archive" ]] || die 'application payload archive is empty'
+  archive_sha="$(sha256sum "$temporary_archive" | awk '{print $1}')"
+  archive_bytes="$(stat -c %s "$temporary_archive")"
+  file_count="$(find "$assembly" -type f | wc -l | tr -d '[:space:]')"
+  mv -- "$temporary_archive" "$archive"
+  temporary_archive=''
+
+  current_stage='write_payload_manifest'
+  PIB_E2_RUN_ID="$run_id" \
+  PIB_E2_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["software_version"])' "$lock_file")" \
+  PIB_E2_BACKEND_COMMIT="${values[1]}" \
+  PIB_E2_CEREBRA_COMMIT="${values[2]}" \
+  PIB_E2_ASSET_SHA="${values[3]}" \
+  PIB_E2_OLLAMA_SHA="${values[4]}" \
+  PIB_E2_ARCHIVE_SHA="$archive_sha" \
+  PIB_E2_ARCHIVE_BYTES="$archive_bytes" \
+  PIB_E2_FILE_COUNT="$file_count" \
+  PIB_E2_OLLAMA_RUNTIME_VERSION="$expected_ollama_version" \
+  PIB_E2_OLLAMA_RUNTIME_BINARY_SHA="$runtime_binary_sha" \
+  python3 - "$payload_manifest.tmp" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+document = {
+    "schema_version": 1,
+    "run_id": os.environ["PIB_E2_RUN_ID"],
+    "software_version": os.environ["PIB_E2_VERSION"],
+    "source_commits": {
+        "pib-backend": os.environ["PIB_E2_BACKEND_COMMIT"],
+        "cerebra": os.environ["PIB_E2_CEREBRA_COMMIT"],
+    },
+    "asset_manifest_sha256": os.environ["PIB_E2_ASSET_SHA"],
+    "ollama_manifest_sha256": os.environ["PIB_E2_OLLAMA_SHA"],
+    "ollama_runtime": {
+        "version": os.environ["PIB_E2_OLLAMA_RUNTIME_VERSION"],
+        "binary_sha256": os.environ["PIB_E2_OLLAMA_RUNTIME_BINARY_SHA"],
+    },
+    "archive": {
+        "path": "inputs/application-payload.tar.zst",
+        "sha256": os.environ["PIB_E2_ARCHIVE_SHA"],
+        "size_bytes": int(os.environ["PIB_E2_ARCHIVE_BYTES"]),
+        "file_count": int(os.environ["PIB_E2_FILE_COUNT"]),
+        "format": "tar.zst",
+        "normalization": "sorted paths, mtime 0, numeric owner/group 0",
+    },
+}
+Path(sys.argv[1]).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+  mv -- "$payload_manifest.tmp" "$payload_manifest"
+  sha256sum "$payload_manifest" >"$payload_manifest.sha256"
+  sha256sum "$archive" >"$archive.sha256"
+  rm -rf -- "$assembly"
+  assembly=''
+fi
+
+current_stage='advance_build_lock'
+payload_sha="$(sha256sum "$archive" | awk '{print $1}')"
+payload_bytes="$(stat -c %s "$archive")"
+manifest_sha="$(sha256sum "$payload_manifest" | awk '{print $1}')"
+builder_sha="$(sha256sum "${BASH_SOURCE[0]}" | awk '{print $1}')"
+PIB_E2_LOCK="$lock_file" PIB_E2_PAYLOAD_SHA="$payload_sha" PIB_E2_PAYLOAD_BYTES="$payload_bytes" \
+PIB_E2_PAYLOAD_MANIFEST_SHA="$manifest_sha" PIB_E2_BUILDER_SHA="$builder_sha" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["PIB_E2_LOCK"])
+lock = json.loads(path.read_text(encoding="utf-8"))
+if lock.get("state") == "payload-prepared":
+    existing = lock.get("payload", {})
+    if existing.get("archive_sha256") != os.environ["PIB_E2_PAYLOAD_SHA"] or existing.get("manifest_sha256") != os.environ["PIB_E2_PAYLOAD_MANIFEST_SHA"]:
+        raise SystemExit("payload-prepared lock differs from the payload archive/manifest; preserving it")
+    print("BUILD_LOCK_PAYLOAD=ALREADY_RECORDED")
+else:
+    if lock.get("state") != "ollama-prepared":
+        raise SystemExit("build lock changed during payload preparation")
+    lock.setdefault("recipe", {})["payload_builder_sha256"] = os.environ["PIB_E2_BUILDER_SHA"]
+    lock["payload"] = {
+        "manifest_path": "payload.json",
+        "manifest_sha256": os.environ["PIB_E2_PAYLOAD_MANIFEST_SHA"],
+        "archive_path": "inputs/application-payload.tar.zst",
+        "archive_sha256": os.environ["PIB_E2_PAYLOAD_SHA"],
+        "archive_size_bytes": int(os.environ["PIB_E2_PAYLOAD_BYTES"]),
+    }
+    lock["state"] = "payload-prepared"
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
+PY
+sha256sum "$lock_file" >"$lock_file.sha256"
+current_stage='complete'
+printf 'PAYLOAD_ARCHIVE=%s\nPAYLOAD_SHA256=%s\nPAYLOAD_BYTES=%s\nPAYLOAD_MANIFEST_SHA256=%s\n' \
+  "$archive" "$payload_sha" "$payload_bytes" "$manifest_sha"
+echo 'E2_PAYLOAD_PREPARATION_PASS'

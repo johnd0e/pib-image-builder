@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+
+if tmux has-session -t pib-e2-build 2>/dev/null; then
+  echo 'E2 image build session already exists.' >&2
+  exit 1
+fi
+
+sudo -v
+if sudo -n tmux has-session -t pib-e2-build 2>/dev/null; then
+  echo 'Root E2 image build session already exists.' >&2
+  exit 1
+fi
+sudo -n tmux new-session -d -s pib-e2-build \
+  /bin/bash /home/pib/e2-stage/recipe/pib-build-e2-image
+sudo -n tmux list-sessions

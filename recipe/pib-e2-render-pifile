@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ "$#" -ne 5 ]]; then
+  echo 'Usage: pib-e2-render-pifile TEMPLATE RAW_IMAGE VARIANT VARIANT_FILE OUTPUT_PIFILE' >&2
+  exit 2
+fi
+
+template="$1"
+raw_image="$2"
+variant="$3"
+variant_file="$4"
+output_pifile="$5"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+selector="$script_dir/pib-e2-select-variants"
+
+variant="$(bash "$selector" --variant "$variant")"
+[[ -s "$template" ]] || { echo "PIMOD template is missing: $template" >&2; exit 3; }
+[[ -n "$raw_image" && -n "$variant_file" && -n "$output_pifile" ]] || {
+  echo 'Output paths must not be empty.' >&2
+  exit 2
+}
+
+mkdir -p "$(dirname -- "$variant_file")" "$(dirname -- "$output_pifile")"
+printf '%s\n' "$variant" >"$variant_file"
+awk -v output="$raw_image" '
+  /^TO / {
+    to_seen++
+    if (to_seen != 1) exit 4
+    print "TO " output
+    next
+  }
+  /^INSTALL 644 \/var\/lib\/pib-image-build\/e2\/input\/authorized_keys / {
+    key_seen++
+    if (key_seen != 1) exit 4
+    print
+    print "INSTALL 644 /var/lib/pib-image-build/e2/input/hardware-variant /opt/pib-e2/hardware-variant"
+    next
+  }
+  { print }
+  END { if (to_seen != 1 || key_seen != 1) exit 4 }
+' "$template" >"$output_pifile"
+
+printf 'PIFILE_RENDER_PASS variant=%s output=%s\n' "$variant" "$output_pifile"

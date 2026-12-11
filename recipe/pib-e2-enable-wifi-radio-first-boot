@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+state=/var/lib/pib-e2-image
+marker="$state/wifi-radio-enabled"
+mkdir -p -m 0755 "$state"
+nmcli radio wifi on
+temporary="$marker.tmp.$$"
+printf 'boot_id=%s\nenabled_at=%s\n' \
+  "$(cat /proc/sys/kernel/random/boot_id)" "$(date --iso-8601=seconds)" >"$temporary"
+chmod 0644 "$temporary"
+mv -f -- "$temporary" "$marker"
+echo 'PIB_E2_WIFI_RADIO=ENABLED'

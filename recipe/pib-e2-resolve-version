@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+readonly staging_root='/home/pib/e2-stage'
+readonly runs_root="$staging_root/runs"
+readonly selector="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pib-e2-select-variants"
+version=''
+variant_args=()
+smart_chats='enabled'
+
+usage() {
+  cat <<'EOF'
+Usage: pib-e2-resolve-version --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
+
+Resolve the exact same public PIB release tag in pib-backend and cerebra.
+Create source checkouts and a source-resolved lock under the Pi NVMe build root.
+This command prepares source identity only; it does not yet prepare all image
+inputs or start an image build.
+EOF
+}
+
+die() { echo "E2 version resolution refused: $*" >&2; exit 1; }
+
+while (($#)); do
+  case "$1" in
+    --version)
+      (($# >= 2)) || { usage >&2; exit 2; }
+      version="$2"
+      shift 2
+      ;;
+    --variant|--all)
+      variant_args+=("$1")
+      if [[ "$1" == '--variant' ]]; then
+        (($# >= 2)) || { usage >&2; exit 2; }
+        variant_args+=("$2")
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --direct-llm)
+      smart_chats='disabled'
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      die "unknown argument: $1"
+      ;;
+  esac
+done
+
+[[ -n "$version" ]] || { usage >&2; die 'a PIB release version is required'; }
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'version must be an explicit release tag such as v0.7.19'
+[[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
+
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected a partition on the internal NVMe"
+[[ -d "$staging_root" && -w "$staging_root" ]] || die "pib-owned NVMe staging directory is missing or not writable: $staging_root"
+data_source="$(findmnt -nro SOURCE --target "$staging_root")"
+[[ "$data_source" == "$root_source" ]] || die "$staging_root is on $data_source, but / is on $root_source"
+
+mapfile -t variants < <(bash "$selector" "${variant_args[@]}")
+((${#variants[@]} > 0)) || die 'no hardware variants were selected'
+
+mkdir -p "$runs_root"
+run_id="$(date -u '+%Y%m%dT%H%M%SZ')-${version}-$$"
+run_dir="$runs_root/$run_id"
+mkdir -m 0750 "$run_dir"
+mkdir -m 0750 "$run_dir/sources" "$run_dir/logs"
+log="$run_dir/logs/resolve-version.log"
+exec > >(tee -a "$log") 2>&1
+
+current_stage='initialization'
+on_exit() {
+  local rc=$?
+  if ((rc == 0)); then
+    printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$run_dir/resolution.status"
+  else
+    printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
+      "$current_stage" "$rc" "$(date -Is)" >"$run_dir/resolution.status"
+    echo "E2_VERSION_RESOLUTION_FAIL stage=$current_stage exit=$rc" >&2
+  fi
+}
+trap on_exit EXIT
+
+resolve_repo() {
+  local name="$1" repository="$2" checkout="$run_dir/sources/$1"
+  local remote_tag="refs/tags/$version" commit
+  current_stage="fetch_${name}"
+  printf 'STAGE_START name=%s time=%s repository=%s tag=%s\n' "$current_stage" "$(date -Is)" "$repository" "$version" >&2
+  git init --quiet "$checkout"
+  git -C "$checkout" remote add origin "$repository"
+  git -C "$checkout" fetch --quiet --depth 1 --no-tags origin "$remote_tag"
+  commit="$(git -C "$checkout" rev-parse 'FETCH_HEAD^{commit}')"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "$name tag did not resolve to a full commit ID"
+  git -C "$checkout" checkout --quiet --detach "$commit"
+  [[ "$(git -C "$checkout" rev-parse HEAD)" == "$commit" ]] || die "$name checkout does not match the fetched commit"
+  printf 'SOURCE_RESOLVED name=%s tag=%s commit=%s checkout=%s\n' "$name" "$version" "$commit" "$checkout" >&2
+  resolved_commit="$commit"
+}
+
+backend_repo='https://github.com/pib-rocks/pib-backend.git'
+cerebra_repo='https://github.com/pib-rocks/cerebra.git'
+resolved_commit=''
+resolve_repo backend "$backend_repo"
+backend_commit="$resolved_commit"
+resolve_repo cerebra "$cerebra_repo"
+cerebra_commit="$resolved_commit"
+
+current_stage='write_lock'
+variants_json="$(printf '%s\n' "${variants[@]}" | python3 -c 'import json,sys; print(json.dumps([line.rstrip("\n") for line in sys.stdin if line.strip()]))')"
+resolver_sha256="$(sha256sum "${BASH_SOURCE[0]}" | awk '{print $1}')"
+PIB_E2_RUN_ID="$run_id" \
+PIB_E2_VERSION="$version" \
+PIB_E2_VARIANTS_JSON="$variants_json" \
+PIB_E2_SMART_CHATS="$smart_chats" \
+PIB_E2_BACKEND_REPO="$backend_repo" \
+PIB_E2_BACKEND_COMMIT="$backend_commit" \
+PIB_E2_CEREBRA_REPO="$cerebra_repo" \
+PIB_E2_CEREBRA_COMMIT="$cerebra_commit" \
+PIB_E2_RESOLVER_SHA="$resolver_sha256" \
+PIB_E2_CREATED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+PIB_E2_RUN_DIR="$run_dir" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+run_dir = Path(os.environ["PIB_E2_RUN_DIR"])
+lock = {
+    "schema_version": 1,
+    "state": "sources-resolved",
+    "run_id": os.environ["PIB_E2_RUN_ID"],
+    "software_version": os.environ["PIB_E2_VERSION"],
+    "created_at": os.environ["PIB_E2_CREATED_AT"],
+    "variants": json.loads(os.environ["PIB_E2_VARIANTS_JSON"]),
+    "smart_chats": os.environ["PIB_E2_SMART_CHATS"],
+    "release_match": "same_tag_in_both_repositories",
+    "sources": {
+        "pib-backend": {
+            "repository": os.environ["PIB_E2_BACKEND_REPO"],
+            "tag": os.environ["PIB_E2_VERSION"],
+            "commit": os.environ["PIB_E2_BACKEND_COMMIT"],
+            "checkout": "sources/backend",
+        },
+        "cerebra": {
+            "repository": os.environ["PIB_E2_CEREBRA_REPO"],
+            "tag": os.environ["PIB_E2_VERSION"],
+            "commit": os.environ["PIB_E2_CEREBRA_COMMIT"],
+            "checkout": "sources/cerebra",
+        },
+    },
+    "recipe": {
+        "resolver_sha256": os.environ["PIB_E2_RESOLVER_SHA"],
+    },
+}
+destination = run_dir / "build-lock.json"
+temporary = destination.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+temporary.replace(destination)
+PY
+
+sha256sum "$run_dir/build-lock.json" >"$run_dir/build-lock.json.sha256"
+current_stage='complete'
+printf 'BUILD_LOCK=%s\n' "$run_dir/build-lock.json"
+cat "$run_dir/build-lock.json.sha256"
+echo 'E2_SOURCE_VERSION_RESOLUTION_PASS'

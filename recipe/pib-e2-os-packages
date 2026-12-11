@@ -1,0 +1,56 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+die() { echo "E2 OS package preparation failed: $*" >&2; exit 1; }
+[[ "$EUID" -eq 0 ]] || die 'Must run as root in the image build.'
+[[ "$(dpkg --print-architecture)" == arm64 ]] || die 'Expected an ARM64 target root filesystem.'
+
+export DEBIAN_FRONTEND=noninteractive
+apt_diag=/usr/local/sbin/pib-e2-apt-diagnostics
+[[ -x "$apt_diag" ]] || die 'APT diagnostics helper is missing.'
+"$apt_diag" run os-update apt-get update
+"$apt_diag" run os-upgrade apt-get upgrade -y
+"$apt_diag" run os-base-packages apt-get install -y --no-install-recommends ca-certificates curl gnupg git openssh-server \
+  python3 python3-pip python3-venv python3-yaml locales raspi-config tzdata userconf-pi \
+  sudo openssl \
+  chromium zstd xz-utils unzip sqlitebrowser nftables udev jq avahi-daemon
+
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+cat >/etc/apt/sources.list.d/docker.list <<'EOF'
+deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable
+EOF
+
+curl -fsSL https://download.tinkerforge.com/apt/debian/tinkerforge.asc \
+  -o /etc/apt/trusted.gpg.d/tinkerforge.asc
+echo 'deb https://download.tinkerforge.com/apt/debian trixie main' \
+  >/etc/apt/sources.list.d/tinkerforge.list
+
+"$apt_diag" run pib-repository-update apt-get update
+"$apt_diag" run pib-repository-packages apt-get install -y --no-install-recommends \
+  docker-ce=5:29.10.1-1~debian.13~trixie \
+  docker-ce-cli=5:29.10.1-1~debian.13~trixie \
+  containerd.io=2.4.2-4~debian.13~trixie \
+  docker-buildx-plugin=0.39.1-1~debian.13~trixie \
+  docker-compose-plugin=5.8.1-1~debian.13~trixie \
+  brickd brickv python3-tinkerforge
+
+/usr/bin/docker --version
+/usr/bin/docker compose version
+dpkg-query -W docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+if ! getent passwd ollama >/dev/null 2>&1; then
+  /usr/sbin/adduser --system --group --home /var/lib/ollama --no-create-home --shell /usr/sbin/nologin ollama
+fi
+install -d -o ollama -g ollama -m 0750 /var/lib/ollama
+
+if [[ -f /etc/brickd.conf ]]; then
+  sed -i 's/^listen\.mesh_gateway_port = .*/listen.mesh_gateway_port = 0/' /etc/brickd.conf
+fi
+install -d -m 0755 /etc/systemd/system/brickd.service.d
+cat >/etc/systemd/system/brickd.service.d/override.conf <<'EOF'
+[Service]
+CPUQuota=15%
+Nice=10
+EOF

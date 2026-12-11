@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+readonly expected_root='/dev/nvme0n1p2'
+readonly partuuid_file='/etc/pib-image-builder/root-partuuid'
+expected_partuuid=''
+readonly pimod_commit='27a294976825366e1faca7df03deea0cc0a5efe8'
+readonly pishrink_path='/home/pib/e2-stage/tools/pishrink-v26.03.16.sh'
+readonly pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777'
+readonly ci_wrapper='/usr/local/sbin/pib-e2-ci-runner-privileged'
+readonly ci_validator='/usr/local/sbin/pib-e2-validate-build-lock'
+readonly ci_sudoers='/etc/sudoers.d/pib-e2-ci-runner'
+readonly http_service='/etc/systemd/system/pib-e2-image-http.service'
+readonly data_root='/var/lib/pib-image-build/e2'
+readonly staging_root='/home/pib/e2-stage'
+
+failures=0
+check() {
+  local label="$1" result="$2"
+  printf '%-32s %s\n' "$label" "$result"
+  [[ "$result" == PASS* ]] || failures=$((failures + 1))
+}
+
+root_source="$(findmnt -nro SOURCE / 2>/dev/null || true)"
+root_partuuid=''
+if [[ -b "$root_source" ]]; then root_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"; fi
+if [[ -s "$partuuid_file" ]]; then expected_partuuid="$(tr -d '[:space:]' <"$partuuid_file")"; fi
+check 'Architecture' "$([[ "$(uname -m)" == aarch64 ]] && echo PASS || echo FAIL:$(uname -m))"
+check 'Root device' "$([[ "$root_source" == "$expected_root" ]] && echo PASS || echo FAIL:$root_source)"
+check 'Recorded root PARTUUID' "$([[ -n "$expected_partuuid" ]] && echo PASS:$expected_partuuid || echo FAIL:missing-marker)"
+check 'Root PARTUUID' "$([[ -n "$expected_partuuid" && "$root_partuuid" == "$expected_partuuid" ]] && echo PASS || echo FAIL:$root_partuuid)"
+data_source="$(findmnt -nro SOURCE --target "$data_root" 2>/dev/null || true)"
+check 'NVMe build data mount' "$([[ -n "$data_source" && "$data_source" == "$root_source" ]] && echo PASS:$data_source || echo FAIL:$data_source)"
+available_bytes="$(df -B1 --output=avail "$data_root" 2>/dev/null | tail -n 1 | tr -d ' ' || true)"
+if [[ "$available_bytes" =~ ^[0-9]+$ ]] && ((available_bytes >= 107374182400)); then
+  check 'Free NVMe space (100 GiB)' "PASS:$available_bytes"
+else
+  check 'Free NVMe space (100 GiB)' "FAIL:${available_bytes:-unknown}"
+fi
+
+pimod='/usr/local/lib/pib-image-build/pimod/pimod.sh'
+if [[ -x "$pimod" ]] && [[ "$(git -C "$(dirname -- "$pimod")" rev-parse HEAD 2>/dev/null || true)" == "$pimod_commit" ]]; then
+  check 'PIMOD 0.9.4 commit' PASS
+else
+  check 'PIMOD 0.9.4 commit' FAIL
+fi
+if [[ -s "$pishrink_path" ]] && [[ "$(sha256sum "$pishrink_path" | awk '{print $1}')" == "$pishrink_sha" ]]; then
+  check 'PiShrink v26.03.16' PASS
+else
+  check 'PiShrink v26.03.16' FAIL
+fi
+
+for tool in git curl python3 docker tmux flock losetup kpartx parted e2fsck resize2fs zstd rsync; do
+  if command -v "$tool" >/dev/null 2>&1; then check "Tool $tool" PASS; else check "Tool $tool" FAIL; fi
+done
+if docker info >/dev/null 2>&1; then check 'Docker daemon access' PASS; else check 'Docker daemon access' FAIL; fi
+if [[ -c /dev/loop-control ]]; then check 'Loop device control' PASS; else check 'Loop device control' FAIL; fi
+if id pib >/dev/null 2>&1; then
+  if id -nG pib | tr ' ' '\n' | grep -qx docker; then check 'pib Docker group' PASS; else check 'pib Docker group' 'FAIL:membership missing'; fi
+else
+  check 'pib operator account' FAIL
+fi
+if command -v visudo >/dev/null 2>&1 && visudo -c >/dev/null 2>&1; then check 'Sudoers syntax' PASS; else check 'Sudoers syntax' FAIL; fi
+if [[ -x "$ci_wrapper" && ! -L "$ci_wrapper" && "$(stat -c '%U:%G:%a' "$ci_wrapper")" == 'root:root:755' ]]; then
+  check 'CI privilege wrapper' PASS
+else
+  check 'CI privilege wrapper' FAIL
+fi
+if [[ -x "$ci_validator" && ! -L "$ci_validator" && "$(stat -c '%U:%G:%a' "$ci_validator")" == 'root:root:755' ]]; then
+  check 'Root build-lock validator' PASS
+else
+  check 'Root build-lock validator' FAIL
+fi
+if [[ -f "$ci_sudoers" && ! -L "$ci_sudoers" && "$(stat -c '%U:%G:%a' "$ci_sudoers")" == 'root:root:440' ]] \
+  && printf '%s\n' 'pib ALL=(root) NOPASSWD: /usr/local/sbin/pib-e2-ci-runner-privileged *' | cmp -s - "$ci_sudoers"; then
+  check 'CI sudoers policy' PASS
+else
+  check 'CI sudoers policy' FAIL
+fi
+if [[ -d "$staging_root/runs" && -d "$data_root/candidate" && -d "$data_root/logs" ]]; then
+  check 'NVMe build directories' PASS
+else
+  check 'NVMe build directories' FAIL
+fi
+if [[ -f "$http_service" ]] && systemctl is-active --quiet pib-e2-image-http.service; then
+  check 'Imager LAN HTTP service' PASS
+else
+  check 'Imager LAN HTTP service' FAIL
+fi
+http_ready=0
+for http_attempt in {1..20}; do
+  if curl --fail --silent --show-error --connect-timeout 1 --max-time 2 http://127.0.0.1:8765/healthz >/dev/null 2>&1; then
+    http_ready=1
+    break
+  fi
+  sleep 1
+done
+if ((http_ready)); then
+  check 'Imager HTTP health endpoint' "PASS:ready after attempt $http_attempt"
+else
+  check 'Imager HTTP health endpoint' FAIL
+fi
+
+if ((failures)); then
+  printf 'RUNNER_CHECK=FAIL failures=%s\n' "$failures"
+  exit 1
+fi
+printf 'RUNNER_CHECK=PASS root=%s partuuid=%s free_bytes=%s\n' "$root_source" "$root_partuuid" "$available_bytes"

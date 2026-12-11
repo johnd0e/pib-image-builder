@@ -1,0 +1,83 @@
+#!/bin/bash
+set -uo pipefail
+
+root='/var/lib/pib-image-build/e2'
+stage='/home/pib/e2-stage'
+pimod='/usr/local/lib/pib-image-build/pimod/pimod.sh'
+pifile="$root/recipe/pib-blockly-e2.Pifile"
+output="$root/candidate/pib-e2-v0.7.19-r1.img"
+log="$root/logs/build.log"
+status_file="$root/logs/build.exit"
+base='/var/lib/pib-image-build/e1/input/2026-12-01-raspios-trixie-arm64.img'
+base_sha='e9fcb1e72fea42a2d2ebd5f4f789865e2d7ba8fd5218310634b213ca85f34bba'
+
+die() { echo "E2 image build refused: $*" >&2; exit 1; }
+[[ "$#" -eq 0 ]] || die 'This command accepts no arguments.'
+[[ "$EUID" -eq 0 ]] || die 'Run this helper through sudo.'
+[[ "$(findmnt -nro SOURCE /)" == '/dev/nvme0n1p2' ]] || die 'The running root filesystem is not the expected NVMe partition.'
+[[ "$(lsblk -nro PARTUUID /dev/nvme0n1p2)" == '33b0dc54-02' ]] || die 'The running root partition identity changed.'
+[[ -x "$pimod" ]] || die "PIMOD is missing: $pimod"
+[[ -f "$base" ]] || die 'Pinned base image is missing.'
+[[ "$(sha256sum "$base" | cut -d' ' -f1)" == "$base_sha" ]] || die 'Pinned base image SHA-256 changed.'
+[[ -s "$stage/e2-payload.tar.zst" && -s "$stage/e2-payload.tar.zst.sha256" ]] || die 'E2 data payload is missing.'
+[[ -s "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar" && -s "$stage/oci-manifest.tsv" ]] || die 'Pinned Docker OCI archive or manifest is missing.'
+[[ -s "$stage/assets-manifest.tsv" ]] || die 'Pinned static asset manifest is missing.'
+[[ -s "$stage/pib-password-hash" ]] || die 'The per-image PIB password hash is missing; run pib-e2-set-build-password first.'
+[[ -s /home/pib/.ssh/authorized_keys ]] || die 'The current PIB public key is missing.'
+grep -q '^ssh-ed25519 ' /home/pib/.ssh/authorized_keys || die 'The current PIB public key is not Ed25519.'
+(
+  cd "$stage"
+  sha256sum --check e2-payload.tar.zst.sha256
+)
+expected_oci_sha="$(awk '{print $1}' "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar.sha256")"
+actual_oci_sha="$(sha256sum "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar" | cut -d' ' -f1)"
+[[ "$actual_oci_sha" == "$expected_oci_sha" ]] || die 'Pinned Docker OCI archive SHA-256 changed.'
+mkdir -p "$root/input" "$root/recipe" "$root/candidate" "$root/logs"
+if [[ -e "$output" ]]; then
+  [[ -f "$status_file" && "$(cat "$status_file")" != '0' ]] || die "Refusing to overwrite an existing E2 candidate: $output"
+  rm -f "$output" "$output.sha256"
+fi
+
+install -m 0644 "$stage/e2-payload.tar.zst" "$root/input/e2-payload.tar.zst"
+install -m 0644 "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar" "$root/input/pib-e2-v0.7.19-arm64-docker-save.tar"
+install -m 0644 "$stage/oci-manifest.tsv" "$root/input/oci-manifest.tsv"
+install -m 0644 "$stage/assets-manifest.tsv" "$root/input/assets-manifest.tsv"
+install -o root -g root -m 0600 "$stage/pib-password-hash" "$root/input/pib-password-hash"
+printf 'pib5edu\n' >"$root/input/hardware-variant"
+cleanup_password_hash() { rm -f "$root/input/pib-password-hash"; }
+trap cleanup_password_hash EXIT
+
+for file in "$stage"/recipe/*; do
+  [[ -f "$file" ]] || continue
+  install -m 0644 "$file" "$root/recipe/$(basename "$file")"
+done
+install -m 0644 /home/pib/.ssh/authorized_keys "$root/input/authorized_keys"
+[[ -f "$pifile" ]] || die 'E2 PIMOD recipe is missing.'
+
+export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+umask 022
+exec 9>/run/lock/pib-build-e2-image.lock
+flock -n 9 || die 'Another E2 image build is already running.'
+
+cd /usr/local/lib/pib-image-build/pimod || die 'Could not enter the PIMOD directory.'
+if [[ -f "$log" ]]; then
+  attempt=1
+  while [[ -e "$root/logs/build-attempt-$attempt.log" ]]; do
+    attempt=$((attempt + 1))
+  done
+  cp -a "$log" "$root/logs/build-attempt-$attempt.log"
+  [[ ! -f "$status_file" ]] || cp -a "$status_file" "$root/logs/build-attempt-$attempt.exit"
+fi
+rm -f "$status_file"
+set +e
+"$pimod" --trace "$pifile" 2>&1 | tee "$log"
+build_status=${PIPESTATUS[0]}
+set -e
+
+if [[ "$build_status" -eq 0 ]]; then
+  chmod 0644 "$output"
+  sha256sum "$output" >"$output.sha256"
+fi
+printf '%s\n' "$build_status" >"$status_file"
+echo "PIMOD_E2_EXIT=$build_status" | tee -a "$log"
+exit "$build_status"

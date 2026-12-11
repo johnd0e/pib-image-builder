@@ -1,0 +1,27 @@
+[Unit]
+Description=Local Ollama service for PIB E2
+After=local-fs.target
+ConditionPathIsExecutable=/usr/local/bin/ollama
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ollama
+Group=ollama
+Environment=HOME=/var/lib/ollama
+Environment=OLLAMA_MODELS=/home/pib/app/data/ollama/models
+Environment=OLLAMA_HOST=0.0.0.0:11434
+Environment=OLLAMA_NO_CLOUD=1
+ExecStart=/usr/local/bin/ollama serve
+Restart=on-failure
+RestartSec=5
+StateDirectory=ollama
+StateDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/pib/app/data/ollama/models /var/lib/ollama
+
+[Install]
+WantedBy=multi-user.target

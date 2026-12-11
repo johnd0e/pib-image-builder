@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  echo 'Usage: pib-e2-select-variants [--variant NAME | --all]' >&2
+}
+
+case "$#" in
+  0)
+    printf '%s\n' pib5edu
+    ;;
+  1)
+    if [[ "$1" == --all ]]; then
+      printf '%s\n' pib4advanced pib4edu pib5advanced pib5edu pib5museum
+    else
+      usage
+      exit 2
+    fi
+    ;;
+  2)
+    if [[ "$1" != --variant ]]; then
+      usage
+      exit 2
+    fi
+    case "$2" in
+      pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum)
+        printf '%s\n' "$2"
+        ;;
+      *)
+        echo "Unsupported PIB hardware variant: $2" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac

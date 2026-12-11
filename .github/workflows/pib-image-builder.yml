@@ -1,0 +1,101 @@
+name: PIB image builder
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Prepared immutable run ID on the build host
+        required: true
+        type: string
+      variant:
+        description: One variant in that prepared run, or all variants
+        required: true
+        type: choice
+        default: pib5edu
+        options: [all, pib4advanced, pib4edu, pib5advanced, pib5edu, pib5museum]
+      publish_manifest:
+        description: Upload the verified manifest to the existing matching release
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell and Python syntax
+        run: |
+          set -euo pipefail
+          bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/bootstrap-pib-e2-host.sh
+          python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py
+      - name: Run E2 recipe checks
+        run: |
+          set -euo pipefail
+          for check in tests/test-e2-*.sh; do bash "$check"; done
+
+  build:
+    if: >-
+      (github.event_name == 'release' && github.event.action == 'published' && startsWith(github.event.release.tag_name, 'v') && github.event.release.prerelease == false) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
+    needs: validate
+    permissions:
+      contents: write
+    environment: pib-image-builder
+    runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
+    timeout-minutes: 360
+    concurrency:
+      group: pib-e2-image-builder
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify requested image selection
+        id: image
+        env:
+          PIB_E2_RECIPE_DIR: ${{ github.workspace }}/recipe
+          PIB_SELECTOR: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.run_id }}
+          PIB_VARIANT: ${{ github.event_name == 'release' && 'pib5edu' || inputs.variant }}
+        run: |
+          set -euo pipefail
+          ./scripts/build-image.sh "$PIB_SELECTOR" "$PIB_VARIANT"
+          if [[ "$PIB_SELECTOR" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            run_id="$(bash "$PIB_E2_RECIPE_DIR/pib-e2-resolve-release-run" "$PIB_SELECTOR")"
+          else
+            run_id="$PIB_SELECTOR"
+          fi
+          printf 'run_id=%s\n' "$run_id" >>"$GITHUB_OUTPUT"
+      - name: Create the compact release manifest
+        id: manifest
+        env:
+          PIB_RUN_ID: ${{ steps.image.outputs.run_id }}
+          PIB_VARIANT: ${{ github.event_name == 'release' && 'pib5edu' || inputs.variant }}
+          RUNNER_TEMP: ${{ runner.temp }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/create-release-manifest.py "$PIB_RUN_ID" "$PIB_VARIANT"
+          printf 'path=%s\n' "$RUNNER_TEMP/pib-image-manifest-$PIB_RUN_ID.json" >>"$GITHUB_OUTPUT"
+      - name: Upload manifest to the existing release without editing its description
+        if: github.event_name == 'release' || inputs.publish_manifest
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MANIFEST_PATH: ${{ steps.manifest.outputs.path }}
+          PIB_RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+        run: |
+          set -euo pipefail
+          tag="$PIB_RELEASE_TAG"
+          if [[ -z "$tag" ]]; then
+            tag="$(python3 - "$MANIFEST_PATH" <<'PY'
+          import json, sys
+          print(json.load(open(sys.argv[1], encoding="utf-8"))["software_version"])
+          PY
+          )"
+          fi
+          python3 scripts/publish-release-manifest.py "$tag" "$MANIFEST_PATH"

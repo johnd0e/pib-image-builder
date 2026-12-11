@@ -1,0 +1,441 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+root='/var/lib/pib-image-build/e2'
+stage='/home/pib/e2-stage'
+recipe_stage="$stage/recipe"
+pimod='/usr/local/lib/pib-image-build/pimod/pimod.sh'
+pishrink='/home/pib/e2-stage/tools/pishrink-v26.03.16.sh'
+pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777'
+expected_root_partuuid='33b0dc54-02'
+seed_headroom=75161927680
+variant_headroom=32212254720
+
+usage() { echo 'Usage: pib-build-e2-locked-variants BUILD_LOCK.json [--variant NAME | --all]' >&2; }
+die() { echo "E2 locked variant build refused: $*" >&2; exit 1; }
+[[ "$EUID" -eq 0 ]] || die 'Run through sudo.'
+[[ "$#" -ge 1 ]] || { usage; exit 2; }
+lock_file="$(realpath -e -- "$1")" || die 'Build lock is missing.'
+lock_run_dir="$(dirname -- "$lock_file")"
+locked_recipe_dir="$lock_run_dir/recipe"
+shift
+case "$#" in
+  0) selection=(--variant pib5edu) ;;
+  1) [[ "$1" == --all ]] || { usage; exit 2; }; selection=(--all) ;;
+  2) [[ "$1" == --variant ]] || { usage; exit 2; }; selection=(--variant "$2") ;;
+  *) usage; exit 2 ;;
+esac
+
+[[ "$(findmnt -nro SOURCE /)" == '/dev/nvme0n1p2' ]] || die 'The running root filesystem is not the expected NVMe partition.'
+[[ "$(lsblk -nro PARTUUID /dev/nvme0n1p2)" == "$expected_root_partuuid" ]] || die 'The running root partition identity changed.'
+[[ -x "$pimod" ]] || die "PIMOD is missing: $pimod"
+[[ -s "$pishrink" ]] || die "Pinned PiShrink is missing: $pishrink"
+grep -qx 'version="v26.03.16"' "$pishrink" || die 'PiShrink version mismatch.'
+[[ "$(sha256sum "$pishrink" | awk '{print $1}')" == "$pishrink_sha" ]] || die 'PiShrink SHA-256 mismatch.'
+bash -n "$pishrink"
+for tool in /usr/sbin/losetup /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/parted /usr/bin/zstd; do
+  [[ -x "$tool" ]] || die "Required image tool is missing: $tool"
+done
+for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \
+  pib-blockly-e2-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
+  pib-e2-read-variant pib-e2-build-apps pib-e2-install-parity-services pib-e2-audio-defaults pib-e2-audio-defaults.service pib-e2-finalize pib-e2-first-boot \
+  pib-e2-first-boot.service pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
+  pib-e2-ollama.service pib-voice-hermes-view.service \
+  99-pib-e2-update-ip docker-compose.offline.yaml; do
+  [[ -s "$locked_recipe_dir/$helper" ]] || die "Frozen build recipe is missing: $helper"
+done
+
+bash "$locked_recipe_dir/pib-e2-validate-build-lock" "$lock_file"
+mapfile -t lock_values < <(python3 - "$lock_file" <<'PY'
+import json, sys
+lock=json.load(open(sys.argv[1], encoding='utf-8'))
+print(lock['run_id'])
+print(lock['software_version'])
+print(','.join(lock['variants']))
+print(lock['smart_chats'])
+PY
+)
+run_id="${lock_values[0]}"
+version="${lock_values[1]}"
+IFS=',' read -r -a locked_variants <<<"${lock_values[2]}"
+smart_chats="${lock_values[3]}"
+profile_suffix=smart-chats
+[[ "$smart_chats" == enabled ]] || profile_suffix=direct-llm
+if [[ "${selection[0]}" == '--all' ]]; then
+  variants=("${locked_variants[@]}")
+else
+  mapfile -t variants < <(bash "$locked_recipe_dir/pib-e2-select-variants" "${selection[@]}")
+fi
+for variant in "${variants[@]}"; do
+  [[ " ${locked_variants[*]} " == *" $variant "* ]] || die "Selected variant $variant is not part of run $run_id."
+done
+seed_variant="${variants[0]}"
+
+[[ -s "$stage/pib-password-hash" ]] || die 'Per-image PIB password hash is missing; run pib-e2-set-build-password first.'
+[[ "$(stat -c '%a' "$stage/pib-password-hash")" == 600 ]] || die 'Per-image password hash must have mode 0600.'
+[[ -s /home/pib/.ssh/authorized_keys ]] || die 'The PIB public key is missing.'
+grep -q '^ssh-ed25519 ' /home/pib/.ssh/authorized_keys || die 'The current PIB public key is not Ed25519.'
+
+run_root="$root/runs/$run_id"
+work_root="$root/work/$run_id"
+candidate_root="$root/candidate/$run_id"
+logs_root="$root/logs/$run_id"
+safe_version="${version//[^A-Za-z0-9._-]/_}"
+seed_raw="$work_root/${safe_version}-common.raw.img"
+seed_pifile="$run_root/recipe/generated-seed-${seed_variant}.Pifile"
+seed_variant_file="$run_root/hardware-variant-seed-${seed_variant}"
+seed_status="$logs_root/seed.status"
+seed_log="$logs_root/seed.log"
+matrix_log="$logs_root/matrix.log"
+matrix_status="$logs_root/matrix.status"
+mkdir -p "$root/input" "$run_root/recipe" "$work_root" "$candidate_root" "$logs_root"
+for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \
+  pib-blockly-e2-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
+  pib-e2-read-variant pib-e2-build-apps pib-e2-install-parity-services pib-e2-audio-defaults pib-e2-audio-defaults.service pib-e2-finalize pib-e2-first-boot \
+  pib-e2-first-boot.service pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
+  pib-e2-ollama.service pib-voice-hermes-view.service \
+  99-pib-e2-update-ip docker-compose.offline.yaml; do
+  if [[ -e "$run_root/recipe/$helper" ]]; then
+    [[ -f "$run_root/recipe/$helper" && ! -L "$run_root/recipe/$helper" ]] || die "Existing run recipe entry is unsafe: $helper"
+    cmp -s "$locked_recipe_dir/$helper" "$run_root/recipe/$helper" || die "Existing run recipe differs from frozen input: $helper"
+  else
+    install -m 0644 "$locked_recipe_dir/$helper" "$run_root/recipe/$helper"
+  fi
+done
+install -m 0600 "$stage/pib-password-hash" "$root/input/pib-password-hash"
+install -m 0644 /home/pib/.ssh/authorized_keys "$root/input/authorized_keys"
+cleanup_sensitive() { rm -f -- "$root/input/pib-password-hash"; }
+trap cleanup_sensitive EXIT
+
+export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+[[ -d /usr/local/lib/pib-image-build/pimod/.git ]] || die 'PIMOD Git checkout is missing.'
+[[ "$(git -C /usr/local/lib/pib-image-build/pimod rev-parse HEAD)" == '27a294976825366e1faca7df03deea0cc0a5efe8' ]] || die 'PIMOD commit pin mismatch.'
+exec 9>/run/lock/pib-build-e2-image.lock
+flock -n 9 || die 'Another E2 image build is already running.'
+cd /usr/local/lib/pib-image-build/pimod
+
+current_variant="$seed_variant"
+current_stage='initialization'
+current_log="$matrix_log"
+completed_variants=()
+write_matrix_status() {
+  local result="$1" failed_stage="${2:-}" rc="${3:-}" temporary="$matrix_status.tmp.$$"
+  {
+    printf 'result=%s\nrun_id=%s\nsoftware_version=%s\nsmart_chats=%s\nvariants=%s\nupdated_at=%s\n' \
+      "$result" "$run_id" "$version" "$smart_chats" "${variants[*]}" "$(date -Is)"
+    for completed_variant in "${completed_variants[@]}"; do
+      printf 'variant=%s result=PASS\n' "$completed_variant"
+    done
+    [[ -z "$failed_stage" ]] || printf 'failed_variant=%s\nfailed_stage=%s\nexit_code=%s\n' "$current_variant" "$failed_stage" "$rc"
+  } >"$temporary"
+  mv -f -- "$temporary" "$matrix_status"
+}
+run_stage() {
+  local name="$1" rc logger_rc pimod_started_at='' pimod_finished_at='' kernel_denials='' kernel_window='' kernel_journal_rc heartbeat_pid=''
+  shift
+  current_stage="$name"
+  if [[ "$name" == pimod_build ]]; then
+    # Use an explicit UTC form: --iso-8601=ns is locale-sensitive and emitted
+    # a comma fractional separator on the Pi, which journalctl rejects.
+    pimod_started_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf 'PIMOD_KERNEL_DIAGNOSTICS_START from=%s\n' "$pimod_started_at" | tee -a "$current_log" "$matrix_log"
+  fi
+  printf 'STAGE_START variant=%s name=%s time=%s command=' "$current_variant" "$name" "$(date -Is)" | tee -a "$current_log" "$matrix_log"
+  printf '%q ' "$@" | tee -a "$current_log" "$matrix_log"
+  printf '\n' | tee -a "$current_log" "$matrix_log"
+  if [[ "$name" == pimod_build ]]; then
+    python3 - "$current_log" "$matrix_log" <<'PY' &
+import signal, sys, time
+logs = tuple(dict.fromkeys(sys.argv[1:]))
+started = time.monotonic()
+def stop(_signum, _frame):
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+while True:
+    time.sleep(30)
+    elapsed = int(time.monotonic() - started)
+    line = f"BUILD_HEARTBEAT stage=pimod_build elapsed_seconds={elapsed} time={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+    for path in logs:
+        try:
+            with open(path, 'a', encoding='utf-8') as stream:
+                stream.write(line)
+        except OSError:
+            pass
+    try:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+PY
+    heartbeat_pid=$!
+  fi
+  set +e
+  "$@" 2>&1 | tee -a "$current_log" "$matrix_log"
+  local -a pipe_status=("${PIPESTATUS[@]}")
+  set -e
+  if [[ -n "$heartbeat_pid" ]]; then
+    kill -TERM "$heartbeat_pid" 2>/dev/null || true
+    wait "$heartbeat_pid" 2>/dev/null || true
+  fi
+  rc="${pipe_status[0]}"
+  logger_rc="${pipe_status[1]:-0}"
+  if [[ "$rc" -eq 0 && "$logger_rc" -ne 0 ]]; then rc="$logger_rc"; fi
+  if [[ "$name" == pimod_build ]]; then
+    pimod_finished_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf 'PIMOD_KERNEL_DIAGNOSTICS_END through=%s\n' "$pimod_finished_at" | tee -a "$current_log" "$matrix_log"
+    if command -v journalctl >/dev/null 2>&1; then
+      if kernel_window="$(journalctl -k --since="$pimod_started_at" --until="$pimod_finished_at" --no-pager -o short-iso-precise 2>&1)"; then
+        kernel_journal_rc=0
+      else
+        kernel_journal_rc=$?
+      fi
+      if [[ "$kernel_journal_rc" -ne 0 ]]; then
+        printf 'PIMOD_KERNEL_JOURNAL_QUERY_EXIT=%s\n%s\n' "$kernel_journal_rc" "$kernel_window" \
+          | tee -a "$current_log" "$matrix_log"
+      else
+        kernel_denials="$(printf '%s\n' "$kernel_window" \
+          | grep -Ei 'apparmor=.*DENIED|avc:.*denied|audit.*(EACCES|denied)|permission denied' || true)"
+        if [[ -n "$kernel_denials" ]]; then
+          printf 'PIMOD_KERNEL_ACCESS_DENIALS_BEGIN\n%s\nPIMOD_KERNEL_ACCESS_DENIALS_END\n' "$kernel_denials" \
+            | tee -a "$current_log" "$matrix_log"
+        else
+          printf 'PIMOD_KERNEL_ACCESS_DENIALS=NO_MATCHING_RECORDS\n' | tee -a "$current_log" "$matrix_log"
+        fi
+      fi
+    else
+      printf 'PIMOD_KERNEL_ACCESS_DENIALS=journalctl-unavailable\n' | tee -a "$current_log" "$matrix_log"
+    fi
+  fi
+  printf 'STAGE_END variant=%s name=%s command_exit=%s logger_exit=%s stage_exit=%s time=%s\n' \
+    "$current_variant" "$name" "${pipe_status[0]}" "$logger_rc" "$rc" "$(date -Is)" | tee -a "$current_log" "$matrix_log"
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'E2_STAGE_FAILURE stage=%s exit_code=%s log=%s\n' "$name" "$rc" "$current_log" | tee -a "$current_log" "$matrix_log"
+    failure_lines="$(grep -Ei 'ERR_PNPM|Failed to fetch|error decoding response body|Connection timed out|Temporary failure in name resolution|E2_STAGE_FAILURE|returned [0-9]+|\bERROR:' "$current_log" | tail -n 24 || true)"
+    if [[ -n "$failure_lines" ]]; then
+      printf 'E2_STAGE_FAILURE_CONTEXT_BEGIN\n%s\nE2_STAGE_FAILURE_CONTEXT_END\n' "$failure_lines" | tee -a "$current_log" "$matrix_log"
+    fi
+  fi
+  return "$rc"
+}
+artifact_paths() {
+  local variant="$1" safe="${version//[^A-Za-z0-9._-]/_}"
+  printf '%s\n' \
+    "$candidate_root/pib-${safe}-${profile_suffix}-${variant}.img.zst" \
+    "$candidate_root/pib-${safe}-${profile_suffix}-${variant}.img.zst.manifest.json" \
+    "$candidate_root/pib-${safe}-${profile_suffix}-${variant}.img.zst.sha256" \
+    "$candidate_root/pib-${safe}-${profile_suffix}-${variant}.img.zst.manifest.json.sha256" \
+    "$logs_root/build-${variant}.status"
+}
+verified_artifact() {
+  local variant="$1" image manifest image_sum manifest_sum status
+  mapfile -t paths < <(artifact_paths "$variant")
+  image="${paths[0]}"; manifest="${paths[1]}"; image_sum="${paths[2]}"; manifest_sum="${paths[3]}"; status="${paths[4]}"
+  [[ -s "$image" && -s "$manifest" && -s "$image_sum" && -s "$manifest_sum" && -s "$status" ]] || return 1
+  grep -qx 'result=PASS' "$status" && grep -qx "run_id=$run_id" "$status" \
+    && grep -qx "variant=$variant" "$status" && grep -qx 'preflight=PASS' "$status" \
+    && sha256sum --check --status "$manifest_sum" || return 1
+  local identity
+  identity="$(python3 - "$manifest" <<'PY'
+import json, sys
+m=json.load(open(sys.argv[1], encoding='utf-8'))
+print('|'.join((m.get('run_id',''),m.get('software_version',''),m.get('variant',''),m.get('smart_chats',''),m.get('preflight',''),m.get('artifact',{}).get('sha256',''),str(m.get('artifact',{}).get('size_bytes','')))))
+PY
+)" || return 1
+  IFS='|' read -r m_run m_version m_variant m_profile m_preflight m_sha m_size <<<"$identity"
+  read -r sidecar_sha sidecar_path <"$image_sum" || return 1
+  [[ "$m_run" == "$run_id" && "$m_version" == "$version" && "$m_variant" == "$variant" \
+    && "$m_profile" == "$smart_chats" && "$m_preflight" == PASS && "$sidecar_sha" == "$m_sha" && "$sidecar_path" == "$image" \
+    && "$(stat -c %s "$image")" == "$m_size" && "$(grep '^image_sha256=' "$status" | cut -d= -f2-)" == "$m_sha" ]]
+}
+check_capacity() {
+  local required="$1" available
+  available="$(df -B1 --output=avail "$root" | tail -n 1 | tr -d '[:space:]')" || return $?
+  printf 'available_bytes=%s required_bytes=%s\n' "$available" "$required" | tee -a "$current_log" "$matrix_log"
+  [[ "$available" =~ ^[0-9]+$ && "$available" -ge "$required" ]]
+}
+ensure_seed() {
+  local seed_image
+  seed_image="$(mapfile -t paths < <(artifact_paths "$seed_variant"); printf '%s' "${paths[0]}")"
+  current_variant="$seed_variant"
+  current_log="$seed_log"
+  if [[ -s "$seed_raw" ]]; then
+    [[ -s "$seed_status" ]] || { echo 'Unverified common raw image exists; preserving it.' >&2; return 43; }
+    grep -qx 'result=PASS' "$seed_status" || return 43
+    return 0
+  fi
+  if verified_artifact "$seed_variant"; then
+    current_stage='resume_seed_from_candidate'
+    run_stage resume_seed_from_candidate /bin/bash -c 'set -Eeuo pipefail; /usr/bin/zstd -d -c -- "$1" >"$2"' _ "$seed_image" "$seed_raw" || return $?
+    return 0
+  fi
+  [[ ! -e "$seed_image" && ! -e "$seed_image.sha256" ]] || { echo 'Seed candidate exists without complete evidence; preserving it.' >&2; return 43; }
+  [[ ! -e "$seed_raw" ]] || return 43
+  printf 'SEED_ATTEMPT_START run_id=%s variant=%s at=%s\n' "$run_id" "$seed_variant" "$(date -Is)" >>"$seed_log" || return $?
+  current_stage='capacity_check_seed'
+  check_capacity "$seed_headroom" || { echo 'Less than 70 GiB is free for one PIMOD raw image.' >&2; return 44; }
+  local seed_bytes seed_shrunk_bytes pifile_sha
+  run_stage pifile_render /bin/bash "$run_root/recipe/pib-e2-render-locked-pifile" \
+    "$run_root/recipe/pib-blockly-e2-locked.Pifile" "$lock_file" "$seed_raw" "$seed_variant" "$seed_variant_file" "$seed_pifile" || return $?
+  run_stage pimod_build "$pimod" --trace "$seed_pifile" || return $?
+  [[ -s "$seed_raw" ]] || { echo 'PIMOD reported success but the common raw image is missing.' >&2; return 45; }
+  seed_bytes="$(stat -c %s "$seed_raw")" || return $?
+  run_stage pishrink_in_place /usr/bin/bash "$pishrink" -n -s -v "$seed_raw" || return $?
+  [[ -s "$seed_raw" ]] || { echo 'PiShrink reported success but the common image is missing.' >&2; return 46; }
+  run_stage seed_image_preflight /bin/bash "$run_root/recipe/pib-e2-image-preflight" "$seed_raw" "$seed_variant" "$root/input/authorized_keys" || return $?
+  seed_shrunk_bytes="$(stat -c %s "$seed_raw")" || return $?
+  pifile_sha="$(sha256sum "$seed_pifile" | awk '{print $1}')" || return $?
+  printf 'result=PASS\nrun_id=%s\nseed_variant=%s\nraw_bytes=%s\nshrunk_bytes=%s\npifile_sha256=%s\n' \
+    "$run_id" "$seed_variant" "$seed_bytes" "$seed_shrunk_bytes" "$pifile_sha" >"$seed_status" || return $?
+}
+build_one() {
+  local variant="$1" image manifest image_sum manifest_sum status raw compressed_tmp
+  mapfile -t paths < <(artifact_paths "$variant")
+  image="${paths[0]}"; manifest="${paths[1]}"; image_sum="${paths[2]}"; manifest_sum="${paths[3]}"; status="${paths[4]}"
+  current_variant="$variant"
+  current_log="$logs_root/build-${variant}.log"
+  printf 'VARIANT_ATTEMPT_START run_id=%s variant=%s at=%s\n' "$run_id" "$variant" "$(date -Is)" >>"$current_log" || return $?
+  current_stage='artifact_guard'
+  if [[ -e "$image" || -e "$manifest" || -e "$image_sum" || -e "$manifest_sum" || -e "$status" ]]; then
+    if verified_artifact "$variant"; then
+      printf 'VARIANT_SKIP_COMPLETE variant=%s image=%s lock=%s integrity=metadata preflight=PASS\n' \
+        "$variant" "$image" "$run_id" | tee -a "$current_log" "$matrix_log"
+      completed_variants+=("$variant")
+      return 0
+    fi
+    echo "Incomplete candidate exists for $variant; preserving it for inspection." >&2
+    return 40
+  fi
+  raw="$seed_raw"
+  image="$candidate_root/pib-${safe_version}-${profile_suffix}-${variant}.img.zst"
+  manifest="$image.manifest.json"
+  image_sum="$image.sha256"
+  manifest_sum="$manifest.sha256"
+  compressed_tmp="$image.tmp.$$"
+  if [[ "$variant" != "$seed_variant" ]]; then
+    raw="$work_root/${safe_version}-${variant}.raw.img"
+    [[ ! -e "$raw" && ! -e "$compressed_tmp" ]] || { echo "Partial output exists for $variant; preserving it." >&2; return 41; }
+    current_stage='capacity_check_variant'
+    check_capacity "$variant_headroom" || { echo 'Less than 30 GiB is free for one copied image and compression output.' >&2; return 42; }
+    run_stage clone_common_image /bin/cp --reflink=auto --sparse=always -- "$seed_raw" "$raw" || return $?
+    run_stage set_variant /bin/bash "$run_root/recipe/pib-e2-set-image-variant" "$raw" "$variant" || return $?
+  fi
+  run_stage image_preflight /bin/bash "$run_root/recipe/pib-e2-image-preflight" "$raw" "$variant" "$root/input/authorized_keys" || return $?
+  run_stage zstd_compress /usr/bin/zstd -T0 -3 -o "$compressed_tmp" "$raw" || return $?
+  [[ -s "$compressed_tmp" ]] || { echo 'Compression completed without creating an artifact.' >&2; return 47; }
+  mv -- "$compressed_tmp" "$image" || return $?
+
+  local lock_sha image_sha image_bytes raw_bytes raw_sha pifile_sha manifest_sha base_sha plan_sha recipe_sha
+  lock_sha="$(awk '{print $1}' "$lock_file.sha256")" || return $?
+  image_sha="$(sha256sum "$image" | awk '{print $1}')" || return $?
+  image_bytes="$(stat -c %s "$image")" || return $?
+  raw_bytes="$(stat -c %s "$raw")" || return $?
+  raw_sha="$(sha256sum "$raw" | awk '{print $1}')" || return $?
+  pifile_sha="$(sha256sum "$seed_pifile" | awk '{print $1}')" || return $?
+  base_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_os"]["image_sha256"])' "$lock_file")" || return $?
+  plan_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["build_plan"]["manifest_sha256"])' "$lock_file")" || return $?
+  recipe_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["recipe"]["files_manifest_sha256"])' "$lock_file")" || return $?
+  PIB_E2_RUN_ID="$run_id" PIB_E2_VERSION="$version" PIB_E2_VARIANT="$variant" PIB_E2_SMART_CHATS="$smart_chats" \
+  PIB_E2_LOCK_SHA="$lock_sha" PIB_E2_IMAGE_SHA="$image_sha" PIB_E2_IMAGE_BYTES="$image_bytes" \
+  PIB_E2_RAW_BYTES="$raw_bytes" PIB_E2_RAW_SHA="$raw_sha" PIB_E2_PIFILE_SHA="$pifile_sha" PIB_E2_BASE_SHA="$base_sha" \
+  PIB_E2_BUILD_PLAN_SHA="$plan_sha" PIB_E2_RECIPE_MANIFEST_SHA="$recipe_sha" \
+  PIB_E2_SEED_VARIANT="$seed_variant" PIB_E2_PIMOD_COMMIT="$(git -C /usr/local/lib/pib-image-build/pimod rev-parse HEAD)" \
+  PIB_E2_PISHINK_SHA="$pishrink_sha" PIB_E2_ZSTD_VERSION="$(zstd --version | head -n 1)" \
+  python3 - "$lock_file" "$manifest" "$image" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+lock=json.load(open(sys.argv[1], encoding='utf-8'))
+document={
+  'schema_version': 1,
+  'run_id': os.environ['PIB_E2_RUN_ID'],
+  'software_version': os.environ['PIB_E2_VERSION'],
+  'smart_chats': os.environ['PIB_E2_SMART_CHATS'],
+  'variant': os.environ['PIB_E2_VARIANT'],
+  'seed_variant': os.environ['PIB_E2_SEED_VARIANT'],
+  'source_commits': {name: lock['sources'][name]['commit'] for name in ('pib-backend', 'cerebra')},
+  'build_lock_sha256': os.environ['PIB_E2_LOCK_SHA'],
+  'inputs': {
+    'base_os_sha256': os.environ['PIB_E2_BASE_SHA'],
+    'containers_sha256': lock['containers']['archive_sha256'],
+    'oci_manifest_sha256': lock['containers']['manifest_sha256'],
+    'assets_manifest_sha256': lock['assets']['manifest_sha256'],
+    'ollama_manifest_sha256': lock['ollama']['manifest_sha256'],
+    'payload_sha256': lock['payload']['archive_sha256'],
+    'build_plan_sha256': os.environ['PIB_E2_BUILD_PLAN_SHA'],
+    'recipe_manifest_sha256': os.environ['PIB_E2_RECIPE_MANIFEST_SHA'],
+  },
+  'tools': {
+    'pimod_commit': os.environ['PIB_E2_PIMOD_COMMIT'],
+    'pishrink_version': 'v26.03.16',
+    'pishrink_sha256': os.environ['PIB_E2_PISHINK_SHA'],
+    'zstd_version': os.environ['PIB_E2_ZSTD_VERSION'],
+  },
+  'recipe_pifile_sha256': os.environ['PIB_E2_PIFILE_SHA'],
+  'seed_raw_image_bytes': int(os.environ['PIB_E2_RAW_BYTES']),
+  'artifact': {'path': Path(sys.argv[3]).name, 'format': 'zstd-compressed raw disk image', 'sha256': os.environ['PIB_E2_IMAGE_SHA'], 'size_bytes': int(os.environ['PIB_E2_IMAGE_BYTES']), 'extract_sha256': os.environ['PIB_E2_RAW_SHA'], 'extract_size_bytes': int(os.environ['PIB_E2_RAW_BYTES'])},
+  'preflight': 'PASS',
+  'completed_at': datetime.now(timezone.utc).isoformat(),
+}
+Path(sys.argv[2]).write_text(json.dumps(document, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+PY
+  manifest_sha="$(sha256sum "$manifest" | awk '{print $1}')" || return $?
+  printf '%s  %s\n' "$image_sha" "$image" >"$image_sum" || return $?
+  printf '%s  %s\n' "$manifest_sha" "$manifest" >"$manifest_sum" || return $?
+  if [[ "$variant" != "$seed_variant" ]]; then rm -f -- "$raw" || return $?; fi
+  printf 'result=PASS\nrun_id=%s\nvariant=%s\nimage=%s\nimage_sha256=%s\npreflight=PASS\n' \
+    "$run_id" "$variant" "$image" "$image_sha" >"$status" || return $?
+  completed_variants+=("$variant")
+  write_matrix_status RUNNING || return $?
+}
+
+attempt=1
+while [[ -e "$matrix_log" || -e "$matrix_status" ]]; do
+  if [[ ! -e "$logs_root/matrix-attempt-$attempt.log" && ! -e "$logs_root/matrix-attempt-$attempt.status" ]]; then
+    [[ ! -e "$matrix_log" ]] || cp -a "$matrix_log" "$logs_root/matrix-attempt-$attempt.log"
+    [[ ! -e "$matrix_status" ]] || cp -a "$matrix_status" "$logs_root/matrix-attempt-$attempt.status"
+    break
+  fi
+  attempt=$((attempt + 1))
+done
+current_log="$matrix_log"
+: >"$matrix_log"
+completed_variants=()
+write_matrix_status RUNNING
+echo "E2_LOCKED_MATRIX_START run_id=$run_id version=$version variants=${variants[*]} seed=$seed_variant at=$(date -Is)" | tee -a "$matrix_log"
+all_complete=1
+for variant in "${variants[@]}"; do
+  if ! verified_artifact "$variant"; then all_complete=0; break; fi
+done
+if (( all_complete )); then
+  completed_variants=("${variants[@]}")
+  write_matrix_status PASS
+  echo "E2_LOCKED_MATRIX_ALREADY_COMPLETE run_id=$run_id variants=${variants[*]}" | tee -a "$matrix_log"
+  exit 0
+fi
+if ensure_seed; then
+  :
+else
+  rc=$?
+  write_matrix_status FAIL "$current_stage" "$rc"
+  exit "$rc"
+fi
+for variant in "${variants[@]}"; do
+  if build_one "$variant"; then
+    echo "variant=$variant result=PASS" | tee -a "$matrix_log"
+  else
+    rc=$?
+    write_matrix_status FAIL "$current_stage" "$rc"
+    failure_status="$logs_root/build-${current_variant}.status"
+    if [[ ! -e "$failure_status" ]]; then
+      printf 'result=FAIL\nrun_id=%s\nvariant=%s\nfailed_stage=%s\nexit_code=%s\n' \
+        "$run_id" "$current_variant" "$current_stage" "$rc" >"$failure_status"
+    else
+      printf 'PRESERVED_EXISTING_VARIANT_STATUS path=%s\n' "$failure_status" | tee -a "$matrix_log"
+    fi
+    echo "E2_LOCKED_MATRIX_FAIL variant=$current_variant stage=$current_stage exit=$rc" | tee -a "$matrix_log"
+    exit "$rc"
+  fi
+done
+rm -f -- "$seed_raw"
+write_matrix_status PASS
+echo "E2_LOCKED_MATRIX_PASS run_id=$run_id variants=${variants[*]} shared_seed=$seed_variant" | tee -a "$matrix_log"

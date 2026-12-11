@@ -1,0 +1,203 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+die() { echo "E2 application preparation failed: $*" >&2; exit 1; }
+[[ "$EUID" -eq 0 ]] || die 'Must run as root in the image build.'
+backend=/home/pib/app/pib-backend
+[[ -f "$backend/setup/setup-pib.sh" ]] || die 'Pinned backend source is missing.'
+lock_file=/opt/pib-e2/build-lock.json
+[[ -s "$lock_file" ]] || die 'The prepared per-run build lock is missing.'
+lock_values="$(python3 - "$lock_file" <<'PY'
+import json, re, sys
+lock=json.load(open(sys.argv[1], encoding='utf-8'))
+if lock.get('schema_version') != 1 or lock.get('state') != 'prepared':
+    raise SystemExit('embedded build lock is not prepared')
+variant=open('/etc/pib_hardware_variant', encoding='ascii').read().strip()
+if variant not in lock.get('variants', []):
+    raise SystemExit('image variant is not included in the embedded lock')
+model=lock.get('ollama', {}).get('derived_model', '')
+if not re.fullmatch(r'[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+', model) or '..' in model.split('/'):
+    raise SystemExit('derived Ollama model ref is malformed')
+print(lock['sources']['pib-backend']['commit'])
+print(lock['sources']['cerebra']['commit'])
+print(model)
+print(lock['smart_chats'])
+PY
+)" || die 'Could not read the prepared build lock.'
+mapfile -t locked_values <<<"$lock_values"
+expected_backend_commit="${locked_values[0]}"
+expected_cerebra_commit="${locked_values[1]}"
+derived_model="${locked_values[2]}"
+smart_chats="${locked_values[3]}"
+[[ "$(git -C "$backend" rev-parse HEAD)" == "$expected_backend_commit" ]] || die 'Backend source ref does not match the build lock.'
+[[ "$(git -C /home/pib/app/cerebra rev-parse HEAD)" == "$expected_cerebra_commit" ]] || die 'Cerebra source ref does not match the build lock.'
+
+export HOME=/home/pib
+export BACKEND_DIR="$backend"
+export SETUP_INSTALLATION_DIR="$backend/setup/installation_scripts"
+
+# Use the pinned installer helper to install ROS 2 Jazzy and build the PIB datatypes
+# during image preparation. This is intentionally a build-time network operation.
+function print() { printf '[E2 build] %s\n' "$*"; }
+function is_supported_raspbian() { return 0; }
+DISTRIBUTION=debian
+DIST_VERSION=trixie
+# The upstream installer issues three sudo apt-get operations while this helper
+# runs inside the PIMOD rootfs chroot. Capture the APT sandbox destination probe
+# immediately around each call so warnings can be mapped to the exact phase.
+apt_diagnostics=/usr/local/sbin/pib-e2-apt-diagnostics
+[[ -x "$apt_diagnostics" ]] || die 'APT diagnostics helper is missing from the image build.'
+function sudo() {
+  if [[ "${1:-}" == apt-get ]]; then
+    local phase
+    case "${2:-}" in
+      update) phase=ros-repository-update ;;
+      install)
+        if [[ " $* " == *" ros-jazzy-ros-base "* ]]; then
+          phase=ros-base-install
+        else
+          phase=ros-datatypes-tooling-install
+        fi
+        ;;
+      *) phase=ros-apt-other ;;
+    esac
+    "$apt_diagnostics" run "$phase" command sudo "$@"
+  else
+    command sudo "$@"
+  fi
+}
+# ROS setup scripts read optional tracing variables directly. Source this
+# installer without nounset, then restore strict unset-variable checks.
+set +u
+source "$SETUP_INSTALLATION_DIR/ros_jazzy_install.sh"
+set -u
+unset -f sudo
+[[ -f /home/pib/ros_working_dir/install/setup.bash ]] || die 'ROS datatypes overlay is missing.'
+
+# The host MCP server is mounted into the pinned Hermes stack. Install its Python
+# modules into system Python, as setup-pib.sh does, before provisioning Hermes.
+sdk_version="$(tr -d '[:space:]' <"$backend/pib_sdk_version.txt")"
+[[ "$sdk_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'Pinned pib-sdk version is invalid.'
+# Keep Debian-owned Python packages in place; pip installs compatible wheels
+# into /usr/local without trying to remove packages that have no RECORD file.
+python3 -m pip install --break-system-packages --ignore-installed --no-cache-dir \
+  "pib-sdk==$sdk_version" "marimo>=0.10.0" \
+  -e "$backend/pib_capability" \
+  -e "$backend/pib_mcp_server" \
+  -e "$backend/pib_memory"
+
+install -d -o pib -g "$(id -gn pib)" -m 0777 /home/pib/programs/notebooks
+python3 -m marimo --version >/dev/null || die 'Marimo is not importable in the target Python environment.'
+
+# Hermes is installed only for the Smart Chats profile, matching --direct-llm in
+# setup-pib.sh. It is installed without provider setup, browser payloads, or credentials.
+pib_group="$(id -gn pib)"
+if [[ "$smart_chats" == enabled ]]; then
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/.local /home/pib/.hermes/profiles /home/pib/.cache/uv
+chown -R "pib:$pib_group" /home/pib/.local /home/pib/.hermes /home/pib/.cache
+hermes_installer='/var/lib/pib-e2-build-provenance/hermes-install-script.json'
+install -d -m 0755 "$(dirname -- "$hermes_installer")"
+hermes_script="$(mktemp /tmp/pib-e2-hermes-install.XXXXXX)"
+trap 'rm -f -- "$hermes_script"' EXIT
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh -o "$hermes_script"
+hermes_script_sha="$(sha256sum "$hermes_script" | awk '{print $1}')"
+chown "pib:$pib_group" "$hermes_script"
+# PIMOD runs this helper in a QEMU-user chroot. Switching UID there and then
+# execing another guest binary fails with EACCES even when the file is 0755 on
+# an executable ext4 mount. The Hermes installer supports explicit HOME and
+# HERMES_HOME paths, so install as root into pib's directories and chown them
+# below instead of attempting a nested cross-user exec.
+HOME=/home/pib \
+HERMES_HOME=/home/pib/.hermes \
+HERMES_INSTALL_DIR=/home/pib/.hermes/hermes-agent \
+PATH="/home/pib/.local/bin:$PATH" \
+/bin/bash "$hermes_script" --skip-setup --skip-browser
+PIB_E2_HERMES_SCRIPT_SHA="$hermes_script_sha" python3 - "$hermes_installer" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({
+  'url': 'https://hermes-agent.nousresearch.com/install.sh',
+  'sha256': os.environ['PIB_E2_HERMES_SCRIPT_SHA'],
+  'fetched_at': datetime.now(timezone.utc).isoformat(),
+}, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+PY
+rm -f -- "$hermes_script"
+trap - EXIT
+[[ -x /home/pib/.local/bin/hermes ]] || die 'Hermes CLI did not install.'
+[[ -d /home/pib/.local/share/uv ]] || die 'Hermes uv runtime is missing.'
+
+# Keep the Hermes MCP entry aligned with the pinned installer contract; no provider keys
+# or operator-specific profile data are created in the shared image.
+PIB_E2_DERIVED_MODEL="$derived_model" python3 - <<'PY'
+import copy
+import os
+import yaml
+
+path = '/home/pib/.hermes/config.yaml'
+with open(path, 'r', encoding='utf-8') as stream:
+    config = yaml.safe_load(stream) or {}
+model = config.get('model')
+if not isinstance(model, dict):
+    model = {}
+    config['model'] = model
+model['default'] = os.environ['PIB_E2_DERIVED_MODEL']
+model['provider'] = 'custom'
+model['base_url'] = 'http://host.docker.internal:11434/v1'
+config.pop('provider', None)
+servers = config.setdefault('mcp_servers', {})
+if not isinstance(servers, dict):
+    servers = {}
+    config['mcp_servers'] = servers
+entry = servers.get('pib')
+expected = {
+    'command': '/usr/bin/python3',
+    'args': ['-m', 'pib_mcp_server'],
+    'env': {
+        'FLASK_API_BASE_URL': 'http://flask-app:5000',
+        'PIB_MCP_API_BASE_URL': 'http://flask-app:5000',
+        'PIB_MCP_ROSBRIDGE_URL': 'ws://rosbridge-ws:9090',
+        'PIB_MCP_ENABLE_ACTUATION': 'true',
+    },
+}
+if not isinstance(entry, dict):
+    servers['pib'] = copy.deepcopy(expected)
+else:
+    env = entry.setdefault('env', {})
+    if not isinstance(env, dict):
+        env = {}
+        entry['env'] = env
+    for key, value in expected['env'].items():
+        env.setdefault(key, value)
+with open(path, 'w', encoding='utf-8') as stream:
+    yaml.safe_dump(config, stream, sort_keys=False)
+PY
+fi
+
+cat >/etc/profile.d/pib-local-bin.sh <<'EOF'
+export PATH="$HOME/.local/bin:$PATH"
+EOF
+if [[ "$smart_chats" == enabled ]]; then
+chown -R "pib:$pib_group" /home/pib/.local /home/pib/.hermes
+fi
+chown -R "pib:$pib_group" /home/pib/ros_working_dir
+
+# Apply the same display settings helper as the pinned installer. Run its
+# privileged operations directly because this recipe executes as image root.
+function require_nonempty() { local name; for name in "$@"; do [[ -n "${!name:-}" ]] || return 1; done; }
+function print() { printf '[E2 build] %s\n' "$*"; }
+function sudo() { "$@"; }
+# The upstream helper executes set_system_settings when sourced unless this
+# define-only flag is set. Its `systemctl enable ssh --now` is invalid inside
+# the offline QEMU chroot; E2 enables services in the image during finalization.
+PIB_SYSTEM_SETTINGS_DEFINE_ONLY=1 source "$SETUP_INSTALLATION_DIR/set_system_settings.sh"
+PIB_BOOT_CONFIG=/boot/firmware/config.txt configure_display_settings
+
+# Apply the same persistent PipeWire defaults the pinned installer uses.
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/.config/wireplumber/wireplumber.conf.d
+install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/50-pib-volume.conf" \
+  /home/pib/.config/wireplumber/wireplumber.conf.d/50-pib-volume.conf
+install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/51-pib-respeaker-mic-array.conf" \
+  /home/pib/.config/wireplumber/wireplumber.conf.d/51-pib-respeaker-mic-array.conf
+
+echo "E2_BUILD_APPS_PASS backend=$expected_backend_commit cerebra=$expected_cerebra_commit model=$derived_model smart_chats=$smart_chats"

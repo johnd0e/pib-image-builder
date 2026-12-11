@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pib-image-builder:build-lock:v1",
+  "title": "PIB E2 build lock",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "state",
+    "run_id",
+    "software_version",
+    "created_at",
+    "variants",
+    "smart_chats",
+    "release_match",
+    "sources",
+    "recipe"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "state": {
+      "enum": ["sources-resolved", "containers-prepared", "assets-prepared", "base-os-prepared", "ollama-prepared", "payload-prepared", "prepared"]
+    },
+    "run_id": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$" },
+    "software_version": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+([.-][A-Za-z0-9.-]+)?$" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "variants": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"] }
+    },
+    "smart_chats": { "enum": ["enabled", "disabled"] },
+    "release_match": { "const": "same_tag_in_both_repositories" },
+    "sources": {
+      "type": "object",
+      "required": ["pib-backend", "cerebra"],
+      "properties": {
+        "pib-backend": { "$ref": "#/$defs/source" },
+        "cerebra": { "$ref": "#/$defs/source" }
+      },
+      "additionalProperties": false
+    },
+    "recipe": {
+      "type": "object",
+      "required": ["resolver_sha256"],
+      "properties": {
+        "resolver_sha256": { "$ref": "#/$defs/sha256" }
+      },
+      "additionalProperties": true
+    },
+    "containers": { "type": "object" },
+    "base_os": { "type": "object" },
+    "assets": { "type": "object" },
+    "ollama": { "type": "object" },
+    "host_packages": { "type": "object" },
+    "build_plan": { "type": "object" },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "enum": ["containers-prepared", "assets-prepared", "base-os-prepared", "prepared"] } } },
+      "then": { "required": ["containers"] }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["assets-prepared", "base-os-prepared", "prepared"] } } },
+      "then": { "required": ["assets"] }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["base-os-prepared", "ollama-prepared", "payload-prepared", "prepared"] } } },
+      "then": { "required": ["base_os"] }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["ollama-prepared", "payload-prepared", "prepared"] } } },
+      "then": { "required": ["ollama"] }
+    },
+    {
+      "if": { "properties": { "state": { "const": "prepared" } } },
+      "then": { "required": ["base_os", "assets", "ollama", "payload", "recipe", "build_plan"] }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["payload-prepared", "prepared"] } } },
+      "then": { "required": ["payload"] }
+    },
+    {
+      "if": { "properties": { "state": { "const": "prepared" } } },
+      "then": { "properties": { "recipe": { "required": ["files_manifest_path", "files_manifest_sha256"] } } }
+    }
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": ["repository", "tag", "commit", "checkout"],
+      "properties": {
+        "repository": { "type": "string", "format": "uri" },
+        "tag": { "type": "string" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "checkout": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

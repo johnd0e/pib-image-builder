@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() { echo 'Usage: pib-e2-acquire-base-os /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+die() { echo "E2 base OS acquisition refused: $*" >&2; exit 1; }
+
+[[ "$#" -eq 1 ]] || { usage; exit 2; }
+[[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
+readonly staging_root='/home/pib/e2-stage'
+readonly runs_root="$staging_root/runs"
+lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
+case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
+run_dir="$(dirname -- "$lock_file")"
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected a partition on the internal NVMe"
+[[ -d "$staging_root" && -w "$staging_root" && "$(findmnt -nro SOURCE --target "$staging_root")" == "$root_source" ]] || die 'the pib staging directory is not writable on the running NVMe root device'
+(( $(stat -c %u "$lock_file") == EUID )) || die 'build lock must be owned by the pib operator'
+[[ -s "$lock_file.sha256" ]] || die 'build lock checksum sidecar is missing'
+(cd "$run_dir" && sha256sum --check --status "$(basename -- "$lock_file").sha256") || die 'build lock checksum does not match'
+for prior_output in \
+  "$run_dir/inputs/base-os.selection.json" \
+  "$run_dir/inputs/base-os.img.xz" \
+  "$run_dir/inputs/base-os.img" \
+  "$run_dir/base-os.json" \
+  "$run_dir/inputs/base-os.img.xz.tmp" \
+  "$run_dir/inputs/base-os.img.tmp"; do
+  [[ ! -e "$prior_output" ]] || die "base OS output already exists; refusing to overwrite: $prior_output"
+done
+for tool in curl python3 sha256sum xz; do command -v "$tool" >/dev/null || die "required host tool is missing: $tool"; done
+
+exec 9>"$run_dir/base-os.lock"
+flock -n 9 || die 'another acquisition is using this run directory'
+
+mapfile -t lock_values < <(python3 - "$lock_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+if lock.get("schema_version") != 1 or lock.get("state") != "assets-prepared":
+    raise SystemExit("build lock must be schema 1 in assets-prepared state")
+assets = lock.get("assets", {})
+if assets.get("manifest_path") != "asset-manifest.json" or not assets.get("manifest_sha256"):
+    raise SystemExit("build lock has no verified application asset manifest")
+print(assets["manifest_sha256"])
+print(lock["run_id"])
+PY
+)
+[[ "${#lock_values[@]}" -eq 2 ]] || die 'could not read build lock metadata'
+[[ "$(sha256sum "$run_dir/asset-manifest.json" | awk '{print $1}')" == "${lock_values[0]}" ]] || die 'application asset manifest does not match the build lock'
+[[ "$(basename -- "$run_dir")" == "${lock_values[1]}" ]] || die 'build lock run_id does not match its directory'
+
+log="$run_dir/logs/base-os/acquire.log"
+status="$run_dir/logs/base-os/acquire.status"
+mkdir -p -m 0750 "$run_dir/logs/base-os"
+exec > >(tee -a "$log") 2>&1
+current_stage='fetch_official_imager_metadata'
+on_exit() {
+  local rc=$?
+  if ((rc == 0)); then
+    printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$status"
+  else
+    printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
+      "$current_stage" "$rc" "$(date -Is)" >"$status"
+    echo "E2_BASE_OS_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+  fi
+}
+trap on_exit EXIT
+
+os_list="$run_dir/inputs/raspberrypi-os-list-v4.json"
+curl -fsSL --retry 3 --retry-delay 2 \
+  'https://downloads.raspberrypi.com/os_list_imagingutility_v4.json' \
+  -o "$os_list.tmp"
+mv -- "$os_list.tmp" "$os_list"
+os_list_sha="$(sha256sum "$os_list" | awk '{print $1}')"
+
+current_stage='resolve_latest_supported_desktop_image'
+metadata="$run_dir/inputs/base-os.selection.json"
+PIB_E2_OS_LIST="$os_list" PIB_E2_SELECTION="$metadata" python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+def walk(node, ancestors=()):
+    if isinstance(node, dict):
+        name = str(node.get("name", ""))
+        context = ancestors + ((name,) if name else ())
+        if node.get("url"):
+            yield node, context
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                yield from walk(value, context)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk(value, ancestors)
+
+document = json.loads(Path(os.environ["PIB_E2_OS_LIST"]).read_text(encoding="utf-8"))
+candidates = []
+for item, ancestors in walk(document):
+    name = str(item.get("name", "")).casefold()
+    description = str(item.get("description", "")).casefold()
+    path_context = " ".join(ancestors).casefold()
+    architecture = str(item.get("architecture", "")).casefold()
+    devices = {str(device).casefold() for device in item.get("devices", [])}
+    combined = " ".join((name, description, path_context))
+    if "raspberry pi os" not in combined:
+        continue
+    supports_pi4_pi5_64bit = devices.issuperset({"pi4-64bit", "pi5-64bit"})
+    if architecture not in {"armv8", "aarch64", "arm64"} and "64-bit" not in combined and not supports_pi4_pi5_64bit:
+        continue
+    if devices and not supports_pi4_pi5_64bit:
+        continue
+    if "desktop" not in description and "desktop" not in path_context:
+        continue
+    if any(token in name for token in ("full", "lite", "legacy")) or any(token in path_context for token in ("full", "lite", "legacy")):
+        continue
+    if not item.get("extract_sha256") or not item.get("extract_size"):
+        continue
+    candidates.append((item, ancestors))
+
+if not candidates:
+    raise SystemExit("official Imager metadata has no Raspberry Pi OS 64-bit Desktop entry for Pi 4 and Pi 5")
+candidates.sort(key=lambda pair: str(pair[0].get("release_date", "")), reverse=True)
+top_date = str(candidates[0][0].get("release_date", ""))
+latest = [pair for pair in candidates if str(pair[0].get("release_date", "")) == top_date]
+if len(latest) != 1:
+    raise SystemExit(f"official Imager metadata is ambiguous for the latest Desktop release date {top_date}: {len(latest)} candidates")
+item, ancestors = latest[0]
+selection = {
+    "selection_policy": "latest_official_raspberry_pi_os_64bit_desktop_for_pi4_and_pi5",
+    "name": item.get("name"),
+    "description": item.get("description"),
+    "release_date": item.get("release_date"),
+    "architecture": item.get("architecture", "armv8"),
+    "url": item["url"],
+    "download_sha256": item.get("image_download_sha256"),
+    "download_size_bytes": item.get("image_download_size"),
+    "image_sha256": item["extract_sha256"],
+    "image_size_bytes": int(item["extract_size"]),
+    "devices": item.get("devices", []),
+    "metadata_path": "raspberrypi-os-list-v4.json",
+}
+Path(os.environ["PIB_E2_SELECTION"]).write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+
+current_stage='download_and_verify_compressed_image'
+download_url="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$metadata")"
+expected_download_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("download_sha256") or "")' "$metadata")"
+expected_download_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("download_size_bytes") or 0)' "$metadata")"
+compressed="$run_dir/inputs/base-os.img.xz"
+curl -fL --retry 3 --retry-delay 2 "$download_url" -o "$compressed.tmp"
+mv -- "$compressed.tmp" "$compressed"
+actual_download_sha="$(sha256sum "$compressed" | awk '{print $1}')"
+if [[ -n "$expected_download_sha" ]]; then
+  [[ "$actual_download_sha" == "$expected_download_sha" ]] || die 'compressed base image SHA-256 does not match official Imager metadata'
+else
+  printf 'NOTE official metadata has no compressed archive SHA-256; recording observed SHA-256 and verifying published archive size plus extracted image SHA-256/size\n'
+fi
+if [[ "$expected_download_bytes" =~ ^[0-9]+$ && "$expected_download_bytes" -gt 0 ]]; then
+  [[ "$(stat -c %s "$compressed")" == "$expected_download_bytes" ]] || die 'compressed base image size does not match official Imager metadata'
+fi
+
+current_stage='extract_and_verify_base_image'
+image="$run_dir/inputs/base-os.img"
+expected_image_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_sha256"])' "$metadata")"
+expected_image_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_size_bytes"])' "$metadata")"
+xz -T0 -dc "$compressed" >"$image.tmp"
+[[ "$(stat -c %s "$image.tmp")" == "$expected_image_bytes" ]] || die 'extracted base image size does not match official Imager metadata'
+[[ "$(sha256sum "$image.tmp" | awk '{print $1}')" == "$expected_image_sha" ]] || die 'extracted base image SHA-256 does not match official Imager metadata'
+mv -- "$image.tmp" "$image"
+
+current_stage='write_base_os_manifest'
+os_list_sha="$os_list_sha" \
+download_sha="$actual_download_sha" \
+download_bytes="$(stat -c %s "$compressed")" \
+image_sha="$expected_image_sha" \
+metadata_path="$metadata" \
+run_dir="$run_dir" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+run_dir = Path(os.environ["run_dir"])
+selection = json.loads(Path(os.environ["metadata_path"]).read_text(encoding="utf-8"))
+selection.update({
+    "metadata_sha256": os.environ["os_list_sha"],
+    "download_sha256_verified": os.environ["download_sha"],
+    "download_size_bytes_verified": int(os.environ["download_bytes"]),
+    "image_sha256_verified": os.environ["image_sha"],
+    "download_path": "inputs/base-os.img.xz",
+    "image_path": "inputs/base-os.img",
+})
+Path(run_dir / "base-os.json").write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+base_os_manifest_sha="$(sha256sum "$run_dir/base-os.json" | awk '{print $1}')"
+
+PIB_E2_LOCK="$lock_file" \
+PIB_E2_BASE_OS_SHA="$expected_image_sha" \
+PIB_E2_BASE_OS_BYTES="$expected_image_bytes" \
+PIB_E2_BASE_OS_META_SHA="$base_os_manifest_sha" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["PIB_E2_LOCK"])
+lock = json.loads(path.read_text(encoding="utf-8"))
+if lock.get("state") != "assets-prepared":
+    raise SystemExit("source lock changed during base OS acquisition")
+lock["base_os"] = {
+    "manifest_path": "base-os.json",
+    "manifest_sha256": os.environ["PIB_E2_BASE_OS_META_SHA"],
+    "image_path": "inputs/base-os.img",
+    "image_sha256": os.environ["PIB_E2_BASE_OS_SHA"],
+    "image_size_bytes": int(os.environ["PIB_E2_BASE_OS_BYTES"]),
+}
+lock["state"] = "base-os-prepared"
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+temporary.replace(path)
+PY
+sha256sum "$lock_file" >"$lock_file.sha256"
+current_stage='complete'
+printf 'BASE_OS_IMAGE=%s\nBASE_OS_IMAGE_SHA256=%s\nBASE_OS_RELEASE=%s\nBASE_OS_MANIFEST_SHA256=%s\n' \
+  "$image" "$expected_image_sha" \
+  "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("release_date", ""))' "$metadata")" \
+  "$base_os_manifest_sha"
+echo 'E2_BASE_OS_ACQUISITION_PASS'

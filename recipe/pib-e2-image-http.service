@@ -1,0 +1,23 @@
+[Unit]
+Description=PIB E2 private LAN image server for Raspberry Pi Imager
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=pib
+WorkingDirectory=/home/pib
+Environment=PIB_E2_HTTP_PORT=8765
+Environment=PIB_E2_HTTP_PUBLICATIONS=/home/pib/.local/state/pib-e2-image-http/publications.json
+ExecStart=/usr/bin/python3 /home/pib/e2-stage/recipe/pib-e2-ci-image-http-server serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

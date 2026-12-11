@@ -1,0 +1,163 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+if [[ "$#" -ne 1 ]]; then
+  echo 'Usage: pib-e2-flash-worker VARIANT' >&2
+  exit 2
+fi
+
+root='/var/lib/pib-image-build/e2'
+variant="$(bash /home/pib/e2-stage/recipe/pib-e2-select-variants --variant "$1")"
+image="$root/candidate/pib-e2-v0.7.19-${variant}-r2.img"
+target=/dev/mmcblk0
+expected_cid=035344534b3634478634e3235101a700
+expected_serial=0x34e32351
+expected_size=63998787584
+log="$root/logs/flash-${variant}-r2.log"
+status="$root/logs/flash-${variant}-r2.status"
+confirmation_file="/run/pib-e2-flash-${variant}.confirmed"
+current_stage='initialization'
+first_failed_stage=''
+first_failed_exit=0
+
+[[ "$EUID" -eq 0 ]] || { echo 'Flash worker requires root.' >&2; exit 10; }
+[[ ! -e "$log" && ! -e "$status" ]] || { echo 'Refusing: flash worker log or status already exists.' >&2; exit 11; }
+mkdir -p "$root/logs"
+: >"$log"
+printf 'result=RUNNING\nvariant=%s\nstarted_at=%s\n' "$variant" "$(date -Is)" >"$status"
+
+record_failure() {
+  local stage="$1" rc="$2"
+  if [[ -z "$first_failed_stage" ]]; then
+    first_failed_stage="$stage"
+    first_failed_exit="$rc"
+  fi
+  printf 'STAGE_FAILURE name=%s exit=%s time=%s\n' "$stage" "$rc" "$(date -Is)" | tee -a "$log"
+}
+run_stage() {
+  local name="$1" command_rc logger_rc rc started ended
+  local -a pipeline_status
+  shift
+  current_stage="$name"
+  started="$(date -Is)"
+  {
+    printf 'STAGE_START name=%s time=%s command=' "$name" "$started"
+    printf '%q ' "$@"
+    printf '\n'
+  } | tee -a "$log"
+  set +e
+  "$@" 2>&1 | tee -a "$log"
+  pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  command_rc="${pipeline_status[0]}"
+  logger_rc="${pipeline_status[1]:-0}"
+  rc="$command_rc"
+  if [[ "$rc" -eq 0 && "$logger_rc" -ne 0 ]]; then rc="$logger_rc"; fi
+  ended="$(date -Is)"
+  printf 'STAGE_END name=%s time=%s command_exit=%s logger_exit=%s stage_exit=%s\n' \
+    "$name" "$ended" "$command_rc" "$logger_rc" "$rc" | tee -a "$log"
+  return "$rc"
+}
+verify_image_evidence() {
+  local image_sha image_path manifest_sha manifest_bytes
+  [[ -s "$image" && -s "$image.sha256" && -s "$image.manifest.tsv" ]]
+  grep -qx 'result=PASS' "$root/logs/build-${variant}-r2.status"
+  grep -qx $'variant\t'"$variant" "$image.manifest.tsv"
+  grep -qx $'preflight\tPASS' "$image.manifest.tsv"
+  read -r image_sha image_path <"$image.sha256"
+  manifest_sha="$(awk -F '\t' '$1 == "image_sha256" { print $2 }' "$image.manifest.tsv")"
+  manifest_bytes="$(awk -F '\t' '$1 == "image_bytes" { print $2 }' "$image.manifest.tsv")"
+  [[ "$image_sha" =~ ^[[:xdigit:]]{64}$ && "$image_path" == "$image" ]]
+  [[ "$manifest_sha" == "$image_sha" ]]
+  [[ "$(stat -c %s "$image")" == "$manifest_bytes" ]]
+  [[ "$manifest_bytes" -lt "$expected_size" ]]
+  sha256sum --check --status "$image.sha256"
+}
+consume_confirmation() {
+  [[ -s "$confirmation_file" ]]
+  grep -qx 'FLASH mmcblk0' "$confirmation_file"
+  rm -f -- "$confirmation_file"
+}
+read_image_metadata() {
+  local label_line
+  label_line="$(/usr/sbin/sfdisk --dump "$image" | sed -n 's/^label-id: 0x//p' | tr '[:upper:]' '[:lower:]')"
+  [[ "$label_line" =~ ^[[:xdigit:]]{8}$ ]]
+  expected_label="$label_line"
+  expected_p1="${expected_label}-01"
+  expected_p2="${expected_label}-02"
+  printf 'image_label_id=%s expected_p1=%s expected_p2=%s\n' "$expected_label" "$expected_p1" "$expected_p2"
+}
+verify_target_identity() {
+  [[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]]
+  [[ "$(/usr/sbin/blockdev --getsize64 "$target")" == "$expected_size" ]]
+  [[ "$(cat /sys/block/mmcblk0/device/cid)" == "$expected_cid" ]]
+  [[ "$(lsblk -dno SERIAL "$target" | xargs)" == "$expected_serial" ]]
+  ! findmnt -rn -S /dev/mmcblk0p1 >/dev/null
+  ! findmnt -rn -S /dev/mmcblk0p2 >/dev/null
+  ! grep -q '^/dev/mmcblk0' /proc/swaps
+}
+verify_root_safe() {
+  [[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]]
+}
+verify_partition_metadata() {
+  local actual_label actual_p1 actual_p2
+  verify_root_safe
+  actual_label="$(/usr/sbin/sfdisk --dump "$target" | sed -n 's/^label-id: 0x//p' | tr '[:upper:]' '[:lower:]')"
+  [[ "$actual_label" == "$expected_label" ]]
+  actual_p1="$(lsblk -nro PARTUUID /dev/mmcblk0p1 | tr -d '[:space:]')"
+  actual_p2="$(lsblk -nro PARTUUID /dev/mmcblk0p2 | tr -d '[:space:]')"
+  [[ "$actual_p1" == "$expected_p1" ]]
+  [[ "$actual_p2" == "$expected_p2" ]]
+}
+finish() {
+  local rc=$?
+  trap - EXIT
+  if [[ "$rc" -ne 0 && -z "$first_failed_stage" ]]; then
+    first_failed_stage="$current_stage"
+    first_failed_exit="$rc"
+  fi
+  if [[ -n "$first_failed_stage" ]]; then
+    printf 'result=FAIL\nvariant=%s\nfailed_stage=%s\nexit_code=%s\nfinished_at=%s\n' \
+      "$variant" "$first_failed_stage" "$first_failed_exit" "$(date -Is)" >"$status"
+    printf 'FLASH_WORKER_EXIT=%s failed_stage=%s\n' "$first_failed_exit" "$first_failed_stage" | tee -a "$log"
+    exit "$first_failed_exit"
+  fi
+  printf 'result=PASS\nvariant=%s\nimage=%s\nfinished_at=%s\n' \
+    "$variant" "$image" "$(date -Is)" >"$status"
+  echo 'FLASH_WORKER_EXIT=0' | tee -a "$log"
+  exit 0
+}
+trap finish EXIT
+
+if run_stage build_evidence verify_image_evidence; then :; else rc=$?; record_failure "$current_stage" "$rc"; exit "$rc"; fi
+if run_stage operator_confirmation consume_confirmation; then :; else rc=$?; record_failure "$current_stage" "$rc"; exit "$rc"; fi
+if run_stage image_metadata read_image_metadata; then :; else rc=$?; record_failure "$current_stage" "$rc"; exit "$rc"; fi
+if run_stage target_identity verify_target_identity; then :; else rc=$?; record_failure "$current_stage" "$rc"; exit "$rc"; fi
+if run_stage write_image dd if="$image" of="$target" bs=16M status=progress conv=fsync; then
+  :
+else
+  rc=$?
+  record_failure "$current_stage" "$rc"
+  exit "$rc"
+fi
+
+for stage_command in partprobe udev_settle sync root_safety partition_metadata partition_summary; do
+  case "$stage_command" in
+    partprobe) set -- /usr/sbin/partprobe "$target" ;;
+    udev_settle) set -- /usr/bin/udevadm settle ;;
+    sync) set -- /usr/bin/sync ;;
+    root_safety) set -- verify_root_safe ;;
+    partition_metadata) set -- verify_partition_metadata ;;
+    partition_summary) set -- lsblk -o NAME,TYPE,SIZE,FSTYPE,PARTUUID,MOUNTPOINTS "$target" ;;
+  esac
+  if run_stage "$stage_command" "$@"; then
+    :
+  else
+    rc=$?
+    record_failure "$current_stage" "$rc"
+  fi
+done
+
+if [[ -n "$first_failed_stage" ]]; then
+  exit "$first_failed_exit"
+fi

@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+stage='/home/pib/e2-stage/recipe'
+runs='/home/pib/e2-stage/runs'
+session='pib-e2-fork-prepared'
+worker=0
+source_run_id=''
+current_step='initialization'
+new_run_dir=''
+status_written=0
+new_run_candidate=''
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  pib-e2-fork-prepared-run --from RUN_ID
+
+Create a new immutable run from a validated prepared run. Inputs and sources
+are hard-linked on the same NVMe filesystem, while the new recipe and build
+plan are frozen independently. Use this only to retry the same release and
+variant set with a changed build recipe; use --version to refresh inputs.
+EOF
+}
+die() { echo "E2 prepared-run fork refused: $*" >&2; exit 1; }
+on_exit() {
+  local rc=$?
+  if [[ -n "$new_run_dir" && "$status_written" -eq 0 ]]; then
+    mkdir -p "$new_run_dir/logs"
+    printf 'result=FAIL\nsource_run_id=%s\nfailed_step=%s\nexit_code=%s\nupdated_at=%s\n' \
+      "${source_run_id:-unknown}" "$current_step" "$rc" "$(date -Is)" \
+      >"$new_run_dir/logs/fork-prepared.status"
+  fi
+  return "$rc"
+}
+trap on_exit EXIT
+
+while (($#)); do
+  case "$1" in
+    --worker) worker=1; shift ;;
+    --from)
+      (($# >= 2)) || { usage; exit 2; }
+      source_run_id="$2"; shift 2 ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage; die "unknown argument: $1" ;;
+  esac
+done
+
+[[ "$EUID" -ne 0 ]] || die 'run as pib, not root'
+[[ "$source_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'supply a valid prepared source run ID'
+[[ -d "$stage" && -d "$runs" ]] || die 'the E2 NVMe staging tree is missing'
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected an internal NVMe partition"
+[[ "$(findmnt -nro SOURCE --target "$runs")" == "$root_source" ]] || die 'the E2 runs directory is not on the NVMe root filesystem'
+command -v tmux >/dev/null || die 'tmux is not installed'
+
+if (( worker == 0 )); then
+  if tmux has-session -t "$session" 2>/dev/null; then
+    die "prepared-run fork session already exists: $session"
+  fi
+  tmux new-session -d -s "$session" /bin/bash "$0" --worker --from "$source_run_id"
+  echo "E2_PREPARED_RUN_FORK_LAUNCHED session=$session source_run_id=$source_run_id"
+  exec tmux attach-session -t "$session"
+fi
+
+source_dir="$runs/$source_run_id"
+[[ -d "$source_dir" && ! -L "$source_dir" ]] || die 'source run directory is missing or unsafe'
+source_dir="$(realpath -e -- "$source_dir")"
+case "$source_dir" in "$runs"/*) ;; *) die 'source run escaped the E2 runs directory' ;; esac
+source_lock="$source_dir/build-lock.json"
+[[ -s "$source_lock" && -s "$source_lock.sha256" ]] || die 'source run lock or checksum is missing'
+(cd "$source_dir" && sha256sum --check --status build-lock.json.sha256) || die 'source run lock checksum does not match'
+if sudo -n tmux has-session -t pib-e2-locked-build 2>/dev/null; then
+  die 'an E2 locked image build is active; wait for it to finish before forking inputs'
+fi
+
+readarray -t lock_values < <(python3 - "$source_lock" <<'PY'
+import json, sys
+lock=json.load(open(sys.argv[1], encoding='utf-8'))
+if lock.get('schema_version') != 1 or lock.get('state') != 'prepared':
+    raise SystemExit('source lock is not schema 1 / prepared')
+print(lock.get('software_version', ''))
+print(','.join(lock.get('variants', [])))
+PY
+)
+version="${lock_values[0]:-}"
+variants="${lock_values[1]:-}"
+[[ -n "$version" && -n "$variants" ]] || die 'source lock has no version or variant selection'
+
+safe_version="${version//[^A-Za-z0-9._-]/_}"
+new_run_id="$(date -u '+%Y%m%dT%H%M%SZ')-${safe_version}-$$"
+new_run_candidate="$runs/$new_run_id"
+[[ ! -e "$new_run_candidate" ]] || die "new run path already exists: $new_run_candidate"
+mkdir -m 0750 "$new_run_candidate"
+new_run_dir="$new_run_candidate"
+mkdir -m 0750 "$new_run_dir/logs"
+fork_log="$new_run_dir/logs/fork-prepared.log"
+exec > >(tee -a "$fork_log") 2>&1
+printf 'E2_PREPARED_RUN_FORK_START source_run_id=%s new_run_id=%s at=%s\n' \
+  "$source_run_id" "$new_run_id" "$(date -Is)"
+
+for name in inputs sources cache home; do
+  current_step="hardlink_$name"
+  [[ -d "$source_dir/$name" && ! -L "$source_dir/$name" ]] || die "source $name tree is missing or unsafe"
+  cp -al -- "$source_dir/$name" "$new_run_dir/$name"
+done
+for name in asset-manifest.json base-os.json ollama.json payload.json; do
+  current_step="copy_$name"
+  [[ -s "$source_dir/$name" && ! -L "$source_dir/$name" ]] || die "source manifest is missing or unsafe: $name"
+  install -m 0644 "$source_dir/$name" "$new_run_dir/$name"
+  if [[ -s "$source_dir/$name.sha256" ]]; then
+    install -m 0644 "$source_dir/$name.sha256" "$new_run_dir/$name.sha256"
+  fi
+done
+
+current_step='write_new_lock'
+python3 - "$source_lock" "$new_run_dir/build-lock.json" "$new_run_id" "$source_run_id" <<'PY'
+import json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+source, destination = map(Path, sys.argv[1:3])
+new_run_id, source_run_id = sys.argv[3:5]
+lock=json.loads(source.read_text(encoding='utf-8'))
+if lock.get('state') != 'prepared' or lock.get('run_id') != source.parent.name:
+    raise SystemExit('source lock identity/state changed during fork')
+lock['run_id']=new_run_id
+lock['created_at']=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+lock['state']='payload-prepared'
+recipe=lock.get('recipe', {})
+recipe.pop('files_manifest_path', None)
+recipe.pop('files_manifest_sha256', None)
+lock.pop('build_plan', None)
+temporary=destination.with_suffix('.json.tmp')
+temporary.write_text(json.dumps(lock, indent=2, sort_keys=True)+'\n', encoding='utf-8')
+temporary.replace(destination)
+Path(destination.parent, 'fork-source.txt').write_text(source_run_id+'\n', encoding='ascii')
+PY
+sha256sum "$new_run_dir/build-lock.json" >"$new_run_dir/build-lock.json.sha256"
+for helper in pib-e2-finalize-inputs pib-e2-validate-build-lock; do
+  [[ -s "$stage/$helper" ]] || die "staged helper is missing: $helper"
+done
+
+current_step='freeze_new_recipe_and_validate'
+bash "$stage/pib-e2-finalize-inputs" "$new_run_dir/build-lock.json"
+printf 'result=PASS\nsource_run_id=%s\nrun_id=%s\nversion=%s\nvariants=%s\nstate=prepared\nupdated_at=%s\n' \
+  "$source_run_id" "$new_run_id" "$version" "$variants" "$(date -Is)" \
+  >"$new_run_dir/logs/fork-prepared.status"
+status_written=1
+printf 'E2_PREPARED_RUN_FORK_PASS source_run_id=%s run_id=%s version=%s variants=%s\n' \
+  "$source_run_id" "$new_run_id" "$version" "$variants"

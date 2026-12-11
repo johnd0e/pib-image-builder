@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+[[ $# == 2 ]] || { echo 'Usage: pib-e2-ci-build RUN_ID_OR_RELEASE_TAG VARIANT_OR_ALL' >&2; exit 2; }
+run_selector=$1
+if [[ "$run_selector" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  run_id="$(bash "$(dirname -- "$0")/pib-e2-resolve-release-run" "$run_selector")"
+else
+  run_id=$run_selector
+  [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+fi
+case "$2" in
+  all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;;
+  *) exit 2 ;;
+esac
+[[ "$(id -un)" == pib && "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]]
+run_root="${PIB_E2_RUNS_ROOT:-/home/pib/e2-stage/runs}"
+logs_root="${PIB_E2_LOGS_ROOT:-/var/lib/pib-image-build/e2/logs}"
+lock="$run_root/$run_id/build-lock.json"
+[[ -f "$lock" ]] || { echo "Prepared run lock does not exist: $lock" >&2; exit 1; }
+if [[ "$run_selector" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  python3 - "$lock" "$run_selector" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+tag = sys.argv[2]
+if lock.get("software_version") != tag:
+    raise SystemExit("Release marker points at a run with a different software version")
+sources = lock.get("sources", {})
+if lock.get("release_match") != "same_tag_in_both_repositories" or any(
+    sources.get(name, {}).get("tag") != tag for name in ("pib-backend", "cerebra")
+):
+    raise SystemExit("Prepared run sources do not match the release tag")
+PY
+fi
+logs="$logs_root/$run_id"
+printf 'Build log: %s/matrix.log\n' "$logs"
+
+runner="${PIB_E2_CI_RUNNER:-/usr/local/sbin/pib-e2-ci-runner-privileged}"
+if ! state="$(sudo -n "$runner" status "$run_id")"; then
+  echo 'CI runner could not determine the selected run status; refusing to start a duplicate build.' >&2
+  exit 1
+fi
+case "$state" in
+  NOT_STARTED)
+    sudo -n "$runner" start "$run_id" "$2"
+    ;;
+  RUNNING|PASS)
+    printf 'E2_CI_BUILD_RESUME run_id=%s state=%s\n' "$run_id" "$state"
+    ;;
+  FAIL:*)
+    echo "E2 image build previously failed: $state; create a new immutable run after resolving the failure." >&2
+    exit "${state#FAIL:}"
+    ;;
+  *)
+    printf 'Unexpected E2 CI runner status before start: %s\n' "$state" >&2
+    exit 1
+    ;;
+esac
+while :; do
+  if ! state="$(sudo -n "$runner" status "$run_id")"; then
+    echo 'CI runner returned an invalid status; preserving its output above.' >&2
+    exit 1
+  fi
+  case "$state" in
+    RUNNING)
+      printf 'E2_CI_BUILD_HEARTBEAT run_id=%s time=%s\n' "$run_id" "$(date -Is)"
+      sudo -n "$runner" tail "$run_id"
+      sleep 20
+      ;;
+    PASS) break ;;
+    FAIL:*)
+      sudo -n "$runner" tail "$run_id" || true
+      echo "E2 image build failed: $state" >&2
+      exit "${state#FAIL:}"
+      ;;
+    *)
+      printf 'Unexpected E2 CI runner status: %s\n' "$state" >&2
+      sudo -n "$runner" tail "$run_id" || true
+      exit 1
+      ;;
+  esac
+done
+
+sudo -n "$runner" tail "$run_id"
+grep -qx 'result=PASS' "$logs/matrix.status"
+grep -Fx "run_id=$run_id" "$logs/matrix.status"
+if [[ "$2" == all ]]; then
+  mapfile -t variants < <(python3 - "$lock" <<'PY'
+import json, sys
+print(*json.load(open(sys.argv[1], encoding="utf-8"))["variants"], sep="\n")
+PY
+)
+else
+  variants=("$2")
+fi
+for variant in "${variants[@]}"; do
+  status="$logs/build-$variant.status"
+  grep -qx 'result=PASS' "$status"
+  grep -Fx "run_id=$run_id" "$status"
+  grep -Fx "variant=$variant" "$status"
+  grep -qx 'preflight=PASS' "$status"
+done
+printf 'E2_CI_BUILD_VERIFIED run_id=%s variants=%s\n' "$run_id" "${variants[*]}"

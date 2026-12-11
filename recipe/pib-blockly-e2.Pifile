@@ -1,0 +1,35 @@
+FROM /var/lib/pib-image-build/e1/input/2026-12-01-raspios-trixie-arm64.img
+TO /var/lib/pib-image-build/e2/candidate/pib-e2-v0.7.19-r1.img
+PUMP 40G
+
+RUN apt-get update
+RUN env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd curl ca-certificates gnupg
+RUN mkdir -p /opt/pib-e2/oci /etc/pib-e2 /usr/local/lib/pib-e2
+
+INSTALL 644 /var/lib/pib-image-build/e2/input/e2-payload.tar.zst /opt/pib-e2/e2-payload.tar.zst
+INSTALL 644 /var/lib/pib-image-build/e2/input/pib-e2-v0.7.19-arm64-docker-save.tar /opt/pib-e2/oci/pib-e2-v0.7.19-arm64-docker-save.tar
+INSTALL 644 /var/lib/pib-image-build/e2/input/oci-manifest.tsv /opt/pib-e2/oci/oci-manifest.tsv
+INSTALL 644 /var/lib/pib-image-build/e2/input/assets-manifest.tsv /opt/pib-e2/assets-manifest.tsv
+INSTALL 644 /var/lib/pib-image-build/e2/input/authorized_keys /opt/pib-e2/authorized_keys
+INSTALL 600 /var/lib/pib-image-build/e2/input/pib-password-hash /opt/pib-e2/pib-password-hash
+INSTALL 755 /var/lib/pib-image-build/e2/recipe/pib-e2-os-packages /usr/local/sbin/pib-e2-os-packages
+INSTALL 755 /var/lib/pib-image-build/e2/recipe/pib-e2-configure-base /usr/local/sbin/pib-e2-configure-base
+INSTALL 755 /var/lib/pib-image-build/e2/recipe/pib-e2-read-variant /usr/local/lib/pib-e2/pib-e2-read-variant
+INSTALL 755 /var/lib/pib-image-build/e2/recipe/pib-e2-build-apps /usr/local/sbin/pib-e2-build-apps
+INSTALL 755 /var/lib/pib-image-build/e2/recipe/pib-e2-finalize /usr/local/sbin/pib-e2-finalize
+INSTALL 755 /var/lib/pib-image-build/e2/recipe/pib-e2-first-boot /usr/local/sbin/pib-e2-first-boot
+INSTALL 755 /var/lib/pib-image-build/e2/recipe/99-pib-e2-update-ip /etc/NetworkManager/dispatcher.d/99-pib-e2-update-ip
+INSTALL 644 /var/lib/pib-image-build/e2/recipe/pib-e2-first-boot.service /etc/systemd/system/pib-e2-first-boot.service
+INSTALL 644 /var/lib/pib-image-build/e2/recipe/pib-e2-ollama.service /etc/systemd/system/ollama.service
+INSTALL 644 /var/lib/pib-image-build/e2/recipe/pib-voice-hermes-view.service /etc/systemd/system/pib-voice-hermes-view.service
+INSTALL 644 /var/lib/pib-image-build/e2/recipe/docker-compose.offline.yaml /etc/pib-e2/docker-compose.offline.yaml
+
+RUN /usr/local/sbin/pib-e2-os-packages
+RUN /usr/local/sbin/pib-e2-configure-base
+RUN tar --zstd -xf /opt/pib-e2/e2-payload.tar.zst -C /
+RUN /usr/local/sbin/pib-e2-build-apps
+RUN /usr/local/sbin/pib-e2-finalize
+RUN rm -f /opt/pib-e2/e2-payload.tar.zst
+RUN apt-get clean
+RUN rm -rf /var/lib/apt/lists/*
+RUN systemctl enable docker.service ssh.service ollama.service brickd.service pib-voice-hermes-view.service pib-e2-first-boot.service regenerate_ssh_host_keys.service

@@ -1,0 +1,254 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+root='/var/lib/pib-image-build/e2'
+stage='/home/pib/e2-stage'
+pimod='/usr/local/lib/pib-image-build/pimod/pimod.sh'
+pishrink='/home/pib/e2-stage/tools/pishrink-v26.03.16.sh'
+base='/var/lib/pib-image-build/e1/input/2026-12-01-raspios-trixie-arm64.img'
+base_sha='e9fcb1e72fea42a2d2ebd5f4f789865e2d7ba8fd5218310634b213ca85f34bba'
+pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777'
+selector="$stage/recipe/pib-e2-select-variants"
+variants_text="$(bash "$selector" "$@")"
+mapfile -t variants <<<"$variants_text"
+
+die() { echo "E2 variant build refused: $*" >&2; exit 1; }
+[[ "$EUID" -eq 0 ]] || die 'Run through sudo.'
+[[ "$(findmnt -nro SOURCE /)" == '/dev/nvme0n1p2' ]] || die 'The running root filesystem is not the expected NVMe partition.'
+[[ "$(lsblk -nro PARTUUID /dev/nvme0n1p2)" == '33b0dc54-02' ]] || die 'The running root partition identity changed.'
+[[ -x "$pimod" ]] || die "PIMOD is missing: $pimod"
+[[ -f "$base" ]] || die 'Pinned base image is missing.'
+[[ "$(sha256sum "$base" | cut -d' ' -f1)" == "$base_sha" ]] || die 'Pinned base image SHA-256 changed.'
+[[ -s "$stage/e2-payload.tar.zst" && -s "$stage/e2-payload.tar.zst.sha256" ]] || die 'E2 data payload is missing.'
+[[ -s "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar" && -s "$stage/oci-manifest.tsv" ]] || die 'Pinned Docker OCI archive or manifest is missing.'
+[[ -s "$stage/assets-manifest.tsv" ]] || die 'Pinned static asset manifest is missing.'
+[[ -s "$stage/pib-password-hash" ]] || die 'The per-image PIB password hash is missing; run pib-e2-set-build-password first.'
+[[ -s /home/pib/.ssh/authorized_keys ]] || die 'The current PIB public key is missing.'
+grep -q '^ssh-ed25519 ' /home/pib/.ssh/authorized_keys || die 'The current PIB public key is not Ed25519.'
+[[ -s "$pishrink" ]] || die "PiShrink v26.03.16 is missing: $pishrink"
+grep -qx 'version="v26.03.16"' "$pishrink" || die 'PiShrink version mismatch.'
+[[ "$(sha256sum "$pishrink" | awk '{print $1}')" == "$pishrink_sha" ]] || die 'PiShrink SHA-256 mismatch.'
+bash -n "$pishrink"
+[[ -x /usr/sbin/losetup && -x /usr/sbin/e2fsck && -x /usr/sbin/resize2fs && -x /usr/sbin/parted ]] || die 'Required image tools are missing.'
+
+(
+  cd "$stage"
+  sha256sum --check e2-payload.tar.zst.sha256
+)
+expected_oci_sha="$(awk '{print $1}' "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar.sha256")"
+actual_oci_sha="$(sha256sum "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar" | cut -d' ' -f1)"
+[[ "$actual_oci_sha" == "$expected_oci_sha" ]] || die 'Pinned Docker OCI archive SHA-256 changed.'
+[[ -s "$stage/recipe/pib-blockly-e2.Pifile" ]] || die 'E2 PIMOD template is missing.'
+[[ -s "$stage/recipe/pib-e2-image-preflight" ]] || die 'E2 image preflight helper is missing.'
+[[ -s "$stage/recipe/pib-e2-render-pifile" ]] || die 'E2 Pifile renderer is missing.'
+[[ -s /home/pib/.ssh/authorized_keys ]] || die 'The current PIB public key is missing.'
+
+export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+umask 022
+exec 9>/run/lock/pib-build-e2-image.lock
+flock -n 9 || die 'Another E2 image build is already running.'
+
+mkdir -p "$root/input" "$root/recipe" "$root/candidate" "$root/logs" "$root/work"
+install -m 0644 "$stage/e2-payload.tar.zst" "$root/input/e2-payload.tar.zst"
+install -m 0644 "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar" "$root/input/pib-e2-v0.7.19-arm64-docker-save.tar"
+install -m 0644 "$stage/oci-manifest.tsv" "$root/input/oci-manifest.tsv"
+install -m 0644 "$stage/assets-manifest.tsv" "$root/input/assets-manifest.tsv"
+install -o root -g root -m 0600 "$stage/pib-password-hash" "$root/input/pib-password-hash"
+install -m 0644 /home/pib/.ssh/authorized_keys "$root/input/authorized_keys"
+cleanup_password_hash() { rm -f "$root/input/pib-password-hash"; }
+trap cleanup_password_hash EXIT
+for file in "$stage"/recipe/*; do
+  [[ -f "$file" ]] || continue
+  install -m 0644 "$file" "$root/recipe/$(basename "$file")"
+done
+
+cd /usr/local/lib/pib-image-build/pimod || die 'Could not enter the PIMOD directory.'
+
+current_variant='initialization'
+matrix_log="$root/logs/variants-r2.log"
+matrix_status="$root/logs/variants-r2.status"
+current_log="$matrix_log"
+current_status="$matrix_status"
+current_stage='initialization'
+matrix_started_at="$(date -Is)"
+completed_variants=()
+write_matrix_status() {
+  local result="$1" failed_variant="${2:-}" failed_stage="${3:-}" exit_code="${4:-}" tmp
+  tmp="${matrix_status}.tmp.$$"
+  {
+    printf 'result=%s\nvariants=%s\nstarted_at=%s\n' "$result" "${variants[*]}" "$matrix_started_at"
+    for completed_variant in "${completed_variants[@]}"; do
+      printf 'variant=%s result=PASS\n' "$completed_variant"
+    done
+    if [[ "$result" == FAIL ]]; then
+      printf 'failed_variant=%s\nfailed_stage=%s\nexit_code=%s\n' "$failed_variant" "$failed_stage" "$exit_code"
+      printf 'completed_at=%s\n' "$(date -Is)"
+    elif [[ "$result" == PASS ]]; then
+      printf 'completed_at=%s\n' "$(date -Is)"
+    fi
+  } >"$tmp"
+  mv -f -- "$tmp" "$matrix_status"
+}
+run_stage() {
+  local name="$1" command_rc logger_rc rc started ended
+  local -a pipeline_status
+  shift
+  current_stage="$name"
+  started="$(date -Is)"
+  set +e
+  {
+    printf 'STAGE_START name=%s time=%s command=' "$name" "$started"
+    printf '%q ' "$@"
+    printf '\n'
+  } | tee -a "$current_log" "$matrix_log"
+  pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  logger_rc="${pipeline_status[1]:-0}"
+  if [[ "$logger_rc" -ne 0 ]]; then return "$logger_rc"; fi
+  set +e
+  "$@" 2>&1 | tee -a "$current_log" "$matrix_log"
+  pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  command_rc="${pipeline_status[0]}"
+  logger_rc="${pipeline_status[1]:-0}"
+  rc="$command_rc"
+  if [[ "$rc" -eq 0 && "$logger_rc" -ne 0 ]]; then rc="$logger_rc"; fi
+  ended="$(date -Is)"
+  set +e
+  printf 'STAGE_END name=%s time=%s command_exit=%s logger_exit=%s stage_exit=%s\n' \
+    "$name" "$ended" "$command_rc" "$logger_rc" "$rc" | tee -a "$current_log" "$matrix_log"
+  pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  if [[ "$rc" -eq 0 && "${pipeline_status[1]:-0}" -ne 0 ]]; then rc="${pipeline_status[1]}"; fi
+  return "$rc"
+}
+
+write_hash_sidecar() {
+  sha256sum "$1" >"$2"
+  cat "$2"
+}
+
+check_capacity() {
+  local available required
+  available="$(df -B1 --output=avail "$root" | tail -n 1 | tr -d ' ')"
+  required=107374182400
+  printf 'available_bytes=%s required_bytes=%s\n' "$available" "$required"
+  [[ "$available" -ge "$required" ]] || { echo 'Less than 100 GiB is free for raw and shrink-copy work.' >&2; return 42; }
+}
+
+write_manifest() {
+  local variant="$1" raw_bytes="$2" raw_sha="$3" image="$4" image_sha="$5" pifile="$6" manifest="$7"
+  local image_bytes pifile_sha completed_at
+  image_bytes="$(stat -c %s "$image")" || return $?
+  pifile_sha="$(sha256sum "$pifile" | awk '{print $1}')" || return $?
+  completed_at="$(date -Is)" || return $?
+  {
+    printf 'schema_version\t1\n'
+    printf 'variant\t%s\n' "$variant"
+    printf 'backend_commit\te3dd9aedd86857c63ea08ac953cc8682932436aa\n'
+    printf 'cerebra_commit\tf953fd2a9d93258c31ac08a3072dd2d2d6c93f5e\n'
+    printf 'base_sha256\t%s\n' "$base_sha"
+    printf 'raw_bytes\t%s\nraw_sha256\t%s\n' "$raw_bytes" "$raw_sha"
+    printf 'image_bytes\t%s\nimage_sha256\t%s\n' "$image_bytes" "$image_sha"
+    printf 'pimod_pifile_sha256\t%s\n' "$pifile_sha"
+    printf 'pishrink_version\tv26.03.16\npishrink_sha256\t%s\n' "$pishrink_sha"
+    printf 'preflight\tPASS\n'
+    printf 'completed_at\t%s\n' "$completed_at"
+  } >"$manifest"
+}
+
+build_one() {
+  local variant="$1"
+  local raw="$root/work/pib-e2-v0.7.19-${variant}-r2-raw.img"
+  local image="$root/candidate/pib-e2-v0.7.19-${variant}-r2.img"
+  local image_sha_file="$image.sha256"
+  local manifest="$image.manifest.tsv"
+  local log="$root/logs/build-${variant}-r2.log"
+  local status="$root/logs/build-${variant}-r2.status"
+  local pifile="$root/recipe/generated-${variant}-r2.Pifile"
+  local raw_bytes raw_sha image_sha
+
+  current_variant="$variant"
+  current_log="$log"
+  current_status="$status"
+  current_stage='artifact_guard'
+
+  if [[ -e "$image" || -e "$image_sha_file" || -e "$manifest" ]]; then
+    if [[ -s "$image" && -s "$image_sha_file" && -s "$manifest" && -s "$status" ]] \
+      && grep -qx 'result=PASS' "$status" \
+      && grep -qx $'variant\t'"$variant" "$manifest" \
+      && grep -qx $'preflight\tPASS' "$manifest"; then
+      local recorded_sha recorded_path manifest_sha manifest_bytes
+      read -r recorded_sha recorded_path <"$image_sha_file" || return 45
+      manifest_sha="$(awk -F '\t' '$1 == "image_sha256" { print $2 }' "$manifest")" || return $?
+      manifest_bytes="$(awk -F '\t' '$1 == "image_bytes" { print $2 }' "$manifest")" || return $?
+      if [[ "$recorded_path" == "$image" && "$recorded_sha" =~ ^[[:xdigit:]]{64}$ \
+        && "$manifest_sha" == "$recorded_sha" && "$(stat -c %s "$image")" == "$manifest_bytes" ]] \
+        && grep -qx "image_sha256=$recorded_sha" "$status" \
+        && sha256sum --check --status "$image_sha_file"; then
+        printf 'VARIANT_SKIP_COMPLETE variant=%s image=%s integrity=PASS preflight=PASS\n' \
+          "$variant" "$image" | tee -a "$current_log" "$matrix_log"
+        return 0
+      fi
+    fi
+    echo "Refusing to overwrite an incomplete or unverified variant artifact: $image" >&2
+    return 40
+  fi
+  [[ ! -e "$raw" ]] || { echo "Refusing to overwrite a leftover raw work image: $raw" >&2; return 41; }
+
+  if [[ -f "$log" || -f "$status" ]]; then
+    local attempt=1
+    while [[ -e "$root/logs/build-${variant}-r2-attempt-${attempt}.log" ]]; do attempt=$((attempt + 1)); done
+    [[ ! -f "$log" ]] || cp -a "$log" "$root/logs/build-${variant}-r2-attempt-${attempt}.log" || return $?
+    [[ ! -f "$status" ]] || cp -a "$status" "$root/logs/build-${variant}-r2-attempt-${attempt}.status" || return $?
+  fi
+  : >"$log" || return $?
+  rm -f "$status" || return $?
+
+  run_stage capacity_check check_capacity || return $?
+
+  run_stage prepare_variant /bin/bash "$root/recipe/pib-e2-render-pifile" \
+    "$root/recipe/pib-blockly-e2.Pifile" "$raw" "$variant" \
+    "$root/input/hardware-variant" "$pifile" || return $?
+  run_stage pimod_build "$pimod" --trace "$pifile" || return $?
+  [[ -s "$raw" ]] || { echo 'PIMOD reported success but the raw image is missing.' >&2; return 43; }
+  raw_bytes="$(stat -c %s "$raw")" || return $?
+  run_stage raw_image_sha256 write_hash_sidecar "$raw" "$raw.sha256" || return $?
+  raw_sha="$(awk '{print $1}' "$raw.sha256")" || return $?
+  run_stage pishrink /usr/bin/bash "$pishrink" -n -s -v "$raw" "$image" || return $?
+  [[ -s "$image" ]] || { echo 'PiShrink reported success but the deployable image is missing.' >&2; return 44; }
+  run_stage image_sha256 write_hash_sidecar "$image" "$image_sha_file" || return $?
+  image_sha="$(awk '{print $1}' "$image_sha_file")" || return $?
+  run_stage image_preflight /bin/bash "$root/recipe/pib-e2-image-preflight" "$image" "$variant" "$root/input/authorized_keys" || return $?
+  run_stage write_manifest write_manifest "$variant" "$raw_bytes" "$raw_sha" "$image" "$image_sha" "$pifile" "$manifest" || return $?
+  run_stage remove_verified_raw /bin/rm -f -- "$raw" "$raw.sha256" || return $?
+  printf 'result=PASS\nvariant=%s\nimage=%s\nimage_sha256=%s\npreflight=PASS\n' \
+    "$variant" "$image" "$image_sha" >"$status"
+}
+
+attempt=1
+while [[ -e "$matrix_log" || -e "$matrix_status" ]]; do
+  if [[ ! -e "$root/logs/variants-r2-attempt-$attempt.log" && ! -e "$root/logs/variants-r2-attempt-$attempt.status" ]]; then
+    [[ ! -f "$matrix_log" ]] || cp -a "$matrix_log" "$root/logs/variants-r2-attempt-$attempt.log"
+    [[ ! -f "$matrix_status" ]] || cp -a "$matrix_status" "$root/logs/variants-r2-attempt-$attempt.status"
+    break
+  fi
+  attempt=$((attempt + 1))
+done
+write_matrix_status RUNNING
+printf 'E2_VARIANT_BUILD_START time=%s variants=%s\n' "$matrix_started_at" "${variants[*]}" | tee "$matrix_log"
+for variant in "${variants[@]}"; do
+  if build_one "$variant"; then
+    completed_variants+=("$variant")
+    write_matrix_status RUNNING
+  else
+    rc=$?
+    printf 'result=FAIL\nvariant=%s\nfailed_stage=%s\nexit_code=%s\n' \
+      "$variant" "$current_stage" "$rc" >"$current_status"
+    write_matrix_status FAIL "$variant" "$current_stage" "$rc"
+    printf 'VARIANT_BUILD_FAIL variant=%s stage=%s exit=%s\n' "$variant" "$current_stage" "$rc" | tee -a "$current_log" "$matrix_log"
+    exit "$rc"
+  fi
+done
+write_matrix_status PASS
+echo 'E2_VARIANT_BUILD_PASS' | tee -a "$current_log" "$matrix_log"

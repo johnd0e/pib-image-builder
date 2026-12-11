@@ -1,0 +1,272 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+if [[ "$#" -lt 2 || "$#" -gt 3 ]]; then
+  echo 'Usage: pib-e2-flash-locked-worker RUN_ID VARIANT [--allow-single-variant]' >&2
+  exit 2
+fi
+run_id="$1"
+variant="$2"
+allow_single_variant=0
+if [[ "$#" -eq 3 ]]; then
+  [[ "$3" == --allow-single-variant ]] || { echo 'Invalid worker option.' >&2; exit 2; }
+  allow_single_variant=1
+fi
+[[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || { echo 'Invalid run ID.' >&2; exit 2; }
+
+root='/var/lib/pib-image-build/e2'
+stage='/home/pib/e2-stage/recipe'
+target=/dev/mmcblk0
+expected_cid=035344534b3634478634e3235101a700
+expected_serial=0x34e32351
+expected_size=63998787584
+flash_scope='full_matrix'
+if ((allow_single_variant)); then
+  [[ "$variant" == pib5advanced ]] || { echo 'Single-variant worker accepts pib5advanced only.' >&2; exit 2; }
+  flash_scope='single_variant'
+fi
+run_logs="$root/logs/$run_id"
+candidate_dir="$root/candidate/$run_id"
+build_lock="/home/pib/e2-stage/runs/$run_id/build-lock.json"
+status="$run_logs/flash-$variant.status"
+log="$run_logs/flash-$variant.log"
+confirmation_file="/run/pib-e2-flash-$run_id-$variant.confirmed"
+session="pib-e2-flash-$run_id-$variant"
+current_stage='initialization'
+first_failed_stage=''
+first_failed_exit=0
+
+[[ "$EUID" -eq 0 ]] || { echo 'Flash worker requires root.' >&2; exit 10; }
+variant="$(bash "$stage/pib-e2-select-variants" --variant "$variant")"
+[[ -d "$run_logs" && -d "$candidate_dir" ]] || { echo 'Selected build run is missing.' >&2; exit 11; }
+shopt -s nullglob
+manifest_matches=("$candidate_dir/"*"-$variant.img.zst.manifest.json")
+[[ "${#manifest_matches[@]}" == 1 ]] || { echo 'Expected one compressed artifact manifest for the selected run and variant.' >&2; exit 12; }
+manifest="${manifest_matches[0]}"
+manifest_sum="$manifest.sha256"
+[[ ! -e "$status" && ! -e "$log" ]] || { echo 'Refusing: worker status or log already exists.' >&2; exit 12; }
+mkdir -p "$run_logs"
+: >"$log"
+printf 'result=RUNNING\nrun_id=%s\nvariant=%s\nflash_scope=%s\nstarted_at=%s\n' "$run_id" "$variant" "$flash_scope" "$(date -Is)" >"$status"
+
+record_failure() {
+  local name="$1" rc="$2"
+  if [[ -z "$first_failed_stage" ]]; then
+    first_failed_stage="$name"
+    first_failed_exit="$rc"
+  fi
+  printf 'STAGE_FAILURE name=%s exit=%s time=%s\n' "$name" "$rc" "$(date -Is)" | tee -a "$log"
+}
+run_stage() {
+  local name="$1" command_rc logger_rc rc started ended
+  local -a pipeline_status
+  shift
+  current_stage="$name"
+  started="$(date -Is)"
+  {
+    printf 'STAGE_START name=%s time=%s command=' "$name" "$started"
+    printf '%q ' "$@"
+    printf '\n'
+  } | tee -a "$log"
+  set +e
+  "$@" 2>&1 | tee -a "$log"
+  pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  command_rc="${pipeline_status[0]}"
+  logger_rc="${pipeline_status[1]:-0}"
+  rc="$command_rc"
+  if [[ "$rc" -eq 0 && "$logger_rc" -ne 0 ]]; then rc="$logger_rc"; fi
+  ended="$(date -Is)"
+  printf 'STAGE_END name=%s time=%s command_exit=%s logger_exit=%s stage_exit=%s\n' \
+    "$name" "$ended" "$command_rc" "$logger_rc" "$rc" | tee -a "$log"
+  return "$rc"
+}
+get_artifact_info() {
+python3 - "$manifest" "$run_id" "$variant" "$build_lock" <<'PY'
+import json, re, sys
+path, expected_run, expected_variant, lock_path = sys.argv[1:]
+m = json.load(open(path, encoding='utf-8'))
+a = m.get('artifact', {})
+name, sha = a.get('path', ''), a.get('sha256', '')
+size, raw_size, version = a.get('size_bytes'), m.get('seed_raw_image_bytes'), m.get('software_version', '')
+if m.get('run_id') != expected_run or m.get('variant') != expected_variant or m.get('preflight') != 'PASS':
+    raise SystemExit('Candidate manifest identity or preflight mismatch')
+if a.get('format') != 'zstd-compressed raw disk image':
+    raise SystemExit('Candidate is not a zstd-compressed raw image')
+if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9.-]+)?', version):
+    raise SystemExit('Invalid software version in candidate manifest')
+profile = json.load(open(lock_path, encoding='utf-8')).get('smart_chats')
+if profile not in ('enabled', 'disabled') or m.get('smart_chats') != profile:
+    raise SystemExit('Candidate Smart Chats profile does not match the run lock')
+suffix = 'smart-chats' if profile == 'enabled' else 'direct-llm'
+if name != f'pib-{version}-{suffix}-{expected_variant}.img.zst' or '/' in name or '\\' in name:
+    raise SystemExit('Invalid artifact path in candidate manifest')
+if not isinstance(size, int) or size <= 0 or not isinstance(raw_size, int) or raw_size <= 0:
+    raise SystemExit('Invalid artifact size in candidate manifest')
+if not re.fullmatch(r'[0-9a-f]{64}', sha):
+    raise SystemExit('Invalid artifact digest in candidate manifest')
+print('\t'.join((version, name, sha, str(size), str(raw_size))))
+PY
+}
+verify_evidence() {
+  local matrix_status="$run_logs/matrix.status" build_status="$run_logs/build-$variant.status" matrix_version
+  [[ -s "$matrix_status" && -s "$build_status" ]]
+  [[ "$(grep -cx 'result=PASS' "$matrix_status")" == 1 ]]
+  grep -qx "run_id=$run_id" "$matrix_status"
+  [[ "$(grep -c '^software_version=' "$matrix_status")" == 1 ]]
+  matrix_version="$(awk -F= '$1 == "software_version" { print $2 }' "$matrix_status")"
+  matrix_profile="$(awk -F= '$1 == "smart_chats" { print $2 }' "$matrix_status")"
+  expected_profile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["smart_chats"])' "$build_lock")"
+  [[ "$matrix_profile" == "$expected_profile" && ( "$expected_profile" == enabled || "$expected_profile" == disabled ) ]]
+  [[ "$matrix_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+  grep -qx "software_version=$matrix_version" "$matrix_status"
+  if ((allow_single_variant)); then
+    python3 - "$build_lock" "$run_id" <<'PY'
+import json, sys
+lock=json.load(open(sys.argv[1], encoding='utf-8'))
+if lock.get('run_id') != sys.argv[2] or lock.get('variants') != ['pib5advanced']:
+    raise SystemExit('Single-variant run lock must contain only pib5advanced')
+PY
+    grep -qx 'variants=pib5advanced' "$matrix_status"
+    grep -qx 'variant=pib5advanced result=PASS' "$matrix_status"
+    grep -qx 'result=PASS' "$run_logs/build-pib5advanced.status"
+    grep -qx 'preflight=PASS' "$run_logs/build-pib5advanced.status"
+  else
+    for required_variant in pib4advanced pib4edu pib5advanced pib5edu pib5museum; do
+      grep -qx "variant=$required_variant result=PASS" "$matrix_status"
+      grep -qx 'result=PASS' "$run_logs/build-$required_variant.status"
+      grep -qx 'preflight=PASS' "$run_logs/build-$required_variant.status"
+    done
+  fi
+  grep -qx "run_id=$run_id" "$build_status"
+  grep -qx "variant=$variant" "$build_status"
+  grep -qx 'result=PASS' "$build_status"
+  grep -qx 'preflight=PASS' "$build_status"
+  [[ -s "$manifest" && -s "$manifest_sum" ]]
+  sha256sum --check --status "$manifest_sum"
+  read -r saved_manifest_sha saved_manifest_path <"$manifest_sum"
+  [[ "$saved_manifest_sha" =~ ^[[:xdigit:]]{64}$ && "$saved_manifest_path" == "$manifest" ]]
+  mapfile -t image_fields < <(get_artifact_info)
+  [[ "${#image_fields[@]}" == 1 ]]
+  IFS=$'\t' read -r version image_name image_sha image_bytes raw_image_bytes <<<"${image_fields[0]}"
+  [[ "$version" == "$matrix_version" ]]
+  image="$candidate_dir/$image_name"
+  image_sum="$image.sha256"
+  [[ -s "$image" && -s "$image_sum" ]]
+  [[ "$image" == "$candidate_dir/$image_name" ]]
+  [[ "$(stat -c %s "$image")" == "$image_bytes" ]]
+  [[ "$image_bytes" -lt "$expected_size" ]]
+  [[ "$raw_image_bytes" =~ ^[0-9]+$ && "$raw_image_bytes" -lt "$expected_size" ]]
+  read -r sidecar_sha sidecar_path <"$image_sum"
+  [[ "$sidecar_sha" == "$image_sha" && "$sidecar_path" == "$image" ]]
+  grep -qx "image=$image" "$build_status"
+  grep -qx "image_sha256=$image_sha" "$build_status"
+}
+consume_confirmation() {
+  [[ -s "$confirmation_file" ]]
+  grep -qx "FLASH mmcblk0 run_id=$run_id variant=$variant scope=$flash_scope" "$confirmation_file"
+  rm -f -- "$confirmation_file"
+}
+verify_target_identity() {
+  [[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]]
+  [[ "$(/usr/sbin/blockdev --getsize64 "$target")" == "$expected_size" ]]
+  [[ "$(cat /sys/block/mmcblk0/device/cid)" == "$expected_cid" ]]
+  [[ "$(lsblk -dno SERIAL "$target" | xargs)" == "$expected_serial" ]]
+  ! findmnt -rn -S /dev/mmcblk0p1 >/dev/null
+  ! findmnt -rn -S /dev/mmcblk0p2 >/dev/null
+  ! grep -q '^/dev/mmcblk0' /proc/swaps
+}
+verify_root_safe() {
+  [[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]]
+}
+verify_partition_metadata() {
+  local label p1 p2
+  verify_root_safe
+  label="$(/usr/sbin/sfdisk --dump "$target" | sed -n 's/^label-id: 0x//p' | tr '[:upper:]' '[:lower:]')"
+  [[ "$label" =~ ^[[:xdigit:]]{8}$ ]]
+  p1="$(lsblk -nro PARTUUID /dev/mmcblk0p1 | tr -d '[:space:]')"
+  p2="$(lsblk -nro PARTUUID /dev/mmcblk0p2 | tr -d '[:space:]')"
+  [[ "$p1" == "${label}-01" && "$p2" == "${label}-02" ]]
+  printf 'partition_label_id=%s partition1=%s partition2=%s\n' "$label" "$p1" "$p2"
+}
+run_write_stream() {
+  local started ended zstd_exit dd_exit logger_exit stage_exit
+  local -a pipeline_status
+  current_stage='write_stream'
+  started="$(date -Is)"
+  printf 'STAGE_START name=write_stream time=%s command=zstd -d -c %q | dd of=%q bs=16M status=progress conv=fsync\n' \
+    "$started" "$image" "$target" | tee -a "$log"
+  set +e
+  /usr/bin/zstd -d -c -- "$image" 2> >(tee -a "$log" >&2) | /usr/bin/dd of="$target" bs=16M status=progress conv=fsync 2>&1 | tee -a "$log"
+  pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  zstd_exit="${pipeline_status[0]:-1}"
+  dd_exit="${pipeline_status[1]:-1}"
+  logger_exit="${pipeline_status[2]:-1}"
+  stage_exit=0
+  [[ "$zstd_exit" -eq 0 ]] || stage_exit="$zstd_exit"
+  [[ "$dd_exit" -eq 0 ]] || stage_exit="$dd_exit"
+  [[ "$logger_exit" -eq 0 ]] || { [[ "$stage_exit" -ne 0 ]] || stage_exit="$logger_exit"; }
+  ended="$(date -Is)"
+  printf 'STAGE_END name=write_stream time=%s zstd_exit=%s dd_exit=%s logger_exit=%s stage_exit=%s\n' \
+    "$ended" "$zstd_exit" "$dd_exit" "$logger_exit" "$stage_exit" | tee -a "$log"
+  if [[ "$stage_exit" -ne 0 ]]; then
+    record_failure write_stream "$stage_exit"
+    return "$stage_exit"
+  fi
+}
+run_post_stage() {
+  local name="$1" rc
+  shift
+  if run_stage "$name" "$@"; then :; else
+    rc=$?
+    record_failure "$name" "$rc"
+  fi
+}
+finish() {
+  local rc=$?
+  trap - EXIT
+  if [[ "$rc" -ne 0 && -z "$first_failed_stage" ]]; then
+    first_failed_stage="$current_stage"
+    first_failed_exit="$rc"
+  fi
+  if [[ -n "$first_failed_stage" ]]; then
+    printf 'result=FAIL\nrun_id=%s\nvariant=%s\nflash_scope=%s\nfailed_stage=%s\nexit_code=%s\nfinished_at=%s\n' \
+      "$run_id" "$variant" "$flash_scope" "$first_failed_stage" "$first_failed_exit" "$(date -Is)" >"$status"
+    printf 'FLASH_WORKER_EXIT=%s run_id=%s variant=%s failed_stage=%s\n' \
+      "$first_failed_exit" "$run_id" "$variant" "$first_failed_stage" | tee -a "$log"
+    exit "$first_failed_exit"
+  fi
+  printf 'result=PASS\nrun_id=%s\nsoftware_version=%s\nvariant=%s\nflash_scope=%s\nimage=%s\nimage_sha256=%s\ncompressed_bytes=%s\nraw_bytes=%s\nfinished_at=%s\n' \
+    "$run_id" "$version" "$variant" "$flash_scope" "$image" "$image_sha" "$image_bytes" "$raw_image_bytes" "$(date -Is)" >"$status"
+  printf 'FLASH_WORKER_EXIT=0 run_id=%s variant=%s\n' "$run_id" "$variant" | tee -a "$log"
+  exit 0
+}
+
+image=''
+image_sum=''
+image_sha='unknown'
+version=''
+trap finish EXIT
+
+if run_stage build_evidence verify_evidence; then
+  mapfile -t image_fields < <(get_artifact_info)
+  IFS=$'\t' read -r version image_name image_sha image_bytes raw_image_bytes <<<"${image_fields[0]}"
+  image="$candidate_dir/$image_name"
+  image_sum="$image.sha256"
+else
+  rc=$?
+  record_failure build_evidence "$rc"
+  exit "$rc"
+fi
+if run_stage target_identity verify_target_identity; then :; else rc=$?; record_failure target_identity "$rc"; exit "$rc"; fi
+if run_stage operator_confirmation consume_confirmation; then :; else rc=$?; record_failure operator_confirmation "$rc"; exit "$rc"; fi
+if run_write_stream; then :; else :; fi
+
+run_post_stage partprobe /usr/sbin/partprobe "$target"
+run_post_stage udev_settle /usr/bin/udevadm settle
+run_post_stage sync /usr/bin/sync
+run_post_stage root_safety verify_root_safe
+run_post_stage partition_metadata verify_partition_metadata
+run_post_stage partition_summary /usr/bin/lsblk -o NAME,TYPE,SIZE,FSTYPE,PARTUUID,MOUNTPOINTS "$target"
+if [[ -n "$first_failed_stage" ]]; then exit "$first_failed_exit"; fi

@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() { echo 'Usage: pib-e2-inspect-sd-firstboot EXPECTED_SD_CID_HEX' >&2; }
+if [[ "$#" -ne 1 || ! "$1" =~ ^[[:xdigit:]]{32}$ ]]; then usage; exit 2; fi
+expected_cid="${1,,}"
+self="$(readlink -f -- "${BASH_SOURCE[0]}")"
+mount_dir=''
+cleanup() {
+  local rc=$?
+  set +e
+  if [[ -n "$mount_dir" ]] && mountpoint -q "$mount_dir"; then umount "$mount_dir" || rc=24; fi
+  if [[ -n "$mount_dir" ]]; then rmdir "$mount_dir" 2>/dev/null; fi
+  rm -f -- "$self"
+  exit "$rc"
+}
+trap cleanup EXIT
+
+if ((EUID != 0)); then
+  sudo -v
+  sudo -n /bin/bash "$self" "$expected_cid"
+  exit $?
+fi
+
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || {
+  echo "Refusing: current root is $root_source, expected the NVMe runner." >&2
+  exit 20
+}
+device=/dev/mmcblk0p2
+[[ -b "$device" ]] || { echo "Refusing: $device is not a block device." >&2; exit 21; }
+actual_cid="$(cat /sys/block/mmcblk0/device/cid)"
+[[ "${actual_cid,,}" == "$expected_cid" ]] || {
+  echo "Refusing: SD CID $actual_cid does not match expected $expected_cid." >&2
+  exit 22
+}
+if findmnt -rn -S "$device" >/dev/null; then
+  echo "Refusing: $device is already mounted." >&2
+  exit 23
+fi
+
+mount_dir="$(mktemp -d /mnt/pib-e2-sd-inspect.XXXXXX)"
+mount -t ext4 -o ro,noload "$device" "$mount_dir"
+echo '== verified SD root (read-only, journal replay disabled) =='
+findmnt "$mount_dir"
+echo '== card and image identity =='
+printf 'CID=%s\n' "$actual_cid"
+blkid "$device" || true
+for path in etc/pib_hardware_variant etc/pib_image_build.json opt/pib-e2/build-lock.json; do
+  [[ ! -f "$mount_dir/$path" ]] || { echo "--- $path"; sed -n '1,100p' "$mount_dir/$path"; }
+done
+
+echo '== local Ollama model files =='
+model=''
+run_id=''
+if [[ -s "$mount_dir/opt/pib-e2/build-lock.json" ]]; then
+  mapfile -t image_values < <(python3 - "$mount_dir/opt/pib-e2/build-lock.json" <<'PY'
+import json, sys
+lock = json.load(open(sys.argv[1], encoding='utf-8'))
+print(lock.get('run_id', ''))
+print(lock.get('ollama', {}).get('derived_model', ''))
+PY
+)
+  run_id="${image_values[0]:-}"
+  model="${image_values[1]:-}"
+fi
+if [[ -n "$model" ]]; then
+  model_name="${model%:*}"
+  model_tag="${model##*:}"
+  if [[ "$model_name" == */* ]]; then
+    model_manifest="$mount_dir/home/pib/app/data/ollama/models/manifests/registry.ollama.ai/$model_name/$model_tag"
+  else
+    model_manifest="$mount_dir/home/pib/app/data/ollama/models/manifests/registry.ollama.ai/library/$model_name/$model_tag"
+  fi
+  printf 'expected_model=%s\nexpected_manifest=%s\n' "$model" "${model_manifest#"$mount_dir"}"
+  if [[ -s "$model_manifest" ]]; then stat -L -c 'manifest=%n bytes=%s mode=%a owner=%u:%g' "$model_manifest"; else echo 'EXPECTED_LEGACY_MODEL_MANIFEST=MISSING'; fi
+  modern_model_manifest="$mount_dir/home/pib/app/data/ollama/models/manifests-v2/ollama.com/library/$model_name/$model_tag"
+  if [[ -s "$modern_model_manifest" ]]; then printf 'MODERN_MODEL_MANIFEST=PRESENT target=%s\n' "$(readlink -e -- "$modern_model_manifest")"; else echo 'MODERN_MODEL_MANIFEST=MISSING'; fi
+else
+  echo 'MODEL_REFERENCE=UNAVAILABLE'
+fi
+model_dir="$mount_dir/home/pib/app/data/ollama/models"
+echo '== Ollama runtime in image =='
+if [[ -x "$mount_dir/usr/local/bin/ollama" ]]; then
+  stat -c 'ollama_binary=%n mode=%a bytes=%s owner=%u:%g' "$mount_dir/usr/local/bin/ollama"
+else
+  echo 'OLLAMA_BINARY=MISSING_OR_NOT_EXECUTABLE /usr/local/bin/ollama'
+fi
+if [[ -d "$mount_dir/usr/local/lib/ollama" ]]; then
+  find "$mount_dir/usr/local/lib/ollama" -maxdepth 2 -type f -printf '%P\t%s bytes\n' | sed -n '1,30p'
+else
+  echo 'OLLAMA_LIBRARIES=MISSING /usr/local/lib/ollama'
+fi
+echo '== Ollama systemd configuration =='
+for path in \
+  etc/systemd/system/ollama.service \
+  etc/systemd/system/multi-user.target.wants/ollama.service \
+  usr/lib/systemd/system/ollama.service \
+  lib/systemd/system/ollama.service \
+  etc/systemd/system/pib-e2-first-boot.service \
+  etc/systemd/system/multi-user.target.wants/pib-e2-first-boot.service; do
+  if [[ -e "$mount_dir/$path" || -L "$mount_dir/$path" ]]; then
+    echo "--- $path"
+    ls -l "$mount_dir/$path"
+    if [[ -f "$mount_dir/$path" ]]; then sed -n '1,160p' "$mount_dir/$path"; fi
+  fi
+done
+echo '== Ollama path permissions =='
+for path in \
+  usr/local/bin/ollama \
+  usr/local/lib/ollama \
+  var/lib/ollama \
+  home/pib \
+  home/pib/app \
+  home/pib/app/data/ollama \
+  home/pib/app/data/ollama/models \
+  home/pib/app/data/ollama/models/blobs; do
+  if [[ -e "$mount_dir/$path" || -L "$mount_dir/$path" ]]; then
+    stat -c '%A %a %U:%G (%u:%g) %n' "$mount_dir/$path"
+  else
+    echo "ABSENT /$path"
+  fi
+done
+if command -v namei >/dev/null 2>&1 && [[ -n "${model_manifest:-}" ]]; then
+  echo '--- model manifest path components'
+  namei -l "$model_manifest" 2>&1 || true
+  if resolved_model_manifest="$(readlink -e -- "$model_manifest" 2>/dev/null)"; then
+    echo '--- resolved model blob path components'
+    namei -l "$resolved_model_manifest" 2>&1 || true
+  fi
+fi
+echo '--- image ollama account'
+if [[ -f "$mount_dir/etc/passwd" ]]; then awk -F: '$1 == "ollama" || $1 == "pib" {print}' "$mount_dir/etc/passwd"; fi
+echo '--- relevant image groups'
+if [[ -f "$mount_dir/etc/group" ]]; then awk -F: '$1 == "ollama" || $1 == "pib" || $3 == 1000 || $4 ~ /(^|,)ollama(,|$)/ {print}' "$mount_dir/etc/group"; fi
+echo '--- access as image Ollama uid/gid and supplementary groups'
+if command -v setpriv >/dev/null 2>&1; then
+  ollama_uid="$(awk -F: '$1 == "ollama" {print $3; exit}' "$mount_dir/etc/passwd")"
+  ollama_gid="$(awk -F: '$1 == "ollama" {print $4; exit}' "$mount_dir/etc/passwd")"
+  ollama_supplementary_gids=''
+  if [[ -f "$mount_dir/etc/group" ]]; then
+    ollama_supplementary_gids="$(awk -F: -v user=ollama '$4 ~ "(^|,)" user "(,|$)" {printf "%s%s", separator, $3; separator=","}' "$mount_dir/etc/group")"
+  fi
+  if [[ "$ollama_uid" =~ ^[0-9]+$ && "$ollama_gid" =~ ^[0-9]+$ ]]; then
+    if [[ -n "$ollama_supplementary_gids" ]]; then
+      printf 'OLLAMA_SUPPLEMENTARY_GIDS=%s\n' "$ollama_supplementary_gids"
+      ollama_setpriv=(setpriv --reuid="$ollama_uid" --regid="$ollama_gid" --groups="$ollama_supplementary_gids")
+    else
+      echo 'OLLAMA_SUPPLEMENTARY_GIDS=none'
+      ollama_setpriv=(setpriv --reuid="$ollama_uid" --regid="$ollama_gid" --clear-groups)
+    fi
+    for path in home/pib/app home/pib/app/data/ollama/models home/pib/app/data/ollama/models/blobs; do
+      if "${ollama_setpriv[@]}" /usr/bin/test -x "$mount_dir/$path"; then
+        printf 'OLLAMA_CAN_TRAVERSE=YES /%s\n' "$path"
+      else
+        printf 'OLLAMA_CAN_TRAVERSE=NO /%s\n' "$path"
+      fi
+    done
+    if [[ -n "$model_manifest" ]] && "${ollama_setpriv[@]}" /usr/bin/test -r "$model_manifest"; then
+      echo 'OLLAMA_CAN_READ_MODEL_MANIFEST=YES'
+    else
+      echo 'OLLAMA_CAN_READ_MODEL_MANIFEST=NO'
+    fi
+  else
+    echo "OLLAMA_IMAGE_UID_GID_UNAVAILABLE uid=$ollama_uid gid=$ollama_gid"
+  fi
+else
+  echo 'SETPRIV_UNAVAILABLE'
+fi
+if command -v readelf >/dev/null 2>&1 && [[ -x "$mount_dir/usr/local/bin/ollama" ]]; then
+  echo '--- Ollama ELF interpreter and direct dependencies'
+  readelf -l "$mount_dir/usr/local/bin/ollama" 2>&1 | grep -F 'Requesting program interpreter' || true
+  readelf -d "$mount_dir/usr/local/bin/ollama" 2>&1 | grep -E '\(NEEDED\)|\(RPATH\)|\(RUNPATH\)' || true
+else
+  echo 'READELF_UNAVAILABLE_OR_OLLAMA_BINARY_MISSING'
+fi
+if [[ -d "$model_dir" ]]; then
+  find "$model_dir" -maxdepth 7 \( -type f -o -type l \) -printf '%P\t%y\t%s bytes\t%l\n' | sed -n '1,100p'
+else
+  echo 'MODEL_STORE_DIRECTORY=MISSING'
+fi
+
+if [[ -n "$run_id" ]]; then
+  source_run="/home/pib/e2-stage/runs/$run_id"
+  source_model_dir="$source_run/inputs/payload-root/home/pib/app/data/ollama/models"
+  echo '== corresponding NVMe build input (read-only) =='
+  printf 'run_id=%s\n' "$run_id"
+  if [[ -d "$source_run" ]]; then
+    echo "source_run=$source_run"
+    if [[ -d "$source_model_dir" ]]; then
+      find "$source_model_dir" -maxdepth 7 \( -type f -o -type l \) -printf '%P\t%y\t%s bytes\n' | sed -n '1,100p'
+      if [[ -n "$model" ]]; then
+        source_name="${model%:*}"
+        source_tag="${model##*:}"
+        source_manifest="$source_model_dir/manifests/registry.ollama.ai/library/$source_name/$source_tag"
+        if [[ "$source_name" == */* ]]; then
+          source_manifest="$source_model_dir/manifests/registry.ollama.ai/$source_name/$source_tag"
+        fi
+        if [[ -s "$source_manifest" ]]; then echo "SOURCE_MODEL_MANIFEST=PRESENT $source_manifest"; else echo "SOURCE_MODEL_MANIFEST=MISSING $source_manifest"; fi
+      fi
+    else
+      echo "SOURCE_MODEL_STORE=MISSING $source_model_dir"
+    fi
+    acquisition_log="$source_run/logs/ollama/acquire.log"
+    [[ ! -f "$acquisition_log" ]] || { echo '--- Ollama acquisition log tail'; tail -n 80 "$acquisition_log"; }
+  else
+    echo "SOURCE_RUN=MISSING $source_run"
+  fi
+fi
+
+echo '== first-boot state =='
+for path in var/lib/pib-e2-image/firstboot-complete var/lib/pib-e2-image/firstboot-failed var/lib/pib-e2-image/firstboot-network.txt; do
+  if [[ -f "$mount_dir/$path" ]]; then echo "--- $path"; cat "$mount_dir/$path"; else echo "ABSENT $path"; fi
+done
+echo '== PIB first-boot log =='
+if [[ -f "$mount_dir/var/log/pib-e2-firstboot.log" ]]; then tail -n 250 "$mount_dir/var/log/pib-e2-firstboot.log"; else echo 'ABSENT'; fi
+echo '== persistent journal =='
+journal_dir="$mount_dir/var/log/journal"
+config="$mount_dir/etc/systemd/journald.conf.d/99-pib-persistent.conf"
+if [[ -f "$config" ]]; then
+  echo '--- journald configuration'
+  cat "$config"
+else
+  echo 'JOURNALD_PERSISTENT_CONFIG=MISSING'
+fi
+if [[ -d "$journal_dir" ]]; then
+  stat -c 'journal_directory=%n mode=%a owner=%u:%g' "$journal_dir"
+  echo '--- journal files'
+  find "$journal_dir" -type f \( -name '*.journal' -o -name '*.journal~' \) \
+    -printf '%p\t%s bytes\t%TY-%Tm-%TdT%TH:%TM:%TS\n' 2>&1 | sort || echo 'JOURNAL_FILE_ENUMERATION_INCOMPLETE'
+else
+  echo 'JOURNAL_DIRECTORY=MISSING'
+fi
+if [[ -d "$journal_dir" ]] && find "$journal_dir" -type f -name '*.journal' -print -quit | grep -q .; then
+  echo '--- journal verification'
+  journalctl --directory="$journal_dir" --verify --no-pager 2>&1 || true
+  echo '--- indexed journal boots'
+  journalctl --directory="$journal_dir" --no-pager --list-boots || true
+  expected_boot_id=''
+  network_state="$mount_dir/var/lib/pib-e2-image/firstboot-network.txt"
+  if [[ -f "$network_state" ]]; then
+    expected_boot_id="$(sed -n 's/^boot_id=//p' "$network_state" | head -n 1)"
+  fi
+  if [[ "$expected_boot_id" =~ ^[[:xdigit:]-]{36}$ ]]; then
+    echo "--- journal for first-boot record ID $expected_boot_id"
+    journalctl --directory="$journal_dir" --no-pager -b "$expected_boot_id" -o short-monotonic \
+      -u ollama.service -u pib-e2-first-boot.service -u docker.service -n 250 || true
+  else
+    echo "FIRSTBOOT_BOOT_ID_UNAVAILABLE value=$expected_boot_id"
+  fi
+else
+  echo 'No persistent journal files on the SD image.'
+fi
+echo '== cloud-init output tail =='
+for path in var/log/cloud-init-output.log var/log/cloud-init.log; do
+  [[ ! -f "$mount_dir/$path" ]] || { echo "--- $path"; tail -n 100 "$mount_dir/$path"; }
+done
+echo '== inspection finished; SD root will be unmounted =='

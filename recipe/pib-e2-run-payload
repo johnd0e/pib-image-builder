@@ -1,0 +1,25 @@
+#!/bin/bash
+set -uo pipefail
+stage=/home/pib/e2-stage
+log="$stage/logs/stage-payload.log"
+status="$stage/stage-payload.exit"
+
+[[ ! -e "$stage/e2-payload.tar.zst" ]] || { echo 'E2 payload already exists; refusing to replace it.' >&2; exit 1; }
+mkdir -p "$stage/logs"
+attempt=1
+while [[ -e "$stage/logs/stage-payload-attempt-$attempt.log" ]]; do
+  attempt=$((attempt + 1))
+done
+if [[ -f "$log" ]]; then
+  cp -a "$log" "$stage/logs/stage-payload-attempt-$attempt.log"
+fi
+if [[ -f "$status" ]]; then
+  cp -a "$status" "$stage/logs/stage-payload-attempt-$attempt.exit"
+fi
+rm -f "$status"
+set +e
+bash "$stage/recipe/pib-e2-stage-payload" >"$log" 2>&1
+rc=$?
+set -e
+printf '%s\n' "$rc" >"$status"
+exit "$rc"

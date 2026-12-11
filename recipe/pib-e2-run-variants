@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+
+stage='/home/pib/e2-stage'
+selector="$stage/recipe/pib-e2-select-variants"
+worker="$stage/recipe/pib-build-e2-variants"
+
+case "$#" in
+  0)
+    build_args=(--variant pib5edu)
+    ;;
+  1)
+    [[ "$1" == --all ]] || { echo 'Usage: pib-e2-run-variants [--variant NAME | --all]' >&2; exit 2; }
+    build_args=(--all)
+    ;;
+  2)
+    [[ "$1" == --variant ]] || { echo 'Usage: pib-e2-run-variants [--variant NAME | --all]' >&2; exit 2; }
+    build_args=(--variant "$2")
+    ;;
+  *)
+    echo 'Usage: pib-e2-run-variants [--variant NAME | --all]' >&2
+    exit 2
+    ;;
+esac
+
+[[ -s "$worker" && -s "$selector" ]] || { echo 'Variant build helpers are missing from the NVMe staging directory.' >&2; exit 3; }
+selected="$(bash "$selector" "${build_args[@]}")"
+if tmux has-session -t pib-e2-variant-build 2>/dev/null; then
+  echo 'E2 variant build session already exists.' >&2
+  exit 4
+fi
+
+sudo -v
+if sudo -n tmux has-session -t pib-e2-variant-build 2>/dev/null; then
+  echo 'Root E2 variant build session already exists.' >&2
+  exit 4
+fi
+
+sudo -n tmux new-session -d -s pib-e2-variant-build /bin/bash "$worker" "${build_args[@]}"
+sudo -n tmux list-sessions

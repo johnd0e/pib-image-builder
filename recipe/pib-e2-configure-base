@@ -1,0 +1,161 @@
+#!/bin/sh
+set -eu
+
+die() {
+    printf 'E2 base configuration failed: %s\n' "$*" >&2
+    exit 1
+}
+
+test -x /usr/bin/docker || die 'Docker CLI is missing.'
+/usr/bin/docker --version
+
+# Docker Engine 29 defaults fresh installs to the containerd image store.
+# This image imports a pinned multi-image archive during first boot. The
+# observed Docker 29 containerd-snapshotter path left tagged images without
+# usable layers after lease failures; use classic overlay2 for this import.
+# Preserve any unrelated daemon settings.
+/usr/bin/python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import tempfile
+
+path = Path('/etc/docker/daemon.json')
+if path.is_symlink():
+    raise SystemExit('Refusing to follow /etc/docker/daemon.json symlink.')
+if path.exists():
+    try:
+        config = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f'Existing Docker daemon configuration is invalid: {error}')
+    if not isinstance(config, dict):
+        raise SystemExit('Existing Docker daemon configuration must be a JSON object.')
+else:
+    config = {}
+features = config.setdefault('features', {})
+if not isinstance(features, dict):
+    raise SystemExit('Docker daemon features configuration must be a JSON object.')
+features['containerd-snapshotter'] = False
+path.parent.mkdir(parents=True, exist_ok=True)
+fd, temporary = tempfile.mkstemp(prefix='.daemon.json.', dir=path.parent)
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as destination:
+        json.dump(config, destination, indent=2, sort_keys=True)
+        destination.write('\n')
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+print('Docker containerd snapshotter disabled for reliable offline archive import.')
+PY
+
+test -x /usr/bin/chromium || die 'Chromium is missing.'
+test -s /opt/pib-e2/authorized_keys || die 'The PIB public key input is missing.'
+/usr/bin/grep -q '^ssh-ed25519 ' /opt/pib-e2/authorized_keys || die 'The PIB public key input is not Ed25519.'
+
+pib_entry="$(getent passwd pib || true)"
+if [ -n "$pib_entry" ]; then
+    [ "$(id -u pib)" -eq 1000 ] || die 'The pib account exists but does not use UID 1000.'
+else
+    uid_entry="$(getent passwd 1000 || true)"
+    if [ -n "$uid_entry" ]; then
+        existing_name="${uid_entry%%:*}"
+        existing_home="$(printf '%s\n' "$uid_entry" | cut -d: -f6)"
+        [ "$existing_name" != root ] || die 'UID 1000 unexpectedly belongs to root.'
+        if [ -d "$existing_home" ] && [ "$existing_home" != /home/pib ] && [ -e /home/pib ]; then
+            die 'Cannot rename UID 1000 because /home/pib already exists.'
+        fi
+        if [ -d "$existing_home" ] && [ "$existing_home" != /home/pib ]; then
+            /usr/sbin/usermod --login pib --home /home/pib --move-home "$existing_name"
+        else
+            /usr/sbin/usermod --login pib --home /home/pib "$existing_name"
+        fi
+    else
+        /usr/sbin/adduser --uid 1000 --comment 'PIB Robotics User,,,' --add-extra-groups --disabled-password --shell /bin/bash --quiet pib
+    fi
+fi
+
+/usr/sbin/usermod -aG sudo,docker pib
+/usr/sbin/usermod --shell /bin/bash --comment 'PIB Robotics User,,,' pib
+for group in adm cdrom dialout audio video plugdev users input render netdev gpio i2c spi; do
+    if getent group "$group" >/dev/null 2>&1; then
+        /usr/sbin/usermod -aG "$group" pib
+    fi
+done
+
+test -s /opt/pib-e2/pib-password-hash || die 'The per-image PIB password hash is missing.'
+/usr/bin/grep -Eq '^pib:\$6\$[./A-Za-z0-9$]+$' /opt/pib-e2/pib-password-hash || die 'The PIB password hash is not a SHA-512 crypt hash.'
+/usr/sbin/chpasswd --encrypted </opt/pib-e2/pib-password-hash
+/bin/rm -f /opt/pib-e2/pib-password-hash
+
+pib_group="$(id -gn pib)"
+/usr/bin/install -d -o pib -g "$pib_group" -m 0700 /home/pib/.ssh
+/usr/bin/install -o pib -g "$pib_group" -m 0600 /opt/pib-e2/authorized_keys /home/pib/.ssh/authorized_keys
+
+/bin/cat >/etc/ssh/sshd_config.d/00-pib-e2.conf <<'EOF'
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+PermitRootLogin no
+EOF
+
+if ! /usr/bin/systemctl is-enabled regenerate_ssh_host_keys.service 2>/dev/null | /usr/bin/grep -qx enabled; then
+    die 'Raspberry Pi first-boot SSH host-key generation is not enabled.'
+fi
+for host_key in /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub; do
+    [ ! -e "$host_key" ] || die 'The base image already contains SSH host keys; refusing to reuse them.'
+done
+
+cleanup_temporary_host_keys() { /bin/rm -f /etc/ssh/ssh_host_*_key*; }
+trap cleanup_temporary_host_keys EXIT
+/usr/bin/ssh-keygen -A
+/usr/sbin/sshd -t
+cleanup_temporary_host_keys
+trap - EXIT
+
+/usr/bin/systemctl disable userconfig.service
+/bin/rm -f /etc/xdg/autostart/piwiz.desktop /etc/ssh/sshd_config.d/rename_user.conf /etc/sudoers.d/010_wiz-nopasswd
+/bin/rm -rf /var/lib/userconf-pi
+SUDO_USER=pib /usr/bin/raspi-config nonint do_boot_behaviour B4
+
+if ! /usr/bin/grep -qxF 'en_US.UTF-8 UTF-8' /etc/locale.gen; then
+    printf 'en_US.UTF-8 UTF-8\n' >>/etc/locale.gen
+fi
+/usr/sbin/locale-gen en_US.UTF-8
+/usr/sbin/update-locale LANG=en_US.UTF-8
+/bin/ln -snf /usr/share/zoneinfo/Europe/Berlin /etc/localtime
+printf 'Europe/Berlin\n' >/etc/timezone
+
+# Keep boot and first-boot diagnostics across power cycles, with bounded use.
+/usr/bin/getent group systemd-journal >/dev/null || die 'The systemd-journal group is missing.'
+/usr/bin/install -d -o root -g systemd-journal -m 2755 /var/log/journal
+/usr/bin/install -d -m 0755 /etc/systemd/journald.conf.d
+/bin/cat >/etc/systemd/journald.conf.d/99-pib-persistent.conf <<'EOF'
+[Journal]
+Storage=persistent
+SystemMaxUse=256M
+SystemKeepFree=1G
+EOF
+
+/bin/cat >/etc/default/keyboard <<'EOF'
+XKBMODEL="pc105"
+XKBLAYOUT="de"
+XKBVARIANT=""
+XKBOPTIONS=""
+BACKSPACE="guess"
+EOF
+
+hardware_variant="$(/usr/local/lib/pib-e2/pib-e2-read-variant /opt/pib-e2/hardware-variant pib5edu)"
+printf '%s\n' "$hardware_variant" >/etc/pib_hardware_variant
+/bin/rm -f /opt/pib-e2/hardware-variant
+smart_chats="$(python3 - /opt/pib-e2/build-lock.json <<'PY'
+import json, sys
+value = json.load(open(sys.argv[1], encoding='utf-8')).get('smart_chats')
+if value not in ('enabled', 'disabled'):
+    raise SystemExit('build lock has no valid Smart Chats profile')
+print(value)
+PY
+)"
+printf '%s\n' "$smart_chats" >/etc/pib_smart_chats
+/bin/rm -f /opt/pib-e2/authorized_keys

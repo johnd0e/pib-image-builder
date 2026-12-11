@@ -1,0 +1,38 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+stage='/home/pib/e2-stage/recipe'
+lock_file=''
+worker=''
+selection=()
+usage() { echo 'Usage: pib-e2-run-locked-variants BUILD_LOCK.json [--variant NAME | --all]' >&2; }
+
+[[ "$EUID" -ne 0 ]] || { echo 'Run this launcher as user pib, not root.' >&2; exit 1; }
+[[ "$#" -ge 1 ]] || { usage; exit 2; }
+lock_file="$(realpath -e -- "$1")" || { echo 'Build lock is missing.' >&2; exit 3; }
+case "$#" in
+  1) selection=(--variant pib5edu) ;;
+  2) [[ "$2" == --all ]] || { usage; exit 2; }; selection=(--all) ;;
+  3) [[ "$2" == --variant ]] || { usage; exit 2; }; selection=(--variant "$3") ;;
+  *) usage; exit 2 ;;
+esac
+run_recipe="$(dirname -- "$lock_file")/recipe"
+worker="$run_recipe/pib-build-e2-locked-variants"
+[[ -s "$worker" && -s "$run_recipe/pib-e2-validate-build-lock" ]] || { echo 'Frozen locked build helpers are missing from the prepared run.' >&2; exit 4; }
+[[ -s "$lock_file.sha256" ]] || { echo 'Build-lock checksum is missing.' >&2; exit 4; }
+bash "$run_recipe/pib-e2-validate-build-lock" "$lock_file"
+selected="$(bash "$run_recipe/pib-e2-select-variants" "${selection[@]}")"
+run_id="$(python3 - "$lock_file" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding='utf-8'))['run_id'])
+PY
+)"
+session='pib-e2-locked-build'
+sudo -v
+if tmux has-session -t "$session" 2>/dev/null || sudo -n tmux has-session -t "$session" 2>/dev/null; then
+  echo "E2 locked build session already exists: $session" >&2
+  exit 5
+fi
+sudo -n tmux new-session -d -s "$session" /bin/bash "$worker" "$lock_file" "${selection[@]}"
+printf 'E2_LOCKED_BUILD_LAUNCHED run_id=%s variants=%s session=%s\n' "$run_id" "${selected//$'\n'/,}" "$session"
+exec sudo -n tmux attach-session -t "$session"

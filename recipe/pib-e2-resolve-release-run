@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+die() { echo "E2 release run resolution failed: $*" >&2; exit 1; }
+[[ $# -ge 1 && $# -le 3 ]] || die 'Usage: pib-e2-resolve-release-run RELEASE_TAG [RELEASES_DIR [RUNS_DIR]]'
+tag=$1
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'release tag must have the form vX.Y.Z'
+releases_dir=${2:-/home/pib/e2-stage/releases}
+runs_dir=${3:-/home/pib/e2-stage/runs}
+marker="$releases_dir/$tag.run"
+[[ -f "$marker" && ! -L "$marker" ]] || die "No release-ready run marker exists for $tag; prepare inputs and mark a run first."
+[[ "$(wc -l <"$marker")" -eq 1 ]] || die "release marker for $tag must contain exactly one run ID"
+IFS= read -r run_id <"$marker" || die "could not read release marker for $tag"
+[[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die "release marker for $tag contains a malformed run ID"
+run_dir="$runs_dir/$run_id"
+lock="$run_dir/build-lock.json"
+[[ -f "$lock" ]] || die "prepared run lock is missing: $lock"
+(cd "$run_dir" && sha256sum --check --status build-lock.json.sha256) || die 'build-lock checksum does not match'
+python3 - "$lock" "$run_id" "$tag" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+run_id, tag = sys.argv[2:]
+if lock.get("schema_version") != 1 or lock.get("state") != "prepared":
+    raise SystemExit("release marker must point to a prepared schema-1 run")
+if lock.get("run_id") != run_id:
+    raise SystemExit("build-lock run ID does not match release marker")
+if lock.get("software_version") != tag:
+    raise SystemExit("build-lock software version does not match release tag")
+sources = lock.get("sources", {})
+if lock.get("release_match") != "same_tag_in_both_repositories" or any(
+    sources.get(name, {}).get("tag") != tag for name in ("pib-backend", "cerebra")
+):
+    raise SystemExit("backend and Cerebra source tags do not match release tag")
+if "pib5edu" not in lock.get("variants", []):
+    raise SystemExit("release tag must point to a prepared run containing pib5edu")
+PY
+printf '%s\n' "$run_id"

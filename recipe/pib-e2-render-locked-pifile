@@ -1,0 +1,78 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+if [[ "$#" -ne 6 ]]; then
+  echo 'Usage: pib-e2-render-locked-pifile TEMPLATE BUILD_LOCK RAW_IMAGE VARIANT VARIANT_FILE OUTPUT_PIFILE' >&2
+  exit 2
+fi
+
+template="$1"
+lock_file="$(realpath -e -- "$2")"
+raw_image="$3"
+variant="$4"
+variant_file="$5"
+output="$6"
+run_dir="$(dirname -- "$lock_file")"
+[[ -s "$template" && -n "$raw_image" && -n "$variant_file" && -n "$output" ]] || {
+  echo 'Template and output paths must be present.' >&2
+  exit 2
+}
+
+python3 - "$template" "$lock_file" "$raw_image" "$variant" "$variant_file" "$output" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+template_path, lock_path, raw_image, variant, variant_path, output_path = map(Path, sys.argv[1:])
+lock = json.loads(lock_path.read_text(encoding="utf-8"))
+if lock.get("state") != "prepared":
+    raise SystemExit("Refusing to render a Pifile from a lock that is not prepared")
+if variant.as_posix() not in lock.get("variants", []):
+    raise SystemExit("Selected hardware variant is not included in the build lock")
+run_dir = lock_path.parent.resolve(strict=True)
+def input_path(section, key):
+    relative = Path(lock[section][key])
+    if relative.is_absolute() or ".." in relative.parts:
+        raise SystemExit(f"Unsafe path in {section}.{key}")
+    resolved = (run_dir / relative).resolve(strict=True)
+    if run_dir not in resolved.parents:
+        raise SystemExit(f"Path escapes the run directory: {section}.{key}")
+    return resolved
+
+recipe_dir = Path('/var/lib/pib-image-build/e2/runs') / lock['run_id'] / 'recipe'
+values = {
+    "@@BASE_IMAGE@@": str(input_path("base_os", "image_path")),
+    "@@RAW_IMAGE@@": str(raw_image),
+    "@@PAYLOAD_ARCHIVE@@": str(input_path("payload", "archive_path")),
+    "@@CONTAINERS_ARCHIVE@@": str(input_path("containers", "archive_path")),
+    "@@CONTAINERS_MANIFEST@@": str(input_path("containers", "manifest_path")),
+    "@@ASSET_MANIFEST@@": str(input_path("assets", "manifest_path")),
+    "@@OLLAMA_MANIFEST@@": str(input_path("ollama", "manifest_path")),
+    "@@BUILD_LOCK@@": str(lock_path),
+    "@@BUILD_LOCK_SHA@@": str(lock_path) + '.sha256',
+    "@@BUILD_PLAN@@": str(input_path("build_plan", "manifest_path")),
+    "@@BUILD_PLAN_SHA@@": str(input_path("build_plan", "manifest_path")) + '.sha256',
+    "@@RECIPE_MANIFEST@@": str(input_path("recipe", "files_manifest_path")),
+    "@@RECIPE_MANIFEST_SHA@@": str(input_path("recipe", "files_manifest_path")) + '.sha256',
+    "@@VARIANT_FILE@@": str(variant_path),
+    "@@AUTHORIZED_KEYS@@": "/var/lib/pib-image-build/e2/input/authorized_keys",
+    "@@PASSWORD_HASH@@": "/var/lib/pib-image-build/e2/input/pib-password-hash",
+    "@@RECIPE_DIR@@": str(recipe_dir),
+}
+text = template_path.read_text(encoding="utf-8")
+for marker, value in values.items():
+    count = text.count(marker)
+    if count < 1 or (marker != "@@RECIPE_DIR@@" and count != 1):
+        raise SystemExit(f"Template has an invalid number of {marker} placeholders")
+    if any(ch.isspace() for ch in value):
+        raise SystemExit(f"PIMOD path contains whitespace: {value}")
+    text = text.replace(marker, value)
+if re.search(r"@@[A-Z_]+@@", text):
+    raise SystemExit("Template contains an unresolved placeholder")
+variant_path.parent.mkdir(parents=True, exist_ok=True)
+variant_path.write_text(variant.as_posix() + "\n", encoding="ascii")
+output_path.parent.mkdir(parents=True, exist_ok=True)
+output_path.write_text(text, encoding="utf-8")
+print(f"LOCKED_PIFILE_RENDER_PASS run_id={lock['run_id']} variant={variant.as_posix()} output={output_path}")
+PY

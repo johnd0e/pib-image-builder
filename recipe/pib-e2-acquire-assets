@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() { echo 'Usage: pib-e2-acquire-assets /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+die() { echo "E2 application asset acquisition refused: $*" >&2; exit 1; }
+
+[[ "$#" -eq 1 ]] || { usage; exit 2; }
+[[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
+readonly staging_root='/home/pib/e2-stage'
+readonly runs_root="$staging_root/runs"
+lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
+case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
+run_dir="$(dirname -- "$lock_file")"
+root_source="$(findmnt -nro SOURCE /)"
+[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected a partition on the internal NVMe"
+[[ -d "$staging_root" && -w "$staging_root" && "$(findmnt -nro SOURCE --target "$staging_root")" == "$root_source" ]] || die 'the pib staging directory is not writable on the running NVMe root device'
+(( $(stat -c %u "$lock_file") == EUID )) || die 'build lock must be owned by the pib operator'
+[[ -s "$lock_file.sha256" ]] || die 'build lock checksum sidecar is missing'
+(cd "$run_dir" && sha256sum --check --status "$(basename -- "$lock_file").sha256") || die 'build lock checksum does not match'
+[[ ! -e "$run_dir/asset-manifest.json" && ! -e "$run_dir/inputs/payload-root" ]] || die 'asset outputs already exist; refusing to overwrite'
+for tool in bash python3 sha256sum; do command -v "$tool" >/dev/null || die "required host tool is missing: $tool"; done
+command -v curl >/dev/null || command -v wget >/dev/null || die 'curl or wget is required for asset downloads'
+
+exec 9>"$run_dir/assets.lock"
+flock -n 9 || die 'another acquisition is using this run directory'
+
+mapfile -t lock_values < <(python3 - "$lock_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    lock = json.load(source)
+if lock.get("schema_version") != 1 or lock.get("state") != "containers-prepared":
+    raise SystemExit("build lock must be schema 1 in containers-prepared state")
+if not lock.get("containers", {}).get("archive_sha256"):
+    raise SystemExit("build lock has no verified container archive")
+containers = lock["containers"]
+if containers.get("archive_path") != "inputs/containers.tar":
+    raise SystemExit("container archive path is not the expected run-relative path")
+if containers.get("manifest_path") != "inputs/oci-manifest.tsv":
+    raise SystemExit("OCI manifest path is not the expected run-relative path")
+if containers.get("runtime_env_path") != "sources/backend/password.env" or not containers.get("runtime_env_sha256"):
+    raise SystemExit("container preparation has no hashed non-secret runtime env file")
+for name in ("pib-backend", "cerebra"):
+    item = lock.get("sources", {}).get(name, {})
+    if item.get("tag") != lock.get("software_version") or len(item.get("commit", "")) != 40:
+        raise SystemExit(f"invalid {name} source identity")
+print(lock["run_id"])
+print(lock["software_version"])
+print(lock["sources"]["pib-backend"]["commit"])
+print(lock["sources"]["cerebra"]["commit"])
+print(containers["archive_sha256"])
+print(containers["manifest_sha256"])
+print(containers["runtime_env_sha256"])
+PY
+)
+[[ "${#lock_values[@]}" -eq 7 ]] || die 'could not read source lock metadata'
+run_id="${lock_values[0]}"
+version="${lock_values[1]}"
+backend="$run_dir/sources/backend"
+cerebra="$run_dir/sources/cerebra"
+[[ "$(basename -- "$run_dir")" == "$run_id" ]] || die 'build lock run_id does not match its directory'
+[[ "$(git -C "$backend" rev-parse HEAD)" == "${lock_values[2]}" ]] || die 'backend checkout does not match the lock'
+[[ "$(git -C "$cerebra" rev-parse HEAD)" == "${lock_values[3]}" ]] || die 'Cerebra checkout does not match the lock'
+[[ "$(sha256sum "$run_dir/inputs/containers.tar" | awk '{print $1}')" == "${lock_values[4]}" ]] || die 'container archive does not match the build lock'
+[[ "$(sha256sum "$run_dir/inputs/oci-manifest.tsv" | awk '{print $1}')" == "${lock_values[5]}" ]] || die 'OCI manifest does not match the build lock'
+[[ "$(sha256sum "$backend/password.env" | awk '{print $1}')" == "${lock_values[6]}" ]] || die 'non-secret backend Compose runtime env does not match the build lock'
+[[ -s "$backend/setup/setup-pib.sh" ]] || die 'selected backend release has no setup/setup-pib.sh'
+[[ -s "$backend/setup/installation_scripts/install_robot_model.sh" ]] || die 'selected backend release has no robot model installer'
+
+payload_root="$run_dir/inputs/payload-root"
+mkdir -p -m 0750 "$run_dir/inputs" "$run_dir/cache" "$run_dir/logs/assets" "$run_dir/home/pib" "$payload_root"
+mkdir -p \
+  "$payload_root/home/pib/app/pib-models" \
+  "$payload_root/home/pib/app/data/voice/models/whisper" \
+  "$payload_root/home/pib/app/data/voice/models/supertone" \
+  "$payload_root/home/pib/app/data/robot-model"
+log="$run_dir/logs/assets/acquire.log"
+status="$run_dir/logs/assets/acquire.status"
+exec > >(tee -a "$log") 2>&1
+current_stage='prepare_whisper_cache'
+on_exit() {
+  local rc=$?
+  if ((rc == 0)); then
+    printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$status"
+  else
+    printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
+      "$current_stage" "$rc" "$(date -Is)" >"$status"
+    echo "E2_APPLICATION_ASSET_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+  fi
+}
+trap on_exit EXIT
+
+whisper_cache_root="$staging_root/cache/sha256"
+whisper_cache_file=''
+whisper_target=''
+whisper_sha=''
+whisper_size=''
+whisper_model_size=''
+whisper_pin_metadata="$(python3 - "$backend" <<'PY'
+import sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+sys.path.insert(0, str(repo / "setup" / "installation_scripts"))
+import provision_whisper_model as whisper
+
+config = whisper.load_config(repo)
+files = whisper.pinned_files(config)
+entry = files.get("model.bin")
+if entry:
+    print(entry["sha256"], int(entry["size"]), str(config.get("model_size", "small")))
+PY
+)" || die 'could not read the selected release Whisper model pin'
+if [[ -n "$whisper_pin_metadata" ]]; then
+  read -r whisper_sha whisper_size whisper_model_size <<<"$whisper_pin_metadata"
+  [[ "$whisper_sha" =~ ^[0-9a-f]{64}$ && "$whisper_size" =~ ^[0-9]+$ && "$whisper_model_size" =~ ^[A-Za-z0-9._-]+$ ]] || die 'selected release has an invalid Whisper model pin'
+  whisper_cache_file="$whisper_cache_root/$whisper_sha"
+  whisper_target="$payload_root/home/pib/app/data/voice/models/whisper/$whisper_model_size/model.bin"
+  mkdir -p -m 0750 "$whisper_cache_root" "$(dirname -- "$whisper_target")"
+  exec 8>"$whisper_cache_root/$whisper_sha.lock"
+  flock -x 8
+  if [[ -e "$whisper_cache_file" ]]; then
+    [[ -f "$whisper_cache_file" && "$(stat -c %s -- "$whisper_cache_file")" == "$whisper_size" && "$(sha256sum "$whisper_cache_file" | awk '{print $1}')" == "$whisper_sha" ]] || die "content-addressed Whisper cache entry is invalid: $whisper_cache_file"
+    echo "WHISPER_CACHE_HIT sha256=$whisper_sha size=$whisper_size source=shared-cache"
+  else
+    while IFS= read -r candidate; do
+      [[ "$(stat -c %s -- "$candidate")" == "$whisper_size" ]] || continue
+      [[ "$(sha256sum "$candidate" | awk '{print $1}')" == "$whisper_sha" ]] || continue
+      cache_temporary="$whisper_cache_file.tmp.$run_id"
+      install -m 0644 -- "$candidate" "$cache_temporary"
+      [[ "$(stat -c %s -- "$cache_temporary")" == "$whisper_size" && "$(sha256sum "$cache_temporary" | awk '{print $1}')" == "$whisper_sha" ]] || die "failed to verify cached Whisper copy from $candidate"
+      mv -- "$cache_temporary" "$whisper_cache_file"
+      echo "WHISPER_CACHE_POPULATED sha256=$whisper_sha size=$whisper_size source=$candidate"
+      break
+    done < <(find "$runs_root" -type f -path '*/inputs/payload-root/home/pib/app/data/voice/models/whisper/*/model.bin' -size "${whisper_size}c" -print 2>/dev/null)
+  fi
+  if [[ -f "$whisper_cache_file" ]]; then
+    ln -- "$whisper_cache_file" "$whisper_target"
+    echo "WHISPER_CACHE_REUSED sha256=$whisper_sha size=$whisper_size target=$whisper_target"
+  else
+    echo "WHISPER_CACHE_MISS sha256=$whisper_sha size=$whisper_size; selected release helper will download it"
+  fi
+  flock -u 8
+  exec 8>&-
+fi
+
+current_stage='provision_models_from_selected_backend_release'
+printf 'STAGE_START name=%s time=%s version=%s backend_commit=%s\n' \
+  "$current_stage" "$(date -Is)" "$version" "${lock_values[2]}"
+env \
+  HOME="$run_dir/home/pib" \
+  APP_DIR="$payload_root/home/pib/app" \
+  BACKEND_DIR="$backend" \
+  FRONTEND_DIR="$cerebra" \
+  PIB_MODEL_STORE="$payload_root/home/pib/app/pib-models" \
+  PIB_MODEL_CACHE="$run_dir/cache/oak-models" \
+  WHISPER_MODEL_PATH="$payload_root/home/pib/app/data/voice/models/whisper" \
+  SUPERTONE_MODEL_PATH="$payload_root/home/pib/app/data/voice/models/supertone" \
+  PIB_WHISPER_DOWNLOAD=1 \
+  PIB_SUPERTONE_DOWNLOAD=1 \
+  bash "$backend/setup/setup-pib.sh" --models
+
+if [[ -n "$whisper_cache_file" && ! -e "$whisper_cache_file" && -s "$whisper_target" ]]; then
+  if [[ "$(stat -c %s -- "$whisper_target")" == "$whisper_size" && "$(sha256sum "$whisper_target" | awk '{print $1}')" == "$whisper_sha" ]]; then
+    exec 8>"$whisper_cache_root/$whisper_sha.lock"
+    flock -x 8
+    if [[ ! -e "$whisper_cache_file" ]]; then
+      cache_temporary="$whisper_cache_file.tmp.$run_id"
+      install -m 0644 -- "$whisper_target" "$cache_temporary"
+      [[ "$(stat -c %s -- "$cache_temporary")" == "$whisper_size" && "$(sha256sum "$cache_temporary" | awk '{print $1}')" == "$whisper_sha" ]] || die 'failed to verify the downloaded Whisper cache entry'
+      mv -- "$cache_temporary" "$whisper_cache_file"
+      echo "WHISPER_CACHE_POPULATED sha256=$whisper_sha size=$whisper_size source=$whisper_target"
+    fi
+    flock -u 8
+    exec 8>&-
+  fi
+fi
+
+current_stage='provision_robot_model_from_selected_backend_release'
+printf 'STAGE_START name=%s time=%s version=%s\n' "$current_stage" "$(date -Is)" "$version"
+env \
+  HOME="$run_dir/home/pib" \
+  APP_DIR="$payload_root/home/pib/app" \
+  PIB_ROBOT_MODEL_DIR="$payload_root/home/pib/app/data/robot-model" \
+  bash "$backend/setup/installation_scripts/install_robot_model.sh"
+
+current_stage='verify_required_assets'
+for required in \
+  "$payload_root/home/pib/app/pib-models/manifest.yaml" \
+  "$payload_root/home/pib/app/data/voice/models/whisper/small/model.bin" \
+  "$payload_root/home/pib/app/data/voice/models/supertone/onnx/vocoder.onnx" \
+  "$payload_root/home/pib/app/data/robot-model/model.json" \
+  "$payload_root/home/pib/app/data/robot-model/version.json"; do
+  [[ -s "$required" ]] || die "selected PIB release did not provide required asset: $required"
+done
+
+current_stage='write_asset_manifest'
+PIB_E2_RUN_ID="$run_id" \
+PIB_E2_VERSION="$version" \
+PIB_E2_BACKEND_COMMIT="${lock_values[2]}" \
+PIB_E2_CEREBRA_COMMIT="${lock_values[3]}" \
+PIB_E2_PAYLOAD_ROOT="$payload_root" \
+PIB_E2_MANIFEST="$run_dir/asset-manifest.json" \
+python3 - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+
+root = Path(os.environ["PIB_E2_PAYLOAD_ROOT"])
+entries = []
+for path in sorted(p for p in root.rglob("*") if p.is_file()):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    entries.append({
+        "path": path.relative_to(root).as_posix(),
+        "size_bytes": path.stat().st_size,
+        "sha256": digest.hexdigest(),
+        "origin": "selected PIB source manifests/install helpers",
+    })
+document = {
+    "schema_version": 1,
+    "run_id": os.environ["PIB_E2_RUN_ID"],
+    "software_version": os.environ["PIB_E2_VERSION"],
+    "source_commits": {
+        "pib-backend": os.environ["PIB_E2_BACKEND_COMMIT"],
+        "cerebra": os.environ["PIB_E2_CEREBRA_COMMIT"],
+    },
+    "files": entries,
+}
+Path(os.environ["PIB_E2_MANIFEST"]).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+sha256sum "$run_dir/asset-manifest.json" >"$run_dir/asset-manifest.json.sha256"
+asset_bytes="$(du -sb "$payload_root" | awk '{print $1}')"
+manifest_sha="$(sha256sum "$run_dir/asset-manifest.json" | awk '{print $1}')"
+
+PIB_E2_LOCK="$lock_file" \
+PIB_E2_ASSET_BYTES="$asset_bytes" \
+PIB_E2_ASSET_MANIFEST_SHA="$manifest_sha" \
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["PIB_E2_LOCK"])
+lock = json.loads(path.read_text(encoding="utf-8"))
+if lock.get("state") != "containers-prepared":
+    raise SystemExit("source lock changed during asset acquisition")
+lock["assets"] = {
+    "manifest_path": "asset-manifest.json",
+    "manifest_sha256": os.environ["PIB_E2_ASSET_MANIFEST_SHA"],
+    "payload_root": "inputs/payload-root",
+    "payload_bytes": int(os.environ["PIB_E2_ASSET_BYTES"]),
+    "source": "selected PIB release provisioning helpers",
+}
+lock["state"] = "assets-prepared"
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+temporary.replace(path)
+PY
+sha256sum "$lock_file" >"$lock_file.sha256"
+current_stage='complete'
+printf 'ASSET_MANIFEST=%s\nASSET_MANIFEST_SHA256=%s\nPAYLOAD_ROOT=%s\nPAYLOAD_BYTES=%s\n' \
+  "$run_dir/asset-manifest.json" "$manifest_sha" "$payload_root" "$asset_bytes"
+echo 'E2_APPLICATION_ASSET_ACQUISITION_PASS'

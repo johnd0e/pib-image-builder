@@ -1,0 +1,78 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+die() { echo "E2 payload staging failed: $*" >&2; exit 1; }
+stage=/home/pib/e2-stage
+root="$stage/payload-root"
+output="$stage/e2-payload.tar.zst"
+manifest="$stage/e2-payload.tar.zst.sha256"
+backend="$stage/sources/pib-backend"
+cerebra="$stage/sources/cerebra"
+
+[[ "$EUID" -ne 0 ]] || die 'Run as pib, not root.'
+[[ ! -e "$output" ]] || die 'Refusing to overwrite an existing E2 payload.'
+[[ "$(git -C "$backend" rev-parse HEAD)" == e3dd9aedd86857c63ea08ac953cc8682932436aa ]] || die 'Backend source ref mismatch.'
+[[ "$(git -C "$cerebra" rev-parse HEAD)" == f953fd2a9d93258c31ac08a3072dd2d2d6c93f5e ]] || die 'Cerebra source ref mismatch.'
+[[ -s "$stage/archive/pib-e2-v0.7.19-arm64-docker-save.tar" ]] || die 'Docker OCI archive is missing.'
+[[ -s "$stage/oci-manifest.tsv" && -s "$stage/assets-manifest.tsv" ]] || die 'Pinned manifests are missing.'
+[[ -d "$stage/ollama/models/blobs" && -s "$stage/ollama/runtime/bin/ollama" ]] || die 'Ollama runtime or model store is missing.'
+[[ -s "$stage/ollama/models/manifests/registry.ollama.ai/library/qwen2.5/1.5b" ]] || die 'Base qwen2.5 model manifest is missing.'
+
+# The qwen-fast manifest blob is already staged and its content hash is the
+# model digest recorded by the earlier local Ollama test. Register that exact
+# manifest under its local tag; this avoids running Ollama or contacting a
+# registry while assembling the payload.
+model_manifest="$stage/ollama/models/manifests/registry.ollama.ai/library/qwen-fast/latest"
+if [[ ! -s "$model_manifest" ]]; then
+  model_digest=4d8e45ee7b5bb4cf0a4dfa92123e75a0a344d8d51ed9f291d29c1a67e12401f4
+  model_blob="$stage/ollama/models/blobs/sha256-$model_digest"
+  [[ -s "$model_blob" ]] || die 'The previously verified qwen-fast manifest blob is missing.'
+  [[ "$(sha256sum "$model_blob" | cut -d' ' -f1)" == "$model_digest" ]] || die 'The qwen-fast manifest blob hash changed.'
+  install -D -m 0644 "$model_blob" "$model_manifest"
+fi
+
+mkdir -p \
+  "$root/home/pib/app" \
+  "$root/home/pib/app/data/ollama/models" \
+  "$root/home/pib/app/data/robot-model" \
+  "$root/home/pib/app/data/voice/models/whisper" \
+  "$root/home/pib/app/data/voice/models/supertone" \
+  "$root/home/pib/app/pib-models" \
+  "$root/home/pib/.hermes/profiles" \
+  "$root/usr/local/bin" \
+  "$root/usr/local/lib" \
+  "$root/opt/pib-e2/manifests"
+
+rsync -a --delete "$backend/" "$root/home/pib/app/pib-backend/"
+rsync -a --delete "$cerebra/" "$root/home/pib/app/cerebra/"
+tar -xzf "$stage/assets/oak/models-2026-09-15.tar.gz" -C "$root/home/pib/app/pib-models"
+unzip -o -q "$stage/assets/robot/robot-model-v0.11.6.zip" -d "$root/home/pib/app/data/robot-model"
+cp -a "$stage/assets/whisper/." "$root/home/pib/app/data/voice/models/whisper/"
+cp -a "$stage/assets/supertone/." "$root/home/pib/app/data/voice/models/supertone/"
+cp -a "$stage/ollama/models/." "$root/home/pib/app/data/ollama/models/"
+install -m 0755 "$stage/ollama/runtime/bin/ollama" "$root/usr/local/bin/ollama"
+
+# Keep the ARM64 CPU runtime and omit the CUDA libraries shipped in the generic
+# Ollama tarball. Raspberry Pi 5 has no CUDA device; those files add about 2 GB.
+tar --exclude='lib/ollama/cuda_v*' -cf - -C "$stage/ollama/runtime" lib/ollama \
+  | tar -xf - -C "$root/usr/local"
+
+install -m 0644 "$stage/oci-manifest.tsv" "$root/opt/pib-e2/manifests/oci-manifest.tsv"
+install -m 0644 "$stage/assets-manifest.tsv" "$root/opt/pib-e2/manifests/assets-manifest.tsv"
+install -m 0644 "$stage/ollama/asset.tsv" "$root/opt/pib-e2/manifests/ollama-asset.tsv"
+
+[[ -f "$root/home/pib/app/pib-backend/setup/setup_files/homeassistant_configuration.yaml" ]] || die 'Home Assistant configuration source is missing.'
+[[ -f "$root/home/pib/app/data/robot-model/model.json" ]] || die 'Robot model did not extract correctly.'
+[[ -f "$root/home/pib/app/data/voice/models/whisper/model.bin" ]] || die 'Whisper model did not stage correctly.'
+[[ -f "$root/home/pib/app/data/voice/models/supertone/onnx/vocoder.onnx" ]] || die 'Supertonic model did not stage correctly.'
+[[ -f "$root/home/pib/app/data/ollama/models/manifests/registry.ollama.ai/library/qwen-fast/latest" ]] || die 'qwen-fast Ollama manifest is missing.'
+
+mkdir -p "$stage/logs"
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' -cf - -C "$root" . \
+  | zstd -T0 -3 --stdout >"$output.tmp"
+mv "$output.tmp" "$output"
+(cd "$stage" && sha256sum "$(basename "$output")" >"$(basename "$manifest")")
+chmod 0644 "$output" "$manifest"
+du -h "$output"
+cat "$manifest"
+echo 'E2_PAYLOAD_STAGE_PASS'

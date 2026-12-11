@@ -1,0 +1,1 @@
+pib ALL=(root) NOPASSWD: /usr/local/sbin/pib-e2-ci-runner-privileged *

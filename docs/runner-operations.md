@@ -1,0 +1,22 @@
+# Runner operations
+
+## Register an additional runner
+
+Use `scripts/register-runner.sh` from the directory you cloned this repository into. Run it as the non-root Linux account that will own and run the service. Supply the repository URL, a unique runner name, and a dedicated label. Choose a directory different from every existing runner installation.
+
+The runner token is short-lived and entered only when GitHub's configuration script prompts. The helper does not take a token parameter. After service installation, verify the exact runner name and custom label in GitHub Settings → Actions → Runners and verify the corresponding systemd unit is active.
+
+## Transfer an existing runner
+
+Use `scripts/transfer-runner.sh` only when intentionally moving one installation. It displays the old repository and runner name from `.runner`, then requires the exact text `MOVE <old-runner-name>` before it stops the service or removes the registration. You need a removal token from the old repository and a registration token from the destination repository. The removal token is typed at a hidden prompt and passed briefly to GitHub's documented `config.sh remove --token` argument because that command has no stdin token interface. It may be visible to local processes during that short interval. The registration token is entered at `config.sh`'s interactive prompt. Neither is written to logs or files.
+
+The helper changes only the installation directory passed with `--directory`. It does not enumerate or remove other local runner installations. A failed transfer can leave that directory unregistered; re-register it with `register-runner.sh` or complete `config.sh` manually in that directory.
+
+## Verify state
+
+```bash
+systemctl list-units 'actions.runner.*.service' --all
+systemctl status actions.runner.<owner>-<repository>.<name>.service --no-pager --full
+```
+
+Verify both local services and GitHub's repository runner list. A green local service does not by itself prove that GitHub has the intended repository, runner name, or labels.
