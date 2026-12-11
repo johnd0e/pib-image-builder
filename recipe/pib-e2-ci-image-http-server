@@ -132,7 +132,7 @@ def make_os_list(run_id: str, images: dict[str, Path], base_url: str, raw_identi
             date = datetime.fromisoformat(provenance["completed_at"].replace("Z", "+00:00")).date().isoformat()
         except (ValueError, KeyError) as error:
             fail(f"build provenance has no valid completion date for {variant}: {error}")
-        devices = ["pi4", "pi5"] if variant.startswith("pib4") else ["pi5"]
+        devices = ["pi4-64bit"] if variant.startswith("pib4") else ["pi5-64bit"]
         url_root = f"{base_url}/v/{run_id}"
         profile_name = "Smart Chats" if provenance.get("smart_chats") == "enabled" else "Direct LLM"
         device_name = device_names.get(variant, variant)
@@ -152,7 +152,7 @@ def make_os_list(run_id: str, images: dict[str, Path], base_url: str, raw_identi
             "image_download_size": artifact["size_bytes"],
             "image_download_sha256": artifact["sha256"],
             "devices": devices,
-            "init_format": "systemd",
+            "init_format": "cloudinit-rpi",
             "architecture": "armv8",
         })
     return {"os_list": items}

@@ -6,7 +6,10 @@ python3 - "$repo_root/recipe/pib-e2-ci-image-http-server" <<'PY'
 import copy
 import importlib.machinery
 import importlib.util
+import json
 import sys
+import tempfile
+from pathlib import Path
 
 script = sys.argv[1]
 loader = importlib.machinery.SourceFileLoader("imager", script)
@@ -23,9 +26,9 @@ old = {
         "image_download_size": 100,
         "extract_sha256": "b" * 64,
         "extract_size": 200,
-        "devices": ["pi5"],
+        "devices": ["pi5-64bit"],
         "architecture": "armv8",
-        "init_format": "systemd",
+        "init_format": "cloudinit-rpi",
         "name": "Old display name",
         "description": "Old display description",
     }]},
@@ -34,6 +37,26 @@ new = copy.deepcopy(old)
 new["os_list"]["os_list"][0]["name"] = "Updated display name"
 new["os_list"]["os_list"][0]["description"] = "Updated display description"
 assert module.same_candidate_identity(old, new), "display metadata refresh should be allowed for the same image"
+assert new["os_list"]["os_list"][0]["init_format"] == "cloudinit-rpi", "Trixie Imager entries must use Raspberry Pi cloud-init customisation"
+
+with tempfile.TemporaryDirectory() as temporary:
+    image = Path(temporary) / "pib-v0.7.20-pib5edu.img.zst"
+    image.write_bytes(b"compressed image")
+    Path(f"{image}.manifest.json").write_text(json.dumps({
+        "software_version": "v0.7.20",
+        "smart_chats": "enabled",
+        "completed_at": "2026-12-11T15:00:00Z",
+        "artifact": {"size_bytes": 100, "sha256": "a" * 64},
+    }), encoding="utf-8")
+    generated = module.make_os_list(
+        "20261211T150000Z-v0.7.20-12345",
+        {"pib5edu": image},
+        "http://192.168.1.78:8765",
+        {"pib5edu": ("b" * 64, 200)},
+    )
+    entry, = generated["os_list"]
+    assert entry["devices"] == ["pi5-64bit"]
+    assert entry["init_format"] == "cloudinit-rpi"
 
 for path, value in (
     (("files", "image.img.zst"), "/candidate/other/image.img.zst"),
@@ -42,7 +65,7 @@ for path, value in (
     (("os_list", "os_list", 0, "image_download_size"), 101),
     (("os_list", "os_list", 0, "extract_sha256"), "d" * 64),
     (("os_list", "os_list", 0, "extract_size"), 201),
-    (("os_list", "os_list", 0, "devices"), ["pi4"]),
+    (("os_list", "os_list", 0, "devices"), ["pi4-64bit"]),
     (("os_list", "os_list", 0, "architecture"), "armv7"),
 ):
     changed = copy.deepcopy(new)

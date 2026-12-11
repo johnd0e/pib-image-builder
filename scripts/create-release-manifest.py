@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a compact release asset for one or more verified image variants."""
+"""Create a Raspberry Pi Imager manifest for verified PIB image variants."""
 
 from __future__ import annotations
 
@@ -9,11 +9,18 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 RUN_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
-VARIANTS = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
+VARIANTS = {
+    "pib4advanced": ("Raspberry Pi 4 Advanced", "pi4-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_4.png"),
+    "pib4edu": ("Raspberry Pi 4 Edu", "pi4-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_4.png"),
+    "pib5advanced": ("Raspberry Pi 5 Advanced", "pi5-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_5.png"),
+    "pib5edu": ("Raspberry Pi 5 Edu", "pi5-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_5.png"),
+    "pib5museum": ("Raspberry Pi 5 Museum", "pi5-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_5.png"),
+}
 
 
 def fail(message: str) -> "NoReturn":
@@ -97,8 +104,18 @@ def main() -> None:
         fail("selected variants are not present in the immutable run lock")
 
     imager_base_url = os.environ.get("PIB_E2_IMAGER_BASE_URL", "").rstrip("/")
-    images = []
+    parsed_base = urlsplit(imager_base_url)
+    if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc:
+        fail("PIB_E2_IMAGER_BASE_URL must be an absolute HTTP(S) URL")
+
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    run_url = (os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+               + "/" + repository + "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", ""))
+    source_commits = {name: source.get("commit", "unknown") for name, source in lock.get("sources", {}).items()}
+    items = []
+    device_definitions = {}
     for variant in variants:
+        model_name, device_tag, icon = VARIANTS[variant]
         status_path = log_root / f"build-{variant}.status"
         try:
             status = dict(line.split("=", 1) for line in status_path.read_text(encoding="utf-8").splitlines() if "=" in line)
@@ -139,40 +156,53 @@ def main() -> None:
             fail(f"candidate checksum sidecar does not match {image.name}")
 
         raw_sha, raw_size = raw_image_identity(image, artifact)
-        image_entry = {
-            "variant": variant,
-            "file": image.name,
-            "compressed_size_bytes": image.stat().st_size,
-            "compressed_sha256": actual_sha,
-            "image_size_bytes": raw_size,
-            "image_sha256": raw_sha,
-            "build_preflight": "PASS",
-            "completed_at": provenance.get("completed_at"),
-        }
-        if imager_base_url:
-            image_entry["download_url"] = f"{imager_base_url}/v/{run_id}/{quote(image.name, safe='')}"
-        images.append(image_entry)
+        try:
+            release_date = datetime.fromisoformat(provenance["completed_at"].replace("Z", "+00:00")).date().isoformat()
+        except (ValueError, KeyError) as error:
+            fail(f"build provenance has no valid completion date for {variant}: {error}")
+        download_url = f"{imager_base_url}/v/{run_id}/{quote(image.name, safe='')}"
+        description = (
+            f"Prepared PIB system for {model_name}. Raspberry Pi Imager 2.x can apply supported first-boot settings "
+            "such as network, hostname, SSH and locale. Leave Imager username and password blank to keep the existing pib account. "
+            f"Build: {run_id}; workflow: {run_url}; preflight: PASS; source commits: "
+            + ", ".join(f"{name}={commit}" for name, commit in sorted(source_commits.items()))
+            + f"; compressed image SHA-256: {actual_sha}."
+        )
+        items.append({
+            "name": f"PIB — {model_name} — {version}",
+            "description": description,
+            "icon": icon,
+            "url": download_url,
+            "extract_size": raw_size,
+            "extract_sha256": raw_sha,
+            "image_download_size": image.stat().st_size,
+            "image_download_sha256": actual_sha,
+            "release_date": release_date,
+            "init_format": "cloudinit-rpi",
+            "devices": [device_tag],
+            "architecture": "armv8",
+        })
+        device_definitions.setdefault(device_tag, {
+            "name": model_name.rsplit(" ", 1)[0],
+            "description": "64-bit PIB-compatible Raspberry Pi model",
+            "icon": icon,
+            "tags": [device_tag],
+            "matching_type": "exclusive",
+            "architecture": "armv8",
+        })
 
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    run_url = (os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
-               + "/" + repository + "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", ""))
+    output = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pib-images-{run_id}.rpi-imager-manifest"
     document = {
-        "schema_version": 1,
-        "software_version": version,
-        "run_id": run_id,
-        "repository": repository,
-        "workflow_run": run_url,
-        "source_commits": {name: source.get("commit") for name, source in lock.get("sources", {}).items()},
-        "build_lock_sha256": sha256_file(lock_path),
-        "images": images,
-        "image_hosting": "Image files are hosted by the private-LAN Raspberry Pi Imager service; the release contains this manifest only.",
+        "imager": {
+            "url": "https://www.raspberrypi.com/software/",
+            "devices": list(device_definitions.values()),
+        },
+        "os_list": items,
     }
-    if imager_base_url:
-        document["imager_catalog_url"] = f"{imager_base_url}/os-list.json"
-    output = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pib-image-manifest-{run_id}.json"
-    output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    output.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"PIB_RELEASE_MANIFEST={output}")
-    print(f"PIB_RELEASE_MANIFEST_IMAGES={len(images)}")
+    print(f"PIB_RELEASE_MANIFEST_FORMAT=raspberry-pi-imager")
+    print(f"PIB_RELEASE_MANIFEST_IMAGES={len(items)}")
 
 
 if __name__ == "__main__":

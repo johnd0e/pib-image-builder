@@ -5,6 +5,14 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 workflow="$repo_root/.github/workflows/pib-image-builder.yml"
 grep -Fq 'python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"' "$workflow" \
   || { echo 'Workflow must invoke the Imager publisher with Python.' >&2; exit 1; }
+grep -Fq 'Create the Raspberry Pi Imager manifest' "$workflow" \
+  || { echo 'Workflow must publish the Imager-compatible release manifest.' >&2; exit 1; }
+grep -Fq 'init_format": "cloudinit-rpi"' "$repo_root/recipe/pib-e2-ci-image-http-server" \
+  || { echo 'LAN catalog must advertise Raspberry Pi Trixie cloud-init customisation.' >&2; exit 1; }
+grep -Fq 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware' "$repo_root/recipe/pib-e2-image-preflight" \
+  || { echo 'Image preflight must verify the cloudinit-rpi prerequisites.' >&2; exit 1; }
+grep -Fq 'After=local-fs.target cloud-init.target' "$repo_root/recipe/pib-e2-first-boot.service" \
+  || { echo 'PIB first boot must wait for Imager cloud-init customisation.' >&2; exit 1; }
 if grep -Fq 'bash "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish' "$workflow"; then
   echo 'Workflow must not invoke the Python Imager publisher with Bash.' >&2
   exit 1
@@ -67,37 +75,41 @@ GITHUB_SERVER_URL='https://github.com' \
 GITHUB_RUN_ID='987654321' \
 python3 "$repo_root/scripts/create-release-manifest.py" "$run_id" "$variant"
 
-manifest="$output_dir/pib-image-manifest-$run_id.json"
+manifest="$output_dir/pib-images-$run_id.rpi-imager-manifest"
 python3 - "$manifest" "$run_id" "$image_name" "$image_sha" "$raw_sha" <<'PY'
 import json, sys
 from pathlib import Path
 manifest_path, run_id, filename, compressed_sha, raw_sha = sys.argv[1:]
 manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-assert manifest["run_id"] == run_id
-assert manifest["imager_catalog_url"] == "http://192.168.1.78:8765/os-list.json"
-image, = manifest["images"]
-assert image["file"] == filename
-assert image["download_url"] == "http://192.168.1.78:8765/v/" + run_id + "/pib-image%20test%23.img.zst"
-assert image["compressed_sha256"] == compressed_sha
-assert image["image_sha256"] == raw_sha
+assert set(manifest) == {"imager", "os_list"}
+assert manifest["imager"]["url"] == "https://www.raspberrypi.com/software/"
+assert manifest["imager"]["devices"][0]["tags"] == ["pi5-64bit"]
+image, = manifest["os_list"]
+assert image["name"] == "PIB — Raspberry Pi 5 Edu — v0.7.20"
+assert image["url"] == "http://192.168.1.78:8765/v/" + run_id + "/pib-image%20test%23.img.zst"
+assert image["image_download_sha256"] == compressed_sha
+assert image["extract_sha256"] == raw_sha
+assert image["init_format"] == "cloudinit-rpi"
+assert image["devices"] == ["pi5-64bit"]
+assert "Leave Imager username and password blank" in image["description"]
+assert "preflight: PASS" in image["description"]
 PY
 
-python3 - "$temporary/manifest-without-links.json" <<'PY'
+python3 - "$temporary/manifest-without-links.rpi-imager-manifest" <<'PY'
 import json, sys
 from pathlib import Path
 Path(sys.argv[1]).write_text(json.dumps({
-    "repository": "johnd0e/pib-image-builder",
-    "software_version": "v0.7.20",
-    "images": [{"build_preflight": "PASS"}],
+    "imager": {"devices": []},
+    "os_list": [{"name": "PIB — v0.7.20", "description": "no link", "init_format": "cloudinit-rpi"}],
 }), encoding="utf-8")
 PY
 if GITHUB_REPOSITORY='johnd0e/pib-image-builder' GITHUB_TOKEN='test-token' \
-  python3 "$repo_root/scripts/publish-release-manifest.py" v0.7.20 "$temporary/manifest-without-links.json" >/dev/null 2>&1; then
-  echo 'Release manifest publisher accepted a manifest without image/catalog links.' >&2
+  python3 "$repo_root/scripts/publish-release-manifest.py" v0.7.20 "$temporary/manifest-without-links.rpi-imager-manifest" >/dev/null 2>&1; then
+  echo 'Release publisher accepted a manifest without verified image links.' >&2
   exit 1
 fi
 
-python3 - "$repo_root/scripts/publish-release-manifest.py" "$temporary/manifest-with-links.json" <<'PY'
+python3 - "$repo_root/scripts/publish-release-manifest.py" "$temporary/publisher-manifest.rpi-imager-manifest" <<'PY'
 import json
 import subprocess
 import sys
@@ -108,13 +120,17 @@ from urllib.parse import parse_qs, urlsplit
 
 publisher, manifest_path = sys.argv[1:]
 manifest = {
-    "repository": "johnd0e/pib-image-builder",
-    "software_version": "v0.7.20",
-    "images": [{
-        "build_preflight": "PASS",
-        "download_url": "http://192.168.1.78:8765/v/run/image.img.zst",
+    "imager": {"devices": [{"tags": ["pi5-64bit"]}]},
+    "os_list": [{
+        "name": "PIB — Raspberry Pi 5 Edu — v0.7.20",
+        "description": "preflight: PASS",
+        "init_format": "cloudinit-rpi",
+        "url": "http://192.168.1.78:8765/v/run/image.img.zst",
+        "image_download_size": 100,
+        "image_download_sha256": "a" * 64,
+        "extract_size": 200,
+        "extract_sha256": "b" * 64,
     }],
-    "imager_catalog_url": "http://192.168.1.78:8765/os-list.json",
 }
 Path(manifest_path).write_text(json.dumps(manifest), encoding="utf-8")
 requests = []
@@ -139,6 +155,11 @@ class Handler(BaseHTTPRequestHandler):
             "prerelease": False,
             "tag_name": "v0.7.20",
             "body": "Operator release notes must remain unchanged.",
+            "assets": [
+                {"id": 10, "name": "pib-images-v0.7.20-run-1-attempt-1.rpi-imager-manifest"},
+                {"id": 11, "name": "pib-image-manifest-v0.7.20-run-2-attempt-1.json"},
+                {"id": 12, "name": "user-notes.txt"},
+            ],
             "upload_url": f"http://127.0.0.1:{self.server.server_port}/uploads/123/assets{{?name,label}}",
         })
 
@@ -146,9 +167,18 @@ class Handler(BaseHTTPRequestHandler):
         requests.append(("POST", self.path))
         query = parse_qs(urlsplit(self.path).query)
         payload = self.rfile.read(int(self.headers["Content-Length"]))
-        assert query["name"] == ["pib-image-manifest-v0.7.20-run-987654321-attempt-1.json"]
+        assert query["name"] == ["pib-images-v0.7.20-run-987654321-attempt-1.rpi-imager-manifest"]
         assert json.loads(payload) == manifest
-        self.send_json(201, {"state": "uploaded", "size": len(payload), "browser_download_url": "https://github.com/asset"})
+        self.send_json(201, {"state": "uploaded", "size": len(payload), "id": 20, "browser_download_url": "https://github.com/asset"})
+
+    def do_DELETE(self):
+        requests.append(("DELETE", self.path))
+        assert self.path in {
+            "/repos/johnd0e/pib-image-builder/releases/assets/10",
+            "/repos/johnd0e/pib-image-builder/releases/assets/11",
+        }
+        self.send_response(204)
+        self.end_headers()
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -165,9 +195,12 @@ try:
     result = subprocess.run([sys.executable, publisher, "v0.7.20", manifest_path], env=env, text=True, capture_output=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PIB_RELEASE_MANIFEST_UPLOAD=PASS" in result.stdout
+    assert "PIB_OLD_GENERATED_MANIFEST_REMOVED" in result.stdout
     assert requests == [
         ("GET", "/repos/johnd0e/pib-image-builder/releases/tags/v0.7.20"),
-        ("POST", "/uploads/123/assets?name=pib-image-manifest-v0.7.20-run-987654321-attempt-1.json"),
+        ("POST", "/uploads/123/assets?name=pib-images-v0.7.20-run-987654321-attempt-1.rpi-imager-manifest"),
+        ("DELETE", "/repos/johnd0e/pib-image-builder/releases/assets/10"),
+        ("DELETE", "/repos/johnd0e/pib-image-builder/releases/assets/11"),
     ], requests
 finally:
     server.shutdown()
@@ -175,4 +208,4 @@ finally:
     thread.join()
 PY
 
-echo 'E2 release manifest link checks passed.'
+echo 'E2 Raspberry Pi Imager release manifest checks passed.'

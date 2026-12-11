@@ -131,7 +131,7 @@ jobs:
           set -euo pipefail
           curl --fail --silent --show-error http://127.0.0.1:8765/healthz
           python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"
-      - name: Create the compact release manifest
+      - name: Create the Raspberry Pi Imager manifest
         id: manifest
         env:
           PIB_RUN_ID: ${{ steps.image.outputs.run_id }}
@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/create-release-manifest.py "$PIB_RUN_ID" "$PIB_VARIANT"
-          printf 'path=%s\n' "$RUNNER_TEMP/pib-image-manifest-$PIB_RUN_ID.json" >>"$GITHUB_OUTPUT"
+          printf 'path=%s\n' "$RUNNER_TEMP/pib-images-$PIB_RUN_ID.rpi-imager-manifest" >>"$GITHUB_OUTPUT"
       - name: Upload manifest to the existing release without editing its description
         if: github.event_name == 'release' || inputs.publish_manifest
         env:

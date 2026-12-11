@@ -1,7 +1,7 @@
 [Unit]
 Description=Prepare the PIB E2 full profile on first boot
-After=local-fs.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service
-Wants=docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service
+After=local-fs.target cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service
+Wants=cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service
 ConditionPathExists=!/var/lib/pib-e2-image/firstboot-complete
 
 [Service]
