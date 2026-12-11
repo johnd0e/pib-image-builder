@@ -17,6 +17,8 @@ The Actions runner registration scripts support Linux x86-64 and ARM64. The **PI
 
 The workflow uses a dedicated label (`pib-e2-image-builder`) so it does not consume the existing `pib-image` runner registration. The second runner must use a separate installation directory and separate systemd unit. Never configure a second runner into the existing runner directory. The cloned repository supplies the recipe in `$GITHUB_WORKSPACE/recipe`; prepared run inputs and the guarded wrapper remain on the host's NVMe.
 
+When a repository update changes the installed root-owned CI wrapper or lock validator, refresh those two managed files with [`scripts/update-pib-e2-host-helpers.sh`](scripts/update-pib-e2-host-helpers.sh) as documented in [the host setup guide](docs/host-setup.md#refresh-the-installed-ci-helpers). This avoids carrying an older privileged helper across workflow updates.
+
 ## Add a second runner
 
 On the compatible Linux host, as the account that will own the runner:

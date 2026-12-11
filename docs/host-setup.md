@@ -23,6 +23,16 @@ The runner account must be the existing `pib` account for the current recipe, an
 5. Add or verify the repository's `pib-image-builder` Actions environment and restrict release publishing to trusted maintainers. Do not use the runner for pull-request jobs from untrusted branches.
 6. Publish a controlled stable release tag only after the prepared run with that matching software version is available on the host. For a test with an already existing release, use manual dispatch and leave `publish_manifest` disabled until the candidate is verified.
 
+## Refresh the installed CI helpers
+
+When a repository update changes the guarded host wrapper or its build-lock validator, refresh only those root-owned files from the checked-out version:
+
+```bash
+sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID
+```
+
+Use the PARTUUID of the currently mounted NVMe root. The helper verifies the ARM64 host, root device, recorded PARTUUID, source files, installed ownership/modes, and syntax before atomically replacing the two managed files under `/usr/local/sbin`. It does not change run inputs, image artifacts, runner credentials, or sudoers policy. Review its output for `PIB_HOST_HELPERS_UPDATE=PASS` before dispatching a workflow.
+
 ## Limits and failure handling
 
 This setup is not a clean-host installer for all PIB dependencies yet. It registers a GitHub runner and describes the required build host. The versioned PIB bootstrap and recipe must provision the actual build environment first. Never run two image builds concurrently against one prepared-run store unless the build wrapper's lock has been verified to serialize them.

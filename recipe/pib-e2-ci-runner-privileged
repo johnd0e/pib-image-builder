@@ -21,9 +21,17 @@ case "$action" in
     esac
     ;;
   status|tail)
-    [[ $# == 2 ]] || usage
+    [[ $# == 2 || $# == 3 ]] || usage
     run_id=$2
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    if [[ "$action" == status ]]; then
+      selection_name=${3:-all}
+      case "$selection_name" in
+        all) selection=(--all) ;;
+        pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) selection=(--variant "$selection_name") ;;
+        *) usage ;;
+      esac
+    fi
     ;;
   *) usage ;;
 esac
@@ -65,6 +73,8 @@ if lock.get("run_id") != run_id:
     raise SystemExit("build-lock run ID does not match the requested run")
 if action == "start" and selected != "all" and selected not in lock.get("variants", []):
     raise SystemExit("requested variant is not present in the prepared run")
+if action == "status" and selected != "all" and selected not in lock.get("variants", []):
+    raise SystemExit("requested variant is not present in the prepared run")
 PY
 if [[ "$action" == start ]]; then
   # Hash all multi-gigabyte inputs once at launch. Status polling must stay cheap.
@@ -101,13 +111,41 @@ case "$action" in
     ;;
   status)
     if [[ -s "$status_file" ]]; then
-      rc="$(<"$status_file")"
+      rc="$(head -n 1 "$status_file")"
       [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
-      if [[ "$rc" == 0 ]]; then echo PASS; else echo "FAIL:$rc"; fi
+      if [[ "$rc" != 0 ]]; then echo "FAIL:$rc"; exit 0; fi
     elif tmux has-session -t "=$session" 2>/dev/null; then
       active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
       [[ "$active_run" == "$run_id" ]] || die "another build session is active: ${active_run:-unknown run}"
       echo RUNNING
+      exit 0
+    fi
+    if [[ -s "$logs_dir/matrix.status" ]] \
+      && grep -qx 'result=PASS' "$logs_dir/matrix.status" \
+      && grep -Fxq "run_id=$run_id" "$logs_dir/matrix.status"; then
+      if [[ "$selection_name" == all ]]; then
+        mapfile -t required_variants < <(python3 - "$lock_file" <<'PY'
+import json, sys
+print(*json.load(open(sys.argv[1], encoding="utf-8"))["variants"], sep="\n")
+PY
+)
+      else
+        required_variants=("$selection_name")
+      fi
+      complete=true
+      for variant in "${required_variants[@]}"; do
+        variant_status="$logs_dir/build-$variant.status"
+        if [[ ! -s "$variant_status" ]] \
+          || ! grep -qx 'result=PASS' "$variant_status" \
+          || ! grep -Fxq "run_id=$run_id" "$variant_status" \
+          || ! grep -Fxq "variant=$variant" "$variant_status" \
+          || ! grep -qx 'preflight=PASS' "$variant_status" \
+          || ! grep -Fxq "variant=$variant result=PASS" "$logs_dir/matrix.status"; then
+          complete=false
+          break
+        fi
+      done
+      if [[ "$complete" == true ]]; then echo PASS; else echo NOT_STARTED; fi
     else
       echo NOT_STARTED
     fi

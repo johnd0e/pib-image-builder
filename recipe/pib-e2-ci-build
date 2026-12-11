@@ -39,7 +39,7 @@ logs="$logs_root/$run_id"
 printf 'Build log: %s/matrix.log\n' "$logs"
 
 runner="${PIB_E2_CI_RUNNER:-/usr/local/sbin/pib-e2-ci-runner-privileged}"
-if ! state="$(sudo -n "$runner" status "$run_id")"; then
+if ! state="$(sudo -n "$runner" status "$run_id" "$2")"; then
   echo 'CI runner could not determine the selected run status; refusing to start a duplicate build.' >&2
   exit 1
 fi
@@ -60,7 +60,7 @@ case "$state" in
     ;;
 esac
 while :; do
-  if ! state="$(sudo -n "$runner" status "$run_id")"; then
+  if ! state="$(sudo -n "$runner" status "$run_id" "$2")"; then
     echo 'CI runner returned an invalid status; preserving its output above.' >&2
     exit 1
   fi

@@ -32,7 +32,7 @@ jobs:
       - name: Check shell and Python syntax
         run: |
           set -euo pipefail
-          bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/bootstrap-pib-e2-host.sh
+          bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/bootstrap-pib-e2-host.sh scripts/update-pib-e2-host-helpers.sh
           python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py
       - name: Run E2 recipe checks
         run: |
