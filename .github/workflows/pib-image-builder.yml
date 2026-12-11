@@ -104,7 +104,7 @@ jobs:
               prepare_args+=(--variant "$PIB_VARIANT")
             fi
             set +e
-            ./scripts/prepare-run.sh "${prepare_args[@]}" 2>&1 | tee "$prepare_log"
+            bash ./scripts/prepare-run.sh "${prepare_args[@]}" 2>&1 | tee "$prepare_log"
             prepare_exit=${PIPESTATUS[0]}
             set -e
             if [[ "$prepare_exit" != 0 ]]; then
