@@ -9,7 +9,9 @@ Reproducible, on-demand Raspberry Pi image builds on a self-hosted Linux runner.
 - Leaves the release title and description untouched. The manifest records the image filename, compressed size and SHA-256, extracted image size and SHA-256, variant, source revisions, build run, and checks.
 - Allows an operator to start a build for any supported variant or `all` from **Actions → PIB image builder → Run workflow**.
 
-GitHub Releases cannot host the full multi-gigabyte image used here. The manifest therefore names the image file and records its integrity metadata; it does not pretend the image itself is downloadable from GitHub. A separate image host can be added later without changing the build record format.
+GitHub Releases cannot host the full multi-gigabyte image used here. The release manifest therefore names the image file and records its integrity metadata; it does not make the image downloadable from GitHub. The build host also runs a separate, always-on private-LAN HTTP service for Raspberry Pi Imager. After a build, an operator can publish a verified candidate to that service; the GitHub release workflow does not publish to the LAN service automatically. See [the host guide](docs/host-setup.md#always-on-imager-lan-service).
+
+The release manifest includes compressed and extracted image sizes and SHA-256 values. If an older candidate's provenance lacks the extracted-image identity, manifest creation streams the image through `zstd` to calculate it; it does not load the full image into memory. The compressed image is independently checked against its build status and checksum sidecar.
 
 ## Host requirements
 
@@ -30,7 +32,7 @@ On the compatible Linux host, as the account that will own the runner:
   --labels pib-e2-image-builder
 ```
 
-The script downloads the official runner for the host architecture, checks its published SHA-256, and prompts GitHub's `config.sh` interactively for the short-lived registration token. It never accepts a token as a command-line argument. It creates a new runner directory and systemd service without removing or changing any other runner.
+The script downloads the official runner for the host architecture, checks its published SHA-256, and prompts GitHub's `config.sh` interactively for the short-lived registration token. In the target repository, open **Settings → Actions → Runners → New self-hosted runner** and select **Linux → ARM64** to follow the matching setup instructions. Use the temporary token shown for that repository only at the prompt; do not paste it into chat or a command. The script never accepts a token as a command-line argument. It creates a new runner directory and systemd service without removing or changing any other runner.
 
 ## Move an existing runner
 

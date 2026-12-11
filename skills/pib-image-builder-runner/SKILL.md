@@ -14,6 +14,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 ## Interactive operation
 
 - Use one visible terminal for each related registration/transfer sequence. Preserve complete output and pause on failure.
+- To obtain a registration token, open the target repository's **Settings → Actions → Runners → New self-hosted runner** page and choose the matching Linux architecture. Enter the temporary token only at the script's interactive prompt; do not paste it into chat, files, or command arguments.
 - Ask the operator only when a real token, password or confirmation prompt is present. Do not request that they paste tokens into chat.
 - The registration token is entered only at the runner's interactive prompt. The removal token is read without echo and must be passed briefly through GitHub's documented `config.sh remove --token` option; warn that local processes may see it during the short removal step. Never save either token in files, logs or chat.
 - Before adding a runner, verify the target directory is new and distinct from other runner directories. Before transfer, verify the displayed `.runner` identity and require the helper's exact confirmation.
@@ -24,8 +25,14 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 - Release builds are triggered by a published stable `vX.Y.Z` release. The current release selection builds `pib5edu`; manual dispatch may select any prepared variant or `all`.
 - Confirm the immutable prepared run version matches the release tag. The self-hosted job must run only on a trusted tag/release or an authorized manual dispatch; never route untrusted pull requests to this host.
 - Verify the build/preflight pass, the manifest's image filename/size/SHA-256 and source commits, and the uploaded release asset.
+- For older candidate provenance without extracted-image SHA-256/size fields, manifest creation streams the compressed image through `zstd` and calculates those fields; verify its `RAW_IDENTITY_RECONSTRUCT_PASS` log line.
 - The workflow uploads a JSON asset and never patches the release title or body. Confirm the existing release description is unchanged.
 - A manifest records the image identity; it does not host or download the large image. Report this distinction plainly.
+
+## Imager LAN service
+
+- Host bootstrap enables the always-on `pib-e2-image-http.service` on TCP port `8765`. It serves Raspberry Pi Imager catalogs and verified candidate images to private-LAN clients; it does not require the GitHub release workflow to remain running.
+- Publishing a candidate to the LAN catalog is an explicit host command (`pib-e2-ci-image-http-server publish RUN_ID VARIANT_OR_ALL`), not part of the current GitHub release workflow. The service has no client authentication; keep it on a trusted LAN and do not expose the port publicly.
 
 ## Failure handling
 

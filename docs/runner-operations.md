@@ -4,7 +4,7 @@
 
 Use `scripts/register-runner.sh` from the directory you cloned this repository into. Run it as the non-root Linux account that will own and run the service. Supply the repository URL, a unique runner name, and a dedicated label. Choose a directory different from every existing runner installation.
 
-The runner token is short-lived and entered only when GitHub's configuration script prompts. The helper does not take a token parameter. After service installation, verify the exact runner name and custom label in GitHub Settings → Actions → Runners and verify the corresponding systemd unit is active.
+The runner token is short-lived and entered only when GitHub's configuration script prompts. In the destination repository, open **Settings → Actions → Runners → New self-hosted runner** and select the matching Linux architecture (ARM64 for the current build host) to view the correct runner setup instructions and token. Enter the repository's temporary token at the prompt; do not paste it into chat or a command. The helper does not take a token parameter. After service installation, verify the exact runner name and custom label in GitHub Settings → Actions → Runners and verify the corresponding systemd unit is active.
 
 ## Transfer an existing runner
 
