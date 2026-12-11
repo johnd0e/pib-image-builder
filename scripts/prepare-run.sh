@@ -8,6 +8,7 @@ Usage:
   scripts/prepare-run.sh prepare --ci --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
   scripts/prepare-run.sh resume RUN_ID
   scripts/prepare-run.sh fork RUN_ID
+  scripts/prepare-run.sh fork --ci RUN_ID
   scripts/prepare-run.sh build RUN_ID [--variant NAME | --all]
 
 Run as the `pib` account from a checkout of this repository on the prepared
@@ -60,8 +61,14 @@ case "$operation" in
     [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'supply an explicit release version with --version'
     [[ ${#variant_args[@]} -gt 0 ]] || variant_args=(--variant pib5edu)
     ;;
-  resume|fork)
+  resume)
     (($# == 1)) || { usage >&2; die "$operation requires exactly one RUN_ID"; }
+    run_id=$1
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
+    ;;
+  fork)
+    if [[ "${1:-}" == --ci ]]; then ci_mode=1; shift; fi
+    (($# == 1)) || { usage >&2; die 'fork requires exactly one RUN_ID'; }
     run_id=$1
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
     ;;
@@ -78,8 +85,8 @@ case "$operation" in
     ;;
   *) usage >&2; die "unknown operation: $operation" ;;
 esac
-if ((ci_mode)) && [[ "$operation" != prepare ]]; then
-  die '--ci is supported only with prepare'
+if ((ci_mode)) && [[ "$operation" != prepare && "$operation" != fork ]]; then
+  die '--ci is supported only with prepare or fork'
 fi
 
 lock_file="$stage_root/.recipe-stage.lock"
@@ -133,6 +140,12 @@ case "$operation" in
     exec bash "$recipe_target/pib-e2-prepare-inputs" --version "$version" "${variant_args[@]}"
     ;;
   resume) exec bash "$recipe_target/pib-e2-prepare-inputs" --resume "$run_id" ;;
-  fork) exec bash "$recipe_target/pib-e2-fork-prepared-run" --from "$run_id" ;;
+  fork)
+    if ((ci_mode)); then
+      exec bash "$recipe_target/pib-e2-fork-prepared-run" --worker --from "$run_id"
+    fi
+    exec bash "$recipe_target/pib-e2-fork-prepared-run" --from "$run_id"
+    ;;
   build) exec bash "$recipe_target/pib-e2-run-locked-variants" "$runs_root/$run_id/build-lock.json" "${build_args[@]}" ;;
 esac
+
