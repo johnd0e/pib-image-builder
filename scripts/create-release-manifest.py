@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -34,6 +35,33 @@ def sha256_file(path: Path) -> str:
         while chunk := stream.read(8 * 1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def raw_image_identity(image: Path, artifact: dict) -> tuple[str, int]:
+    raw_sha = artifact.get("extract_sha256")
+    raw_size = artifact.get("extract_size_bytes")
+    if isinstance(raw_size, int) and raw_size > 0 and isinstance(raw_sha, str) and re.fullmatch(r"[0-9a-f]{64}", raw_sha):
+        return raw_sha, raw_size
+
+    print(f"RAW_IDENTITY_RECONSTRUCT_START image={image.name}", flush=True)
+    try:
+        process = subprocess.Popen(["zstd", "-d", "-c", str(image)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as error:
+        fail(f"could not start zstd to derive extracted image identity: {error}")
+    digest = hashlib.sha256()
+    size = 0
+    assert process.stdout is not None
+    while block := process.stdout.read(8 * 1024 * 1024):
+        digest.update(block)
+        size += len(block)
+    process.stdout.close()
+    stderr = process.stderr.read() if process.stderr else b""
+    code = process.wait()
+    if code != 0 or size <= 0:
+        fail(f"zstd extraction failed while deriving image identity for {image.name}: {stderr.decode(errors='replace')[-1000:]}")
+    raw_sha = digest.hexdigest()
+    print(f"RAW_IDENTITY_RECONSTRUCT_PASS image={image.name} bytes={size} sha256={raw_sha}", flush=True)
+    return raw_sha, size
 
 
 def main() -> None:
@@ -108,10 +136,7 @@ def main() -> None:
         if sidecar_sha != actual_sha:
             fail(f"candidate checksum sidecar does not match {image.name}")
 
-        raw_sha = artifact.get("extract_sha256")
-        raw_size = artifact.get("extract_size_bytes")
-        if not isinstance(raw_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", raw_sha) or not isinstance(raw_size, int) or raw_size <= 0:
-            fail(f"raw image identity is missing from provenance for {variant}")
+        raw_sha, raw_size = raw_image_identity(image, artifact)
         images.append({
             "variant": variant,
             "file": image.name,
