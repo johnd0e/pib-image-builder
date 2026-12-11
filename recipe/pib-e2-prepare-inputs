@@ -178,7 +178,7 @@ while :; do
       printf 'result=PASS\nrun_id=%s\nstate=prepared\nupdated_at=%s\n' \
         "$run_id" "$(date -Is)" >"$status"
       status_written=1
-      echo 'E2_INPUT_PREPARATION_PASS'
+      echo "E2_INPUT_PREPARATION_PASS run_id=$run_id"
       exit 0 ;;
     *) die "unsupported build-lock state: $state" ;;
   esac

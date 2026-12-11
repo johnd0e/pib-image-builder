@@ -5,13 +5,15 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/prepare-run.sh prepare --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
+  scripts/prepare-run.sh prepare --ci --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
   scripts/prepare-run.sh resume RUN_ID
   scripts/prepare-run.sh fork RUN_ID
   scripts/prepare-run.sh build RUN_ID [--variant NAME | --all]
 
 Run as the `pib` account from a checkout of this repository on the prepared
 ARM64 PIB build host. The checked-out recipe is staged atomically before the
-selected immutable-run operation is started in its visible tmux session.
+selected immutable-run operation starts. Interactive preparation attaches to
+tmux; `--ci` runs the preparation worker in the calling job for streamed logs.
 EOF
 }
 die() { printf 'PIB run preparation refused: %s\n' "$*" >&2; exit 1; }
@@ -38,12 +40,14 @@ shift
 
 version=''
 run_id=''
+ci_mode=0
 variant_args=()
 build_args=()
 case "$operation" in
   prepare)
     while (($#)); do
       case "$1" in
+        --ci) ci_mode=1; shift ;;
         --version) (($# >= 2)) || die '--version requires vX.Y.Z'; version=$2; shift 2 ;;
         --variant|--all)
           variant_args+=("$1")
@@ -74,6 +78,9 @@ case "$operation" in
     ;;
   *) usage >&2; die "unknown operation: $operation" ;;
 esac
+if ((ci_mode)) && [[ "$operation" != prepare ]]; then
+  die '--ci is supported only with prepare'
+fi
 
 lock_file="$stage_root/.recipe-stage.lock"
 exec 9>"$lock_file"
@@ -119,7 +126,12 @@ exec 9>&-
 printf 'RECIPE_STAGE=PASS source=%s target=%s\n' "$recipe_source" "$recipe_target"
 
 case "$operation" in
-  prepare) exec bash "$recipe_target/pib-e2-prepare-inputs" --version "$version" "${variant_args[@]}" ;;
+  prepare)
+    if ((ci_mode)); then
+      exec bash "$recipe_target/pib-e2-prepare-inputs" --worker --version "$version" "${variant_args[@]}"
+    fi
+    exec bash "$recipe_target/pib-e2-prepare-inputs" --version "$version" "${variant_args[@]}"
+    ;;
   resume) exec bash "$recipe_target/pib-e2-prepare-inputs" --resume "$run_id" ;;
   fork) exec bash "$recipe_target/pib-e2-fork-prepared-run" --from "$run_id" ;;
   build) exec bash "$recipe_target/pib-e2-run-locked-variants" "$runs_root/$run_id/build-lock.json" "${build_args[@]}" ;;

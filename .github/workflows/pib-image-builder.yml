@@ -7,11 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Prepared immutable run ID on the build host
-        required: true
+        description: Existing prepared immutable run ID (leave empty to prepare inputs from a version)
+        required: false
+        type: string
+      version:
+        description: Release version to prepare and build when run_id is empty
+        required: false
         type: string
       variant:
-        description: One variant in that prepared run, or all variants
+        description: Variant to build from the selected run or newly prepared version
         required: true
         type: choice
         default: pib5edu
@@ -33,7 +37,7 @@ jobs:
       - name: Check shell and Python syntax
         run: |
           set -euo pipefail
-          bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/bootstrap-pib-e2-host.sh scripts/update-pib-e2-host-helpers.sh
+          bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/bootstrap-pib-e2-host.sh scripts/update-pib-e2-host-helpers.sh
           python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py
       - name: Run E2 recipe checks
         run: |
@@ -55,19 +59,66 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
-      - name: Build and verify requested image selection
+      - name: Resolve requested image build
+        id: request
+        env:
+          PIB_EVENT_NAME: ${{ github.event_name }}
+          PIB_RELEASE_TAG: ${{ github.event.release.tag_name || '' }}
+          PIB_INPUT_RUN_ID: ${{ inputs.run_id || '' }}
+          PIB_INPUT_VERSION: ${{ inputs.version || '' }}
+          PIB_INPUT_VARIANT: ${{ inputs.variant || '' }}
+        run: |
+          set -euo pipefail
+          bash scripts/resolve-build-request.sh \
+            "$PIB_EVENT_NAME" "$PIB_RELEASE_TAG" "$PIB_INPUT_RUN_ID" \
+            "$PIB_INPUT_VERSION" "$PIB_INPUT_VARIANT" | tee -a "$GITHUB_OUTPUT"
+      - name: Prepare inputs when needed, then build and verify the image
         id: image
         env:
           PIB_E2_RECIPE_DIR: ${{ github.workspace }}/recipe
-          PIB_SELECTOR: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.run_id }}
-          PIB_VARIANT: ${{ github.event_name == 'release' && 'pib5edu' || inputs.variant }}
+          PIB_RUN_ID: ${{ steps.request.outputs.run_id }}
+          PIB_VERSION: ${{ steps.request.outputs.version }}
+          PIB_VARIANT: ${{ steps.request.outputs.variant }}
+          PIB_PREPARE: ${{ steps.request.outputs.prepare }}
+          PIB_RELEASE_BUILD: ${{ steps.request.outputs.release }}
+          RUNNER_TEMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          ./scripts/build-image.sh "$PIB_SELECTOR" "$PIB_VARIANT"
-          if [[ "$PIB_SELECTOR" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            run_id="$(bash "$PIB_E2_RECIPE_DIR/pib-e2-resolve-release-run" "$PIB_SELECTOR")"
-          else
-            run_id="$PIB_SELECTOR"
+          run_id="$PIB_RUN_ID"
+          mark_release=false
+          if [[ "$PIB_RELEASE_BUILD" == true && -z "$run_id" ]]; then
+            release_marker="/home/pib/e2-stage/releases/$PIB_VERSION.run"
+            if [[ -e "$release_marker" ]]; then
+              run_id="$(bash "$PIB_E2_RECIPE_DIR/pib-e2-resolve-release-run" "$PIB_VERSION")"
+              PIB_PREPARE=false
+            else
+              mark_release=true
+            fi
+          fi
+          if [[ "$PIB_PREPARE" == true ]]; then
+            prepare_log="$RUNNER_TEMP/pib-image-prepare-$GITHUB_RUN_ID.log"
+            prepare_args=(prepare --ci --version "$PIB_VERSION")
+            if [[ "$PIB_VARIANT" == all ]]; then
+              prepare_args+=(--all)
+            else
+              prepare_args+=(--variant "$PIB_VARIANT")
+            fi
+            set +e
+            ./scripts/prepare-run.sh "${prepare_args[@]}" 2>&1 | tee "$prepare_log"
+            prepare_exit=${PIPESTATUS[0]}
+            set -e
+            if [[ "$prepare_exit" != 0 ]]; then
+              echo "Input preparation failed with exit $prepare_exit; log: $prepare_log" >&2
+              exit "$prepare_exit"
+            fi
+            mapfile -t ready_lines < <(grep -E '^E2_INPUT_PREPARATION_PASS run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$' "$prepare_log")
+            [[ "${#ready_lines[@]}" == 1 ]] || { echo 'Preparation did not report exactly one prepared run ID.' >&2; exit 1; }
+            run_id="${ready_lines[0]#E2_INPUT_PREPARATION_PASS run_id=}"
+          fi
+          [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || { echo 'Resolved run ID is malformed.' >&2; exit 1; }
+          ./scripts/build-image.sh "$run_id" "$PIB_VARIANT"
+          if [[ "$mark_release" == true ]]; then
+            bash "$PIB_E2_RECIPE_DIR/pib-e2-mark-release-ready" "$run_id"
           fi
           printf 'run_id=%s\n' "$run_id" >>"$GITHUB_OUTPUT"
       - name: Publish verified image to the always-on Imager LAN catalog
@@ -75,7 +126,7 @@ jobs:
         env:
           PIB_E2_RECIPE_DIR: ${{ github.workspace }}/recipe
           PIB_RUN_ID: ${{ steps.image.outputs.run_id }}
-          PIB_VARIANT: ${{ github.event_name == 'release' && 'pib5edu' || inputs.variant }}
+          PIB_VARIANT: ${{ steps.request.outputs.variant }}
         run: |
           set -euo pipefail
           curl --fail --silent --show-error http://127.0.0.1:8765/healthz
@@ -84,7 +135,7 @@ jobs:
         id: manifest
         env:
           PIB_RUN_ID: ${{ steps.image.outputs.run_id }}
-          PIB_VARIANT: ${{ github.event_name == 'release' && 'pib5edu' || inputs.variant }}
+          PIB_VARIANT: ${{ steps.request.outputs.variant }}
           PIB_E2_IMAGER_BASE_URL: ${{ steps.imager.outputs.base_url }}
           RUNNER_TEMP: ${{ runner.temp }}
           GITHUB_REPOSITORY: ${{ github.repository }}
