@@ -23,11 +23,31 @@ The runner account must be the existing `pib` account for the current recipe, an
 5. Add or verify the repository's `pib-image-builder` Actions environment and restrict release publishing to trusted maintainers. Do not use the runner for pull-request jobs from untrusted branches.
 6. Publish a controlled stable release tag only after the prepared run with that matching software version is available on the host. For a test with an already existing release, use manual dispatch and leave `publish_manifest` disabled until the candidate is verified.
 
+## Prepare, resume, fork, or build an immutable run
+
+Run the public repository's operator entry point from its checkout on the build host as user `pib`. It refreshes `/home/pib/e2-stage/recipe` from this checkout atomically, refuses to replace it while a known E2 tmux build/preparation session is active, and then attaches to the selected operation's tmux session:
+
+```bash
+bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib5edu
+bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib5advanced
+bash scripts/prepare-run.sh resume RUN_ID
+bash scripts/prepare-run.sh fork RUN_ID
+bash scripts/prepare-run.sh build RUN_ID --variant pib5edu
+```
+
+`prepare` defaults to `pib5edu` if no variant is supplied; use `--all` to prepare all supported variants, or add `--direct-llm` to select that frozen profile. For a stable release, prepare a run containing `pib5edu`, wait for `E2_INPUT_PREPARATION_PASS`, then mark it for release with:
+
+```bash
+bash /home/pib/e2-stage/recipe/pib-e2-mark-release-ready RUN_ID
+```
+
+The marker is immutable per version: the helper refuses to replace an existing release selection with another run. A release must have a matching prepared run and marker before publishing the GitHub Release. Use `resume` for an incomplete preparation and `fork` only to retry a prepared run with a changed build recipe.
+
 ## Always-on Imager LAN service
 
 The host bootstrap enables `pib-e2-image-http.service` at boot and starts it immediately. It listens on TCP port `8765`; `/healthz` is a health probe and `/os-list.json` is the current Raspberry Pi Imager catalog. The service serves only requests from private IP addresses and reads verified candidate files from the build host. It has no client authentication, so keep the port on a trusted LAN and do not expose or forward it to the public Internet.
 
-The GitHub release workflow does not publish a candidate to this service. After a successful build, publish a selected variant as the `pib` account:
+Every successful workflow build first checks this local service and publishes the verified candidate to its catalog. The resulting direct LAN download URL and the catalog URL are written into the JSON manifest. Stable release builds do this for `pib5edu`; manual dispatch does it for the selected variant or `all`. To publish manually outside Actions, use:
 
 ```bash
 sudo -u pib -- /usr/bin/python3 /home/pib/e2-stage/recipe/pib-e2-ci-image-http-server publish RUN_ID pib5edu

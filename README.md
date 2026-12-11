@@ -9,7 +9,7 @@ Reproducible, on-demand Raspberry Pi image builds on a self-hosted Linux runner.
 - Leaves the release title and description untouched. The manifest records the image filename, compressed size and SHA-256, extracted image size and SHA-256, variant, source revisions, build run, and checks.
 - Allows an operator to start a build for any supported variant or `all` from **Actions → PIB image builder → Run workflow**.
 
-GitHub Releases cannot host the full multi-gigabyte image used here. The release manifest therefore names the image file and records its integrity metadata; it does not make the image downloadable from GitHub. The build host also runs a separate, always-on private-LAN HTTP service for Raspberry Pi Imager. After a build, an operator can publish a verified candidate to that service; the GitHub release workflow does not publish to the LAN service automatically. See [the host guide](docs/host-setup.md#always-on-imager-lan-service).
+GitHub Releases cannot host the full multi-gigabyte image used here. The release manifest names each image file, records its integrity metadata, and includes a direct download URL plus catalog URL from the private-LAN Imager service. These links work only on the build host's LAN; the manifest does not make the image publicly downloadable from GitHub. The service stays active independently of GitHub Actions. See [the host guide](docs/host-setup.md#always-on-imager-lan-service).
 
 The release manifest includes compressed and extracted image sizes and SHA-256 values. If an older candidate's provenance lacks the extracted-image identity, manifest creation streams the image through `zstd` to calculate it; it does not load the full image into memory. The compressed image is independently checked against its build status and checksum sidecar.
 
@@ -50,9 +50,11 @@ This is a destructive registration change: it stops and uninstalls that director
 
 ## Release workflow
 
-Create a GitHub Release with a stable `vX.Y.Z` tag. Publishing the release triggers the build. The workflow currently selects `pib5edu` for this release path. Its runner calls the checked-out recipe at `$GITHUB_WORKSPACE/recipe/pib-e2-ci-build`, validates the resulting candidate and uploads a single `pib-image-manifest-*.json` asset. It makes no release-edit API call, so existing release notes are preserved exactly.
+Pull requests run the GitHub-hosted validation job only; image builds remain limited to stable published releases and manual dispatch on the default branch.
 
-Manual dispatch accepts a prepared run ID and any variant in that run (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). The optional manifest upload targets an already-existing release; dispatch does not create a release or rewrite its description.
+Create a GitHub Release with a stable `vX.Y.Z` tag after preparing and marking the matching immutable run on the build host. Publishing the release triggers the build. The workflow currently selects `pib5edu` for this release path. Its runner calls the checked-out recipe at `$GITHUB_WORKSPACE/recipe/pib-e2-ci-build`, validates and publishes the candidate to the Imager LAN catalog, writes the resulting LAN download link into the manifest, and uploads a single `pib-image-manifest-*.json` asset. It makes no release-edit API call, so existing release notes are preserved exactly.
+
+Manual dispatch accepts a prepared run ID and any variant in that run (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets a manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description.
 
 The one-variant release default is a deliberate current setting. The manifest schema and workflow support multiple variants in one build record, so the release selector can expand later without introducing one manifest per variant.
 

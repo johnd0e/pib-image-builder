@@ -55,8 +55,17 @@ def main() -> None:
     # The release tag is checked below, after loading the release object.
     if manifest.get("repository") != repo:
         fail("manifest repository does not match the workflow target")
-    if not manifest.get("images") or any(item.get("build_preflight") != "PASS" for item in manifest["images"]):
-        fail("manifest has no verified images")
+    images = manifest.get("images")
+    if not isinstance(images, list) or not images or any(
+        not isinstance(item, dict)
+        or item.get("build_preflight") != "PASS"
+        or not isinstance(item.get("download_url"), str)
+        or not item["download_url"].startswith(("http://", "https://"))
+        for item in images
+    ):
+        fail("manifest has no verified images with download URLs")
+    if not isinstance(manifest.get("imager_catalog_url"), str) or not manifest["imager_catalog_url"].startswith(("http://", "https://")):
+        fail("manifest has no Imager catalog URL")
 
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repo_path = urllib.parse.quote(repo, safe="/")

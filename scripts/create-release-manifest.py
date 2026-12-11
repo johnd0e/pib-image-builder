@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 RUN_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
 VARIANTS = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
@@ -95,6 +96,7 @@ def main() -> None:
     if any(v not in VARIANTS or v not in locked_variants for v in variants):
         fail("selected variants are not present in the immutable run lock")
 
+    imager_base_url = os.environ.get("PIB_E2_IMAGER_BASE_URL", "").rstrip("/")
     images = []
     for variant in variants:
         status_path = log_root / f"build-{variant}.status"
@@ -137,7 +139,7 @@ def main() -> None:
             fail(f"candidate checksum sidecar does not match {image.name}")
 
         raw_sha, raw_size = raw_image_identity(image, artifact)
-        images.append({
+        image_entry = {
             "variant": variant,
             "file": image.name,
             "compressed_size_bytes": image.stat().st_size,
@@ -146,7 +148,10 @@ def main() -> None:
             "image_sha256": raw_sha,
             "build_preflight": "PASS",
             "completed_at": provenance.get("completed_at"),
-        })
+        }
+        if imager_base_url:
+            image_entry["download_url"] = f"{imager_base_url}/v/{run_id}/{quote(image.name, safe='')}"
+        images.append(image_entry)
 
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     run_url = (os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
@@ -160,8 +165,10 @@ def main() -> None:
         "source_commits": {name: source.get("commit") for name, source in lock.get("sources", {}).items()},
         "build_lock_sha256": sha256_file(lock_path),
         "images": images,
-        "image_hosting": "Image files are not attached to this release; file names identify build outputs only.",
+        "image_hosting": "Image files are hosted by the private-LAN Raspberry Pi Imager service; the release contains this manifest only.",
     }
+    if imager_base_url:
+        document["imager_catalog_url"] = f"{imager_base_url}/os-list.json"
     output = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pib-image-manifest-{run_id}.json"
     output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"PIB_RELEASE_MANIFEST={output}")

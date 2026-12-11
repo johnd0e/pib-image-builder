@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/prepare-run.sh prepare --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
+  scripts/prepare-run.sh resume RUN_ID
+  scripts/prepare-run.sh fork RUN_ID
+  scripts/prepare-run.sh build RUN_ID [--variant NAME | --all]
+
+Run as the `pib` account from a checkout of this repository on the prepared
+ARM64 PIB build host. The checked-out recipe is staged atomically before the
+selected immutable-run operation is started in its visible tmux session.
+EOF
+}
+die() { printf 'PIB run preparation refused: %s\n' "$*" >&2; exit 1; }
+
+[[ "$EUID" -ne 0 ]] || die 'run as pib, not root'
+[[ "$(id -un)" == pib ]] || die 'the current build recipe requires the pib account'
+[[ "$(uname -m)" == aarch64 ]] || die "expected ARM64 Linux, got $(uname -m)"
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'current recipe requires root on /dev/nvme0n1p2'
+command -v tmux >/dev/null || die 'tmux is not installed'
+command -v flock >/dev/null || die 'flock is not installed'
+
+project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+recipe_source="$project_root/recipe"
+stage_root='/home/pib/e2-stage'
+recipe_target="$stage_root/recipe"
+runs_root="$stage_root/runs"
+[[ -d "$recipe_source" && -s "$recipe_source/pib-e2-prepare-inputs" ]] || die 'public recipe checkout is incomplete'
+[[ -d "$stage_root" && -d "$runs_root" ]] || die 'E2 NVMe staging tree is missing; bootstrap the host first'
+[[ "$(findmnt -nro SOURCE --target "$runs_root")" == /dev/nvme0n1p2 ]] || die 'E2 run storage is not on the required NVMe root'
+
+if (($# == 0)) || [[ "$1" == --help || "$1" == -h ]]; then usage; exit 0; fi
+operation=$1
+shift
+
+version=''
+run_id=''
+variant_args=()
+build_args=()
+case "$operation" in
+  prepare)
+    while (($#)); do
+      case "$1" in
+        --version) (($# >= 2)) || die '--version requires vX.Y.Z'; version=$2; shift 2 ;;
+        --variant|--all)
+          variant_args+=("$1")
+          if [[ "$1" == --variant ]]; then (($# >= 2)) || die '--variant requires a name'; variant_args+=("$2"); shift 2; else shift; fi
+          ;;
+        --direct-llm) variant_args+=(--direct-llm); shift ;;
+        *) usage >&2; die "unknown prepare option: $1" ;;
+      esac
+    done
+    [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'supply an explicit release version with --version'
+    [[ ${#variant_args[@]} -gt 0 ]] || variant_args=(--variant pib5edu)
+    ;;
+  resume|fork)
+    (($# == 1)) || { usage >&2; die "$operation requires exactly one RUN_ID"; }
+    run_id=$1
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
+    ;;
+  build)
+    (($# >= 1)) || { usage >&2; die 'build requires RUN_ID'; }
+    run_id=$1; shift
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
+    case "$#" in
+      0) build_args=(--variant pib5edu) ;;
+      1) [[ "$1" == --all ]] || die 'expected --all or --variant NAME'; build_args=(--all) ;;
+      2) [[ "$1" == --variant ]] || die 'expected --variant NAME'; build_args=(--variant "$2") ;;
+      *) usage >&2; die 'too many build arguments' ;;
+    esac
+    ;;
+  *) usage >&2; die "unknown operation: $operation" ;;
+esac
+
+lock_file="$stage_root/.recipe-stage.lock"
+exec 9>"$lock_file"
+flock -n 9 || die 'another recipe staging operation holds the lock'
+
+for session in pib-e2-prepare-inputs pib-e2-fork-prepared pib-e2-variant-build pib-e2-locked-build; do
+  if tmux has-session -t "$session" 2>/dev/null; then die "E2 session is active: $session"; fi
+  if sudo -n tmux has-session -t "$session" 2>/dev/null; then die "privileged E2 session is active: $session"; fi
+done
+
+temporary=''
+backup=''
+cleanup() {
+  local rc=$?
+  if [[ -n "$temporary" && -d "$temporary" ]]; then rm -rf -- "$temporary"; fi
+  if [[ -n "$backup" && -d "$backup" && ! -e "$recipe_target" ]]; then mv -- "$backup" "$recipe_target"; fi
+  return "$rc"
+}
+trap cleanup EXIT
+
+temporary="$(mktemp -d "$stage_root/.recipe-stage.XXXXXX")"
+cp -a -- "$recipe_source/." "$temporary/"
+diff -qr -- "$recipe_source" "$temporary" >/dev/null || die 'staged recipe differs from the checked-out recipe'
+if [[ -e "$recipe_target" || -L "$recipe_target" ]]; then
+  [[ -d "$recipe_target" && ! -L "$recipe_target" ]] || die 'existing staged recipe is not a real directory'
+  backup="$stage_root/.recipe-previous.$$"
+  [[ ! -e "$backup" ]] || die 'staging backup path already exists'
+  mv -- "$recipe_target" "$backup"
+fi
+if ! mv -- "$temporary" "$recipe_target"; then
+  [[ -z "$backup" ]] || mv -- "$backup" "$recipe_target"
+  backup=''
+  die 'could not atomically install the checked-out recipe'
+fi
+temporary=''
+if [[ -n "$backup" ]]; then
+  [[ "$backup" == "$stage_root"/.recipe-previous.* ]] || die 'refusing to remove an unexpected staging backup path'
+  rm -rf -- "$backup"
+  backup=''
+fi
+trap - EXIT
+exec 9>&-
+printf 'RECIPE_STAGE=PASS source=%s target=%s\n' "$recipe_source" "$recipe_target"
+
+case "$operation" in
+  prepare) exec bash "$recipe_target/pib-e2-prepare-inputs" --version "$version" "${variant_args[@]}" ;;
+  resume) exec bash "$recipe_target/pib-e2-prepare-inputs" --resume "$run_id" ;;
+  fork) exec bash "$recipe_target/pib-e2-fork-prepared-run" --from "$run_id" ;;
+  build) exec bash "$recipe_target/pib-e2-run-locked-variants" "$runs_root/$run_id/build-lock.json" "${build_args[@]}" ;;
+esac

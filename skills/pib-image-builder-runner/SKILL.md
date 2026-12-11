@@ -24,7 +24,8 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 
 - Release builds are triggered by a published stable `vX.Y.Z` release. The current release selection builds `pib5edu`; manual dispatch may select any prepared variant or `all`.
 - Confirm the immutable prepared run version matches the release tag. The self-hosted job must run only on a trusted tag/release or an authorized manual dispatch; never route untrusted pull requests to this host.
-- Verify the build/preflight pass, the manifest's image filename/size/SHA-256 and source commits, and the uploaded release asset.
+- To prepare inputs on the compatible build host, run `bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib5edu` as user `pib`; use its `resume`, `fork`, and `build` commands for the corresponding immutable-run operations. Mark the successful stable release run with `pib-e2-mark-release-ready RUN_ID` before publishing its GitHub Release.
+- Verify the build/preflight pass, the manifest's direct LAN download URL, filename/size/SHA-256 and source commits, and the uploaded release asset.
 - For older candidate provenance without extracted-image SHA-256/size fields, manifest creation streams the compressed image through `zstd` and calculates those fields; verify its `RAW_IDENTITY_RECONSTRUCT_PASS` log line.
 - The workflow uploads a JSON asset and never patches the release title or body. Confirm the existing release description is unchanged.
 - A manifest records the image identity; it does not host or download the large image. Report this distinction plainly.
@@ -32,7 +33,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 ## Imager LAN service
 
 - Host bootstrap enables the always-on `pib-e2-image-http.service` on TCP port `8765`. It serves Raspberry Pi Imager catalogs and verified candidate images to private-LAN clients; it does not require the GitHub release workflow to remain running.
-- Publishing a candidate to the LAN catalog is an explicit host command (`pib-e2-ci-image-http-server publish RUN_ID VARIANT_OR_ALL`), not part of the current GitHub release workflow. The service has no client authentication; keep it on a trusted LAN and do not expose the port publicly.
+- Every successful workflow build adds its verified candidate to the LAN catalog before manifest creation; the manifest's direct download URL points to that candidate. An operator can also publish directly with `pib-e2-ci-image-http-server publish RUN_ID VARIANT_OR_ALL`. The service has no client authentication; keep it on a trusted LAN and do not expose the port publicly.
 
 ## Failure handling
 
