@@ -7,6 +7,10 @@ grep -Fq 'python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB
   || { echo 'Workflow must invoke the Imager publisher with Python.' >&2; exit 1; }
 grep -Fq 'Create the Raspberry Pi Imager manifest' "$workflow" \
   || { echo 'Workflow must publish the Imager-compatible release manifest.' >&2; exit 1; }
+grep -Fq 'PIB_MANIFEST_VERSION: ${{ steps.manifest.outputs.software_version }}' "$workflow" \
+  || { echo 'Manual manifest uploads must use the version output from the verified manifest generator.' >&2; exit 1; }
+grep -Fq 'tag="$PIB_MANIFEST_VERSION"' "$workflow" \
+  || { echo 'Manual manifest uploads must select the matching release tag from the generator output.' >&2; exit 1; }
 grep -Fq 'init_format": "cloudinit-rpi"' "$repo_root/recipe/pib-e2-ci-image-http-server" \
   || { echo 'LAN catalog must advertise Raspberry Pi Trixie cloud-init customisation.' >&2; exit 1; }
 grep -Fq 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware' "$repo_root/recipe/pib-e2-image-preflight" \
@@ -73,7 +77,11 @@ RUNNER_TEMP="$output_dir" \
 GITHUB_REPOSITORY='johnd0e/pib-image-builder' \
 GITHUB_SERVER_URL='https://github.com' \
 GITHUB_RUN_ID='987654321' \
+GITHUB_OUTPUT="$output_dir/github-output" \
 python3 "$repo_root/scripts/create-release-manifest.py" "$run_id" "$variant"
+
+grep -Fxq 'software_version=v0.7.20' "$output_dir/github-output" \
+  || { echo 'Manifest generator must expose the locked software version as a workflow output.' >&2; exit 1; }
 
 manifest="$output_dir/pib-images-$run_id.rpi-imager-manifest"
 python3 - "$manifest" "$run_id" "$image_name" "$image_sha" "$raw_sha" <<'PY'

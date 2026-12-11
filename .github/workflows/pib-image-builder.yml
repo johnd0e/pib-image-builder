@@ -171,15 +171,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           MANIFEST_PATH: ${{ steps.manifest.outputs.path }}
           PIB_RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+          PIB_MANIFEST_VERSION: ${{ steps.manifest.outputs.software_version }}
         run: |
           set -euo pipefail
           tag="$PIB_RELEASE_TAG"
           if [[ -z "$tag" ]]; then
-            tag="$(python3 - "$MANIFEST_PATH" <<'PY'
-          import json, sys
-          print(json.load(open(sys.argv[1], encoding="utf-8"))["software_version"])
-          PY
-          )"
+            tag="$PIB_MANIFEST_VERSION"
           fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Could not resolve a stable release tag for the manifest.' >&2; exit 1; }
           python3 scripts/publish-release-manifest.py "$tag" "$MANIFEST_PATH"
 

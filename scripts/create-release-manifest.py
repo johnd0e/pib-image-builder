@@ -200,6 +200,13 @@ def main() -> None:
         "os_list": items,
     }
     output.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        try:
+            with Path(github_output).open("a", encoding="utf-8") as stream:
+                stream.write(f"software_version={version}\n")
+        except OSError as error:
+            fail(f"could not write workflow output: {error}")
     print(f"PIB_RELEASE_MANIFEST={output}")
     print(f"PIB_RELEASE_MANIFEST_FORMAT=raspberry-pi-imager")
     print(f"PIB_RELEASE_MANIFEST_IMAGES={len(items)}")
