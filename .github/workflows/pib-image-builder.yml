@@ -10,6 +10,10 @@ on:
         description: Existing prepared immutable run ID (leave empty to prepare inputs from a version)
         required: false
         type: string
+      fork_run_id:
+        description: Prepared run ID to fork before building (use to retry with frozen inputs and a new build run)
+        required: false
+        type: string
       version:
         description: Release version to prepare and build when run_id is empty
         required: false
@@ -67,16 +71,18 @@ jobs:
           PIB_INPUT_RUN_ID: ${{ inputs.run_id || '' }}
           PIB_INPUT_VERSION: ${{ inputs.version || '' }}
           PIB_INPUT_VARIANT: ${{ inputs.variant || '' }}
+          PIB_INPUT_FORK_RUN_ID: ${{ inputs.fork_run_id || '' }}
         run: |
           set -euo pipefail
           bash scripts/resolve-build-request.sh \
             "$PIB_EVENT_NAME" "$PIB_RELEASE_TAG" "$PIB_INPUT_RUN_ID" \
-            "$PIB_INPUT_VERSION" "$PIB_INPUT_VARIANT" | tee -a "$GITHUB_OUTPUT"
+            "$PIB_INPUT_VERSION" "$PIB_INPUT_VARIANT" "$PIB_INPUT_FORK_RUN_ID" | tee -a "$GITHUB_OUTPUT"
       - name: Prepare inputs when needed, then build and verify the image
         id: image
         env:
           PIB_E2_RECIPE_DIR: ${{ github.workspace }}/recipe
           PIB_RUN_ID: ${{ steps.request.outputs.run_id }}
+          PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
           PIB_VERSION: ${{ steps.request.outputs.version }}
           PIB_VARIANT: ${{ steps.request.outputs.variant }}
           PIB_PREPARE: ${{ steps.request.outputs.prepare }}
@@ -86,6 +92,20 @@ jobs:
           set -euo pipefail
           run_id="$PIB_RUN_ID"
           mark_release=false
+          if [[ -n "$PIB_FORK_RUN_ID" ]]; then
+            fork_log="$RUNNER_TEMP/pib-image-fork-$GITHUB_RUN_ID.log"
+            set +e
+            bash ./scripts/prepare-run.sh fork --ci "$PIB_FORK_RUN_ID" 2>&1 | tee "$fork_log"
+            fork_exit=${PIPESTATUS[0]}
+            set -e
+            if [[ "$fork_exit" != 0 ]]; then
+              echo "Prepared-run fork failed with exit $fork_exit; log: $fork_log" >&2
+              exit "$fork_exit"
+            fi
+            mapfile -t fork_lines < <(grep -E '^E2_PREPARED_RUN_FORK_PASS source_run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+ run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+ version=v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)? variants=[a-z0-9,]+$' "$fork_log")
+            [[ "${#fork_lines[@]}" == 1 ]] || { echo 'Prepared-run fork did not report exactly one new run ID.' >&2; exit 1; }
+            run_id="$(sed -E 's/^E2_PREPARED_RUN_FORK_PASS source_run_id=[^ ]+ run_id=([^ ]+).*/\1/' <<<"${fork_lines[0]}")"
+          fi
           if [[ "$PIB_RELEASE_BUILD" == true && -z "$run_id" ]]; then
             release_marker="/home/pib/e2-stage/releases/$PIB_VERSION.run"
             if [[ -e "$release_marker" ]]; then
@@ -162,3 +182,4 @@ jobs:
           )"
           fi
           python3 scripts/publish-release-manifest.py "$tag" "$MANIFEST_PATH"
+

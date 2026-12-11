@@ -56,7 +56,7 @@ Pull requests run the GitHub-hosted validation job only; image builds remain lim
 
 Publishing a GitHub Release with a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. If that version already has a valid immutable release marker, the workflow uses its prepared run. Otherwise it prepares the inputs from the matching backend and Cerebra tags, records the release marker, and then builds. The runner validates and publishes the candidate to the always-on Imager LAN catalog, writes the direct LAN download link into the standard Raspberry Pi Imager manifest, and uploads that single manifest asset to the release. On a workflow rerun it replaces only previously generated PIB manifest assets; release notes and unrelated assets remain untouched.
 
-Manual dispatch can either use a prepared `run_id`, or prepare inputs from a supplied `version` and build that version. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets one standard manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation and build share the job's six-hour limit and stream their logs into Actions.
+Manual dispatch can build directly from a prepared `run_id`, prepare inputs from a supplied `version`, or fork a prepared `fork_run_id` into a fresh immutable run before building. Use the fork option to retry a build with the same verified inputs after correcting a recipe or runner issue; inputs and source trees are hard-linked on the NVMe, so the fork does not download or duplicate those large files. The requested variant must be present in the source run's locked variant set. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets one standard manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation/fork and build share the job's six-hour limit and stream their logs into Actions.
 
 The one-variant release default is a deliberate current setting. The Imager manifest supports multiple `os_list` entries, so the release selector can expand later without introducing one manifest per variant.
 
@@ -75,3 +75,4 @@ See [`skills/pib-image-builder-runner/SKILL.md`](skills/pib-image-builder-runner
 ## License
 
 GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
+
