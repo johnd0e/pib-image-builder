@@ -47,6 +47,8 @@ The marker is immutable per version: the helper refuses to replace an existing r
 
 The host bootstrap enables `pib-e2-image-http.service` at boot and starts it immediately. It listens on TCP port `8765`; `/healthz` is a health probe and `/os-list.json` is the current Raspberry Pi Imager catalog. The service serves only requests from private IP addresses and reads verified candidate files from the build host. It has no client authentication, so keep the port on a trusted LAN and do not expose or forward it to the public Internet.
 
+Publishing the same run again may refresh its catalog display name and description only when the image path, download URL, compressed and extracted hashes and sizes, and target platform are unchanged. A candidate identity change for an already published run is refused.
+
 Every successful workflow build first checks this local service and publishes the verified candidate to its catalog. The resulting direct LAN download URL and the catalog URL are written into the JSON manifest. Stable release builds do this for `pib5edu`; manual dispatch does it for the selected variant or `all`. To publish manually outside Actions, use:
 
 ```bash

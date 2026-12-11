@@ -158,6 +158,49 @@ def make_os_list(run_id: str, images: dict[str, Path], base_url: str, raw_identi
     return {"os_list": items}
 
 
+def same_candidate_identity(existing: dict, candidate: dict) -> bool:
+    """Allow presentation metadata refresh only when every image identity is unchanged."""
+    if not isinstance(existing, dict) or not isinstance(candidate, dict):
+        return False
+    if existing.get("files") != candidate.get("files"):
+        return False
+    old_catalog = existing.get("os_list")
+    new_catalog = candidate.get("os_list")
+    if not isinstance(old_catalog, dict) or not isinstance(new_catalog, dict):
+        return False
+    old_items = old_catalog.get("os_list")
+    new_items = new_catalog.get("os_list")
+    if not isinstance(old_items, list) or not isinstance(new_items, list) or len(old_items) != len(new_items):
+        return False
+
+    identity_fields = (
+        "url",
+        "icon",
+        "image_download_sha256",
+        "image_download_size",
+        "extract_sha256",
+        "extract_size",
+        "devices",
+        "architecture",
+        "init_format",
+    )
+
+    def identities(items: list) -> dict[str, dict] | None:
+        result = {}
+        for item in items:
+            if not isinstance(item, dict) or any(field not in item for field in identity_fields):
+                return None
+            url = item["url"]
+            if not isinstance(url, str) or url in result:
+                return None
+            result[url] = {field: item[field] for field in identity_fields}
+        return result
+
+    old_identity = identities(old_items)
+    new_identity = identities(new_items)
+    return old_identity is not None and old_identity == new_identity
+
+
 def publish(run_id: str, selection: str) -> None:
     images = selected_images(run_id, selection)
     lan_ip = private_lan_ip()
@@ -184,7 +227,9 @@ def publish(run_id: str, selection: str) -> None:
     if current.get("schema_version") != 1 or not isinstance(releases, dict):
         fail("existing server publication index has an unsupported format")
     if run_id in releases and releases[run_id] != publication:
-        fail(f"run {run_id} is already published with different candidate metadata")
+        if not same_candidate_identity(releases[run_id], publication):
+            fail(f"run {run_id} is already published with different candidate identity")
+        print(f"E2_IMAGE_PUBLICATION_METADATA_REFRESH run_id={run_id}")
     releases[run_id] = publication
     current["current_run_id"] = run_id
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
