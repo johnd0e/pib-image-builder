@@ -58,6 +58,7 @@ lock_file="$run_dir/build-lock.json"
 logs_dir="/var/lib/pib-image-build/e2/logs/$run_id"
 status_dir='/var/lib/pib-image-build/e2/ci-status'
 status_file="$status_dir/$run_id.exit"
+started_file="$status_dir/$run_id.started"
 session='pib-e2-locked-build'
 readonly validator='/usr/local/sbin/pib-e2-validate-build-lock'
 [[ -d "$run_dir" && ! -L "$run_dir" ]] || die "prepared run directory is missing or unsafe: $run_dir"
@@ -105,30 +106,36 @@ case "$action" in
     fi
     worker="$run_dir/recipe/pib-build-e2-locked-variants"
     rm -f -- "$status_file"
-    tmux new-session -d -s "$session" /bin/bash -c '
-      set +e
-      result=$1; shift
-      worker=$1; shift
-      lock=$1; shift
-      /bin/bash "$worker" "$lock" "$@"
-      rc=$?
-      printf "%s\n" "$rc" >"$result.tmp"
-      mv -- "$result.tmp" "$result"
-      exit "$rc"
-    ' pib-e2-ci "$status_file" "$worker" "$lock_file" "${selection[@]}"
+    printf '%s\n' "$run_id" >"$started_file.tmp"
+    mv -- "$started_file.tmp" "$started_file"
+    # Keep an interactive shell alive for the entire worker lifetime. Starting
+    # the worker as tmux's initial command lets a fast failure destroy the
+    # session before its run ID can be attached, obscuring the worker's exit.
+    tmux new-session -d -s "$session" /bin/bash --noprofile --norc -i
     tmux set-option -t "=$session" @pib_e2_run_id "$run_id"
+    printf -v worker_command '%q ' /bin/bash "$worker" "$lock_file" "${selection[@]}"
+    printf -v status_tmp '%q' "$status_file.tmp"
+    printf -v status_target '%q' "$status_file"
+    tmux send-keys -t "=$session" "set +e; $worker_command rc=\$?; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; set -e" C-m
     printf 'E2_CI_BUILD_STARTED run_id=%s selection=%s session=%s\n' "$run_id" "$selection_name" "$session"
     ;;
   status)
     if [[ -s "$status_file" ]]; then
       rc="$(head -n 1 "$status_file")"
       [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
+      if tmux has-session -t "=$session" 2>/dev/null; then
+        active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
+        if [[ "$active_run" == "$run_id" ]]; then tmux kill-session -t "=$session"; fi
+      fi
       if [[ "$rc" != 0 ]]; then echo "FAIL:$rc"; exit 0; fi
     elif tmux has-session -t "=$session" 2>/dev/null; then
       active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
       [[ "$active_run" == "$run_id" ]] || die "another build session is active: ${active_run:-unknown run}"
       echo RUNNING
       exit 0
+    elif [[ -s "$started_file" ]]; then
+      [[ "$(head -n 1 "$started_file")" == "$run_id" ]] || die 'started marker belongs to a different run'
+      die 'build session disappeared without recording its exit status; refusing to start a duplicate'
     fi
     if [[ -s "$logs_dir/matrix.status" ]] \
       && grep -qx 'result=PASS' "$logs_dir/matrix.status" \
