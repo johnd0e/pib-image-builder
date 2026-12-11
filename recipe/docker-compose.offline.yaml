@@ -1,0 +1,4 @@
+services:
+  hermes-daemon:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
