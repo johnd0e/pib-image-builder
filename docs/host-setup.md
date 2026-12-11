@@ -9,7 +9,7 @@ Before registering a runner, provision the host with the versioned PIB E2 build 
 - a supported ARM64 Linux installation and a dedicated non-root runner account;
 - a persistent Linux filesystem with at least 100 GiB free for the current recipe;
 - Docker Engine, QEMU user emulation/binfmt, loop-control, `losetup`, `kpartx`, `parted`, `e2fsprogs`, `zstd`, `rsync`, `tmux`, Python 3 and Git;
-- the pinned PIMOD and PiShrink versions, an immutable prepared run, build logs/candidate directories, and the root-owned PIB CI privilege wrapper and narrowly scoped sudoers entry;
+- the pinned PIMOD and PiShrink versions, persistent build logs/candidate directories, and the root-owned PIB CI privilege wrapper and narrowly scoped sudoers entry. The workflow stores prepared inputs on the NVMe and can acquire them for a release or manual version build;
 - outbound HTTPS to GitHub and the upstream asset registries.
 
 The runner account must be the existing `pib` account for the current recipe, and it must be able to access the Docker daemon and the privileged wrapper. Do not solve this by granting unrestricted passwordless sudo. Use the wrapper's allowlisted commands and verify its sudoers file with `visudo -c`.
@@ -21,7 +21,7 @@ The runner account must be the existing `pib` account for the current recipe, an
 3. Register a **new** runner with `scripts/register-runner.sh`, a unique name, and the label `pib-e2-image-builder`. Keep any existing runner's registration directory and service intact.
 4. Confirm the new runner is online in the target repository and that its custom label is present. Confirm the existing runner still appears separately.
 5. Add or verify the repository's `pib-image-builder` Actions environment and restrict release publishing to trusted maintainers. Do not use the runner for pull-request jobs from untrusted branches.
-6. Publish a controlled stable release tag only after the prepared run with that matching software version is available on the host. For a test with an already existing release, use manual dispatch and leave `publish_manifest` disabled until the candidate is verified.
+6. Publish a stable `vX.Y.Z` release when ready. The workflow automatically prepares matching inputs if no valid release marker exists, then builds `pib5edu`, publishes it to the Imager LAN catalog, and uploads the JSON manifest without editing the release description. For a test with an already existing release, use manual dispatch and leave `publish_manifest` disabled until the candidate is verified.
 
 ## Prepare, resume, fork, or build an immutable run
 
@@ -35,13 +35,13 @@ bash scripts/prepare-run.sh fork RUN_ID
 bash scripts/prepare-run.sh build RUN_ID --variant pib5edu
 ```
 
-`prepare` defaults to `pib5edu` if no variant is supplied; use `--all` to prepare all supported variants, or add `--direct-llm` to select that frozen profile. For a stable release, prepare a run containing `pib5edu`, wait for `E2_INPUT_PREPARATION_PASS`, then mark it for release with:
+`prepare` defaults to `pib5edu` if no variant is supplied; use `--all` to prepare all supported variants, or add `--direct-llm` to select that frozen profile. To prepare a stable release run manually before publishing its tag, prepare a run containing `pib5edu`, wait for `E2_INPUT_PREPARATION_PASS`, then mark it for release with:
 
 ```bash
 bash /home/pib/e2-stage/recipe/pib-e2-mark-release-ready RUN_ID
 ```
 
-The marker is immutable per version: the helper refuses to replace an existing release selection with another run. A release must have a matching prepared run and marker before publishing the GitHub Release. Use `resume` for an incomplete preparation and `fork` only to retry a prepared run with a changed build recipe.
+The marker is immutable per version: the helper refuses to replace an existing release selection with another run. The Actions release workflow creates the marker itself after successfully preparing and building a new stable release run. Manual Actions dispatch can prepare inputs by version or build from an existing run ID. `scripts/prepare-run.sh prepare --ci --version VERSION --variant NAME` runs the preparation worker directly so Actions captures streamed progress and errors; the normal operator command still uses tmux. Fresh preparation and build can take several hours and require outbound access to the pinned source and asset registries. Use `resume` for an incomplete preparation and `fork` only to retry a prepared run with a changed build recipe.
 
 ## Always-on Imager LAN service
 
@@ -69,6 +69,6 @@ Use the PARTUUID of the currently mounted NVMe root. The helper verifies the ARM
 
 ## Limits and failure handling
 
-The host bootstrap provisions the pinned build tools, recipe helpers, constrained privilege path and Imager LAN service on an already provisioned Pi with the required `pib` account and NVMe root. It does not create the immutable application/base-OS/model/container inputs or configure a GitHub runner registration. Prepare a matching immutable run and register the runner separately before dispatching a workflow. Never run two image builds concurrently against one prepared-run store unless the build wrapper's lock has been verified to serialize them.
+The host bootstrap provisions the pinned build tools, recipe helpers, constrained privilege path and Imager LAN service on an already provisioned Pi with the required `pib` account and NVMe root. It does not configure a GitHub runner registration. A matching immutable run can be prepared manually or by the Actions workflow. Never run two image builds concurrently against one prepared-run store unless the build wrapper's lock has been verified to serialize them.
 
 If the runner service fails, inspect `systemctl status` and `journalctl -u <unit>`. Do not repeatedly re-register or remove runner credentials to fix a service-start failure. A configured runner can be started again with its generated `svc.sh` after resolving the systemd error.
