@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 usage() {
-  echo 'Usage: pib-e2-ci-runner-privileged start RUN_ID VARIANT_OR_ALL | status RUN_ID | tail RUN_ID' >&2
+  echo 'Usage: pib-e2-ci-runner-privileged start RUN_ID VARIANT_OR_ALL | status RUN_ID VARIANT_OR_ALL | tail RUN_ID' >&2
   exit 2
 }
 die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
