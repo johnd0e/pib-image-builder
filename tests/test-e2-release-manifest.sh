@@ -90,4 +90,82 @@ if GITHUB_REPOSITORY='johnd0e/pib-image-builder' GITHUB_TOKEN='test-token' \
   exit 1
 fi
 
+python3 - "$repo_root/scripts/publish-release-manifest.py" "$temporary/manifest-with-links.json" <<'PY'
+import json
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+publisher, manifest_path = sys.argv[1:]
+manifest = {
+    "repository": "johnd0e/pib-image-builder",
+    "software_version": "v0.7.20",
+    "images": [{
+        "build_preflight": "PASS",
+        "download_url": "http://192.168.1.78:8765/v/run/image.img.zst",
+    }],
+    "imager_catalog_url": "http://192.168.1.78:8765/os-list.json",
+}
+Path(manifest_path).write_text(json.dumps(manifest), encoding="utf-8")
+requests = []
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def send_json(self, status, value):
+        content = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_GET(self):
+        requests.append(("GET", self.path))
+        assert self.path == "/repos/johnd0e/pib-image-builder/releases/tags/v0.7.20"
+        self.send_json(200, {
+            "draft": False,
+            "prerelease": False,
+            "tag_name": "v0.7.20",
+            "body": "Operator release notes must remain unchanged.",
+            "upload_url": f"http://127.0.0.1:{self.server.server_port}/uploads/123/assets{{?name,label}}",
+        })
+
+    def do_POST(self):
+        requests.append(("POST", self.path))
+        query = parse_qs(urlsplit(self.path).query)
+        payload = self.rfile.read(int(self.headers["Content-Length"]))
+        assert query["name"] == ["pib-image-manifest-v0.7.20-run-987654321-attempt-1.json"]
+        assert json.loads(payload) == manifest
+        self.send_json(201, {"state": "uploaded", "size": len(payload), "browser_download_url": "https://github.com/asset"})
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+try:
+    env = {
+        **__import__("os").environ,
+        "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
+        "GITHUB_REPOSITORY": "johnd0e/pib-image-builder",
+        "GITHUB_TOKEN": "fixture-token",
+        "GITHUB_RUN_ID": "987654321",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+    result = subprocess.run([sys.executable, publisher, "v0.7.20", manifest_path], env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PIB_RELEASE_MANIFEST_UPLOAD=PASS" in result.stdout
+    assert requests == [
+        ("GET", "/repos/johnd0e/pib-image-builder/releases/tags/v0.7.20"),
+        ("POST", "/uploads/123/assets?name=pib-image-manifest-v0.7.20-run-987654321-attempt-1.json"),
+    ], requests
+finally:
+    server.shutdown()
+    server.server_close()
+    thread.join()
+PY
+
 echo 'E2 release manifest link checks passed.'
