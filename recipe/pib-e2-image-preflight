@@ -65,6 +65,14 @@ rootfs="$work/root"
 
 begin_stage image_configuration
 [[ "$(cat "$rootfs/etc/pib_hardware_variant")" == "$expected_variant" ]]
+[[ -x "$rootfs/usr/bin/cloud-init" ]] || { echo 'cloud-init is missing; the Imager cloudinit-rpi wizard cannot configure this image.' >&2; exit 32; }
+[[ -f "$rootfs/usr/lib/python3/dist-packages/cloudinit/config/cc_raspberry_pi.py" ]] || { echo 'Raspberry Pi cloud-init integration is missing.' >&2; exit 32; }
+rpi_cloud_config="$rootfs/etc/cloud/cloud.cfg.d/99_raspberry-pi.cfg"
+[[ -s "$rpi_cloud_config" ]] || { echo 'Raspberry Pi cloud-init datasource configuration is missing.' >&2; exit 32; }
+grep -Eq '^[[:space:]]*datasource_list:.*NoCloud([,[:space:]]|$)' "$rpi_cloud_config" || { echo 'Raspberry Pi cloud-init does not enable the NoCloud datasource.' >&2; exit 32; }
+grep -Eq '^[[:space:]]+NoCloud:[[:space:]]*$' "$rpi_cloud_config" || { echo 'Raspberry Pi cloud-init NoCloud configuration is missing.' >&2; exit 32; }
+grep -Eq '^[[:space:]]+seedfrom:[[:space:]]*file:///boot/firmware([[:space:]]|$)' "$rpi_cloud_config" || { echo 'Raspberry Pi NoCloud seed path is not /boot/firmware.' >&2; exit 32; }
+echo 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware'
 [[ "$(stat -c %a "$rootfs")" == 755 ]] || { echo 'Image root directory must be mode 0755 for unprivileged services.' >&2; exit 32; }
 grep -qx 'Storage=persistent' "$rootfs/etc/systemd/journald.conf.d/99-pib-persistent.conf"
 grep -qx 'SystemMaxUse=256M' "$rootfs/etc/systemd/journald.conf.d/99-pib-persistent.conf"

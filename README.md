@@ -5,17 +5,19 @@ Reproducible, on-demand Raspberry Pi image builds on a self-hosted Linux runner.
 ## What this repository does
 
 - On a published `vX.Y.Z` GitHub Release, asks a compatible, already-prepared PIB build host to build the configured default variant (`pib5edu`).
-- Verifies the image against the prepared run status and provenance, then uploads one JSON manifest asset to that existing release.
-- Leaves the release title and description untouched. The manifest records the image filename, compressed size and SHA-256, extracted image size and SHA-256, variant, source revisions, build run, and checks.
+- Verifies the image against the prepared run status and provenance, then uploads one Raspberry Pi Imager `.rpi-imager-manifest` asset to that existing release.
+- Leaves the release title and description untouched. The Imager manifest records the direct image URL, compressed and extracted sizes and SHA-256 values, device variant, build run, workflow URL, source revisions, and preflight result.
 - Allows an operator to start a build for any supported variant or `all` from **Actions → PIB image builder → Run workflow**.
 
-GitHub Releases cannot host the full multi-gigabyte image used here. The release manifest names each image file, records its integrity metadata, and includes a direct download URL plus catalog URL from the private-LAN Imager service. These links work only on the build host's LAN; the manifest does not make the image publicly downloadable from GitHub. The service stays active independently of GitHub Actions. See [the host guide](docs/host-setup.md#always-on-imager-lan-service).
+GitHub Releases cannot host the full multi-gigabyte image used here. Download the `.rpi-imager-manifest` asset from the release and open it in Raspberry Pi Imager 2.x. It is a standard Imager manifest with a direct image URL and integrity metadata, so Imager can fetch the image from the always-on Pi service and show its customization wizard. The image URL works only on the build host's LAN; the manifest does not make the image publicly downloadable from GitHub. The service stays active independently of GitHub Actions. See [the host guide](docs/host-setup.md#always-on-imager-lan-service).
 
-The release manifest includes compressed and extracted image sizes and SHA-256 values. If an older candidate's provenance lacks the extracted-image identity, manifest creation streams the image through `zstd` to calculate it; it does not load the full image into memory. The compressed image is independently checked against its build status and checksum sidecar.
+The Imager manifest includes compressed and extracted image sizes and SHA-256 values. If an older candidate's provenance lacks the extracted-image identity, manifest creation streams the image through `zstd` to calculate it; it does not load the full image into memory. The compressed image is independently checked against its build status and checksum sidecar.
 
 ## Host requirements
 
 The Actions runner registration scripts support Linux x86-64 and ARM64. The **PIB image build** currently requires the prepared ARM64 Linux build environment and the PIB E2 recipe: Docker, QEMU/binfmt, loop devices, `kpartx`, PIMOD, PiShrink, the immutable run inputs and the guarded privilege wrapper. The build workflow expects the runner account `pib` because the current privilege wrapper enforces that account. It is not a generic build on any arbitrary computer. See [the host guide](docs/host-setup.md).
+
+After bootstrapping or changing the host tools, verify them with the documented root-level [build-host health check](docs/host-setup.md#verify-the-build-host); do not run the root-only checker directly as `pib`.
 
 The workflow uses a dedicated label (`pib-e2-image-builder`) so it does not consume the existing `pib-image` runner registration. The second runner must use a separate installation directory and separate systemd unit. Never configure a second runner into the existing runner directory. The cloned repository supplies the recipe in `$GITHUB_WORKSPACE/recipe`; prepared run inputs and the guarded wrapper remain on the host's NVMe.
 
@@ -52,11 +54,11 @@ This is a destructive registration change: it stops and uninstalls that director
 
 Pull requests run the GitHub-hosted validation job only; image builds remain limited to stable published releases and manual dispatch on the default branch.
 
-Publishing a GitHub Release with a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. If that version already has a valid immutable release marker, the workflow uses its prepared run. Otherwise it prepares the inputs from the matching backend and Cerebra tags, records the release marker, and then builds. The runner validates and publishes the candidate to the always-on Imager LAN catalog, writes the resulting LAN download link into the manifest, and uploads a single `pib-image-manifest-*.json` asset. It makes no release-edit API call, so existing release notes are preserved exactly.
+Publishing a GitHub Release with a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. If that version already has a valid immutable release marker, the workflow uses its prepared run. Otherwise it prepares the inputs from the matching backend and Cerebra tags, records the release marker, and then builds. The runner validates and publishes the candidate to the always-on Imager LAN catalog, writes the direct LAN download link into the standard Raspberry Pi Imager manifest, and uploads that single manifest asset to the release. On a workflow rerun it replaces only previously generated PIB manifest assets; release notes and unrelated assets remain untouched.
 
-Manual dispatch can either use a prepared `run_id`, or prepare inputs from a supplied `version` and build that version. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets a manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation and build share the job's six-hour limit and stream their logs into Actions.
+Manual dispatch can either use a prepared `run_id`, or prepare inputs from a supplied `version` and build that version. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets one standard manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation and build share the job's six-hour limit and stream their logs into Actions.
 
-The one-variant release default is a deliberate current setting. The manifest schema and workflow support multiple variants in one build record, so the release selector can expand later without introducing one manifest per variant.
+The one-variant release default is a deliberate current setting. The Imager manifest supports multiple `os_list` entries, so the release selector can expand later without introducing one manifest per variant.
 
 ## Agent setup guidance
 

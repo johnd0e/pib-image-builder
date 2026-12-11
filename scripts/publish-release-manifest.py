@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload a verified JSON manifest asset without editing release metadata."""
+"""Upload a verified Raspberry Pi Imager manifest without editing release metadata."""
 
 from __future__ import annotations
 
@@ -53,19 +53,29 @@ def main() -> None:
     except json.JSONDecodeError as error:
         fail(f"manifest JSON is invalid: {error}")
     # The release tag is checked below, after loading the release object.
-    if manifest.get("repository") != repo:
-        fail("manifest repository does not match the workflow target")
-    images = manifest.get("images")
+    imager = manifest.get("imager")
+    images = manifest.get("os_list")
     if not isinstance(images, list) or not images or any(
         not isinstance(item, dict)
-        or item.get("build_preflight") != "PASS"
-        or not isinstance(item.get("download_url"), str)
-        or not item["download_url"].startswith(("http://", "https://"))
+        or item.get("init_format") != "cloudinit-rpi"
+        or not isinstance(item.get("url"), str)
+        or not item["url"].startswith(("http://", "https://"))
+        or not isinstance(item.get("image_download_sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", item["image_download_sha256"])
+        or not isinstance(item.get("extract_sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", item["extract_sha256"])
+        or not isinstance(item.get("image_download_size"), int)
+        or item["image_download_size"] <= 0
+        or not isinstance(item.get("extract_size"), int)
+        or item["extract_size"] <= 0
+        or not isinstance(item.get("name"), str)
+        or not isinstance(item.get("description"), str)
+        or "preflight: PASS" not in item["description"]
         for item in images
     ):
-        fail("manifest has no verified images with download URLs")
-    if not isinstance(manifest.get("imager_catalog_url"), str) or not manifest["imager_catalog_url"].startswith(("http://", "https://")):
-        fail("manifest has no Imager catalog URL")
+        fail("manifest has no verified Raspberry Pi Imager image entries")
+    if not isinstance(imager, dict) or not isinstance(imager.get("devices"), list) or not imager["devices"]:
+        fail("manifest has no Raspberry Pi Imager device definitions")
 
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repo_path = urllib.parse.quote(repo, safe="/")
@@ -75,18 +85,27 @@ def main() -> None:
         fail(f"target must be an existing published stable release: HTTP {status} {release}")
     if release.get("tag_name") != tag or not release.get("upload_url"):
         fail("GitHub release response does not match the requested tag or lacks an asset upload URL")
-    if manifest.get("software_version") != tag:
-        fail("manifest version does not match the target release tag")
+    if not all(item["name"].endswith(f"— {tag}") for item in images):
+        fail("manifest image version does not match the target release tag")
 
     run_id = os.environ.get("GITHUB_RUN_ID", "unknown")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
-    name = f"pib-image-manifest-{tag}-run-{run_id}-attempt-{attempt}.json"
+    name = f"pib-images-{tag}-run-{run_id}-attempt-{attempt}.rpi-imager-manifest"
     upload_base = release["upload_url"].split("{", 1)[0]
     upload_url = f"{upload_base}?{urllib.parse.urlencode({'name': name})}"
     status, asset = request("POST", upload_url, token, data=content, content_type="application/octet-stream")
     if status not in (200, 201) or not isinstance(asset, dict) or asset.get("state") != "uploaded" or asset.get("size") != len(content):
         fail(f"GitHub did not confirm a complete asset upload: HTTP {status} {asset}")
     print(f"PIB_RELEASE_MANIFEST_UPLOAD=PASS tag={tag} name={name} bytes={len(content)} url={asset.get('browser_download_url', '')}")
+    for old in release.get("assets", []):
+        old_name = old.get("name", "")
+        generated_imager = old_name.startswith("pib-images-") and old_name.endswith(".rpi-imager-manifest")
+        generated_legacy = re.fullmatch(rf"pib-image-manifest-{re.escape(tag)}-run-[0-9]+-attempt-[0-9]+\.json", old_name)
+        if (generated_imager or generated_legacy) and old.get("id") != asset.get("id"):
+            delete_status, _ = request("DELETE", f"{api}/repos/{repo_path}/releases/assets/{old['id']}", token)
+            if delete_status != 204:
+                fail(f"new manifest uploaded, but replacing prior generated manifest {old_name} failed: HTTP {delete_status}")
+            print(f"PIB_OLD_GENERATED_MANIFEST_REMOVED name={old_name}")
     print("PIB_RELEASE_METADATA_EDITED=NO")
 
 

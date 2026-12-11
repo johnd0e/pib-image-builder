@@ -53,6 +53,11 @@ expect_usage_failure() {
 expect_usage_failure shell /bin/sh
 expect_usage_failure start '20261210T100000Z-v0.7.20-1234' shell
 expect_usage_failure status '../etc/passwd'
+expect_usage_failure check extra
+
+grep -Fq 'check | start RUN_ID' "$wrapper"
+grep -Fq "readonly checker='/usr/local/sbin/pib-e2-check-runner'" "$wrapper"
+grep -Fq 'exec "$checker"' "$wrapper"
 
 echo 'E2 CI privilege wrapper checks passed.'
 
