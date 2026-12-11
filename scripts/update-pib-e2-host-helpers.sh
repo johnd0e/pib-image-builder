@@ -43,29 +43,24 @@ temporary=''
 cleanup_temporary() {
   [[ -z "$temporary" ]] || rm -f -- "$temporary"
 }
-check_python_syntax() {
-  python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))' "$1"
-}
 trap cleanup_temporary EXIT
 for name in "${!helpers[@]}"; do
   source=${helpers[$name]}
   destination="/usr/local/sbin/$name"
   [[ -f "$source" && ! -L "$source" && -r "$source" ]] || die "source helper is missing or unsafe: $source"
+  bash -n "$source" || die "shell syntax check failed: $source"
   if [[ -e "$destination" ]]; then
     [[ -f "$destination" && ! -L "$destination" ]] || die "installed helper is not a regular file: $destination"
     [[ "$(stat -c '%U:%G:%a' "$destination")" == root:root:755 ]] || die "installed helper ownership or mode is unsafe: $destination"
   fi
-  if [[ "$name" == pib-e2-ci-runner-privileged ]]; then
-    bash -n "$source" || die "shell syntax check failed: $source"
-  fi
-  if [[ "$name" == pib-e2-validate-build-lock ]]; then
-    check_python_syntax "$source" || die "Python syntax check failed: $source"
-  fi
+done
+for name in "${!helpers[@]}"; do
+  source=${helpers[$name]}
+  destination="/usr/local/sbin/$name"
   temporary="$(mktemp "/usr/local/sbin/.${name}.XXXXXX")"
   install -o root -g root -m 0755 "$source" "$temporary"
   if ! cmp -s "$source" "$temporary"; then die "staged helper does not match source: $name"; fi
-  if [[ "$name" == pib-e2-ci-runner-privileged ]]; then bash -n "$temporary"; fi
-  if [[ "$name" == pib-e2-validate-build-lock ]]; then check_python_syntax "$temporary"; fi
+  bash -n "$temporary"
   mv -f -- "$temporary" "$destination"
   temporary=''
   printf 'HOST_HELPER_UPDATED name=%s sha256=%s\n' "$name" "$(sha256sum "$destination" | awk '{print $1}')"
