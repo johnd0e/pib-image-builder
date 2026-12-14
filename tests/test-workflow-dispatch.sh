@@ -60,6 +60,7 @@ grep -Fq 'needs: [validate, prepare]' "$workflow"
 grep -Fq 'run_id: ${{ steps.select.outputs.run_id }}' "$workflow"
 grep -Fq 'PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}' "$workflow"
 grep -Fq 'pib-e2-mark-release-prepared' "$workflow"
+grep -Fq 'scripts/resolve-release-recovery.sh "$PIB_VERSION"' "$workflow"
 for path in \
   /usr/local/sbin/pib-e2-ci-runner-privileged \
   /usr/local/sbin/pib-e2-validate-build-lock \

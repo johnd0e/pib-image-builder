@@ -45,7 +45,7 @@ jobs:
       - name: Check shell and Python syntax
         run: |
           set -euo pipefail
-          bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/bootstrap-pib-e2-host.sh scripts/update-pib-e2-host-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh
+          bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/resolve-release-recovery.sh scripts/bootstrap-pib-e2-host.sh scripts/update-pib-e2-host-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh
           python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py
       - name: Run E2 recipe checks
         run: |
@@ -126,15 +126,11 @@ jobs:
           set -euo pipefail
           run_id="$PIB_RUN_ID"
           if [[ "$PIB_RELEASE_BUILD" == true && -z "$run_id" ]]; then
-            release_marker="/home/pib/e2-stage/releases/$PIB_VERSION.run"
-            prepared_marker="/home/pib/e2-stage/releases/$PIB_VERSION.prepared.run"
-            if [[ -e "$release_marker" ]]; then
-              run_id="$(bash "$PIB_E2_RECIPE_DIR/pib-e2-resolve-release-run" "$PIB_VERSION")"
+            recovered_run="$(bash scripts/resolve-release-recovery.sh "$PIB_VERSION")"
+            if [[ -n "$recovered_run" ]]; then
+              run_id="$recovered_run"
               PIB_PREPARE=false
-            elif [[ -e "$prepared_marker" ]]; then
-              run_id="$(bash "$PIB_E2_RECIPE_DIR/pib-e2-resolve-release-prepared-run" "$PIB_VERSION")"
-              PIB_PREPARE=false
-              echo "RELEASE_PREPARED_RUN_REUSED version=$PIB_VERSION run_id=$run_id"
+              echo "RELEASE_EXISTING_RUN_REUSED version=$PIB_VERSION run_id=$run_id"
             fi
           fi
           if [[ -n "$PIB_FORK_RUN_ID" ]]; then
