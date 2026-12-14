@@ -41,6 +41,8 @@ gh run view RUN_ID --log
 
 Check the selected run's commit and inputs, confirm `validate` passed, then follow `build` through immutable-run fork/preparation, image preflight and hash verification, Imager LAN publication, manifest generation, and optional release upload. A dispatch accepted or queued is not a successful build. Report the terminal conclusion and the furthest completed stage. Do not retry until the prior run is terminal and any host-side session has been checked.
 
+If the dedicated runner is online but direct SSH to the Pi is unavailable, inspect the host through **Actions → Inspect PIB image build host → Run workflow**. Set `run_id` to include the root wrapper's status and log tail. This diagnostic is read-only and does not replace helper deployment or cleanup.
+
 ## Release-triggered build
 
 A published non-prerelease GitHub Release with a stable `vX.Y.Z` tag triggers the automatic `pib5edu` path. Confirm the resulting Actions run is a `release` event on the tag, that it builds that version, and that it uploads exactly the generated Imager manifest asset. Verify the release title and body remain unchanged. The manifest's direct image URL is served by the always-on build-host LAN service; it is not a public GitHub-hosted image download.
