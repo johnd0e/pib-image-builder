@@ -355,26 +355,41 @@ fi
 echo 'IMAGE_STANDARD_INSTALLER_SERVICES=PASS'
 
 begin_stage network_configuration
-[[ "$(bash "$rootfs/usr/local/lib/pib-e2/pib-e2-read-variant" "$rootfs/etc/pib_hardware_variant")" == "$expected_variant" ]]
-[[ -s "$rootfs/usr/local/sbin/pib-e2-first-boot" ]]
-grep -q 'firstboot-network.txt' "$rootfs/usr/local/sbin/pib-e2-first-boot"
-grep -q 'PIB_HARDWARE_VARIANT' "$rootfs/usr/local/sbin/pib-e2-first-boot"
-[[ -x "$rootfs/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot" ]]
-[[ -s "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service" ]]
-grep -qx 'ExecStart=/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
-grep -qx 'Before=pib-e2-first-boot.service graphical.target' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
-grep -qx 'After=local-fs.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
-grep -qx 'Wants=docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
-systemctl --root="$rootfs" is-enabled pib-e2-wifi-radio-first-boot.service >/dev/null
-grep -q "docker create --pull=never --entrypoint /bin/true" "$rootfs/usr/local/sbin/pib-e2-first-boot"
-grep -q "containerd-snapshotter" "$rootfs/etc/docker/daemon.json"
-[[ ! -e "$rootfs/var/lib/pib-e2-image/wifi-radio-enabled" ]]
+check_preflight() {
+  local name="$1"
+  shift
+  if "$@"; then
+    printf 'PREFLIGHT_CHECK name=%s result=PASS\n' "$name"
+  else
+    printf 'PREFLIGHT_CHECK name=%s result=FAIL\n' "$name" >&2
+    return 1
+  fi
+}
+check_hardware_variant() {
+  local actual_variant
+  actual_variant="$(bash "$rootfs/usr/local/lib/pib-e2/pib-e2-read-variant" "$rootfs/etc/pib_hardware_variant")" || return 1
+  [[ "$actual_variant" == "$expected_variant" ]]
+}
+check_preflight hardware_variant_matches check_hardware_variant
+check_preflight first_boot_helper_present test -s "$rootfs/usr/local/sbin/pib-e2-first-boot"
+check_preflight first_boot_helper_reads_network_seed grep -q 'firstboot-network.txt' "$rootfs/usr/local/sbin/pib-e2-first-boot"
+check_preflight first_boot_helper_uses_hardware_variant grep -q 'PIB_HARDWARE_VARIANT' "$rootfs/usr/local/sbin/pib-e2-first-boot"
+check_preflight wifi_radio_helper_executable test -x "$rootfs/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot"
+check_preflight wifi_radio_unit_present test -s "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
+check_preflight wifi_radio_unit_execstart grep -qx 'ExecStart=/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
+check_preflight wifi_radio_unit_order grep -qx 'Before=pib-e2-first-boot.service graphical.target' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
+check_preflight first_boot_unit_after_dependencies grep -qx 'After=local-fs.target cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+check_preflight first_boot_unit_wants_dependencies grep -qx 'Wants=cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+check_preflight wifi_radio_unit_enabled bash -c 'systemctl --root="$1" is-enabled pib-e2-wifi-radio-first-boot.service >/dev/null' _ "$rootfs"
+check_preflight first_boot_precreates_oci_containers grep -q 'docker create --pull=never --entrypoint /bin/true' "$rootfs/usr/local/sbin/pib-e2-first-boot"
+check_preflight docker_snapshotter_setting grep -q 'containerd-snapshotter' "$rootfs/etc/docker/daemon.json"
+check_preflight wifi_radio_marker_absent test ! -e "$rootfs/var/lib/pib-e2-image/wifi-radio-enabled"
 profile_count=0
 if [[ -d "$rootfs/etc/NetworkManager/system-connections" ]]; then
   profile_count="$(find "$rootfs/etc/NetworkManager/system-connections" -maxdepth 1 -type f | wc -l)"
 fi
-[[ "$profile_count" -eq 0 ]]
-systemctl --root="$rootfs" is-enabled NetworkManager.service >/dev/null
+check_preflight no_preconfigured_networkmanager_profiles test "$profile_count" -eq 0
+check_preflight networkmanager_enabled bash -c 'systemctl --root="$1" is-enabled NetworkManager.service >/dev/null' _ "$rootfs"
 begin_stage resize_configuration
 grep -Eq '(^|[[:space:]])resize([[:space:]]|$)' "$work/boot/cmdline.txt"
 [[ -s "$work/boot/initramfs_2712" ]]
