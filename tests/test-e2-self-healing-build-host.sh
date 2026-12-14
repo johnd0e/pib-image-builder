@@ -11,6 +11,13 @@ dispatch="$repo_root/scripts/dispatch-build.sh"
 
 grep -Fq 'cleanup_helper_source="$project_root/scripts/cleanup-failed-build-raw.sh"' "$prepare"
 grep -Fq 'cleanup_helper_target="$stage_root/pib-e2-cleanup-failed-build-raw"' "$prepare"
+recipe_dir_line="$(grep -nF 'recipe_dir="$run_dir/recipe"' "$finalizer" | head -n 1 | cut -d: -f1)"
+helper_validation_line="$(grep -nF 'for helper in "$stage/pib-e2-ci-runner-privileged"' "$finalizer" | cut -d: -f1)"
+[[ -n "$recipe_dir_line" && -n "$helper_validation_line" ]]
+((recipe_dir_line < helper_validation_line)) || {
+  echo 'The finalizer must initialize recipe_dir before validating its helper paths.' >&2
+  exit 1
+}
 grep -Fq "'ci_host_maintenance': {" "$finalizer"
 grep -Fq "'cleanup_failed_raw_run_ids': json.loads" "$finalizer"
 grep -Fq 'failed_raw_cleanup_sha256' "$validator"
