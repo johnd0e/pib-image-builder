@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/dispatch-build.sh --version vX.Y.Z [OPTIONS]
+  scripts/dispatch-build.sh --run-id RUN_ID [OPTIONS]
+  scripts/dispatch-build.sh --fork-run-id RUN_ID [OPTIONS]
+
+Options:
+  --variant NAME       Image variant or all (default: pib5edu)
+  --repo OWNER/REPO    GitHub repository (default: detected from this checkout)
+  --publish-manifest   Upload the generated manifest to an existing matching
+                       stable GitHub Release
+  -h, --help           Show this help
+
+Exactly one of --version, --run-id, or --fork-run-id is required. The workflow
+always runs from the repository's default branch (main). GitHub authentication
+is taken from the existing `gh` login; this script never accepts a token.
+EOF
+}
+
+die() { printf 'dispatch-build: %s\n' "$*" >&2; exit 2; }
+
+variant='pib5edu'
+repo=''
+run_id=''
+fork_run_id=''
+version=''
+publish_manifest='false'
+
+while (($#)); do
+  case "$1" in
+    --variant) (($# >= 2)) || die '--variant requires a value'; variant=$2; shift 2 ;;
+    --repo) (($# >= 2)) || die '--repo requires OWNER/REPO'; repo=$2; shift 2 ;;
+    --run-id) (($# >= 2)) || die '--run-id requires a value'; run_id=$2; shift 2 ;;
+    --fork-run-id) (($# >= 2)) || die '--fork-run-id requires a value'; fork_run_id=$2; shift 2 ;;
+    --version) (($# >= 2)) || die '--version requires a value'; version=$2; shift 2 ;;
+    --publish-manifest) publish_manifest='true'; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "unknown option: $1" ;;
+  esac
+done
+
+[[ "$variant" =~ ^(all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum)$ ]] || die "unsupported variant: $variant"
+source_count=0
+[[ -z "$run_id" ]] || ((source_count+=1))
+[[ -z "$fork_run_id" ]] || ((source_count+=1))
+[[ -z "$version" ]] || ((source_count+=1))
+((source_count == 1)) || die 'supply exactly one of --run-id, --fork-run-id, or --version'
+[[ -z "$run_id" || "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed --run-id'
+[[ -z "$fork_run_id" || "$fork_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed --fork-run-id'
+[[ -z "$version" || "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'malformed --version'
+[[ -z "$repo" || "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die 'malformed --repo; expected OWNER/REPO'
+command -v gh >/dev/null 2>&1 || die 'GitHub CLI (gh) is required'
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd -- "$repo_root"
+
+if [[ -z "$repo" ]]; then
+  repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || die 'could not detect the GitHub repository from this checkout'
+fi
+
+gh auth status --hostname github.com >/dev/null || die 'gh is not authenticated for github.com'
+
+workflow='.github/workflows/pib-image-builder.yml'
+fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest")
+[[ -z "$run_id" ]] || fields+=(--field "run_id=$run_id")
+[[ -z "$fork_run_id" ]] || fields+=(--field "fork_run_id=$fork_run_id")
+[[ -z "$version" ]] || fields+=(--field "version=$version")
+
+printf 'Dispatching %s on main: variant=%s' "$workflow" "$variant"
+[[ -z "$run_id" ]] || printf ' run_id=%s' "$run_id"
+[[ -z "$fork_run_id" ]] || printf ' fork_run_id=%s' "$fork_run_id"
+[[ -z "$version" ]] || printf ' version=%s' "$version"
+printf ' publish_manifest=%s\n' "$publish_manifest"
+
+gh workflow run "$workflow" --repo "$repo" --ref main "${fields[@]}"
+printf 'WORKFLOW_DISPATCH=ACCEPTED repository=%s ref=main\n' "$repo"
+printf 'Latest run status: gh run list --repo %s --workflow %s --event workflow_dispatch --branch main --limit 5\n' "$repo" "$workflow"
