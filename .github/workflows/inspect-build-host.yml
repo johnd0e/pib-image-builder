@@ -1,0 +1,29 @@
+name: Inspect PIB image build host
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Optional immutable build run ID to inspect
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect host and optional build status without changing it
+        env:
+          PIB_RUN_ID: ${{ inputs.run_id || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$PIB_RUN_ID" ]]; then
+            bash scripts/inspect-build-host.sh --run-id "$PIB_RUN_ID"
+          else
+            bash scripts/inspect-build-host.sh
+          fi
