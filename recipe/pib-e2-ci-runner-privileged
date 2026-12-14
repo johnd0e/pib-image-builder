@@ -60,7 +60,6 @@ status_dir='/var/lib/pib-image-build/e2/ci-status'
 status_file="$status_dir/$run_id.exit"
 started_file="$status_dir/$run_id.started"
 session='pib-e2-locked-build'
-launcher_file="$status_dir/$run_id.worker.sh"
 readonly validator='/usr/local/sbin/pib-e2-validate-build-lock'
 [[ -d "$run_dir" && ! -L "$run_dir" ]] || die "prepared run directory is missing or unsafe: $run_dir"
 [[ -f "$lock_file" && ! -L "$lock_file" ]] || die "prepared run lock is missing: $lock_file"
@@ -109,23 +108,14 @@ case "$action" in
     rm -f -- "$status_file"
     printf '%s\n' "$run_id" >"$started_file.tmp"
     mv -- "$started_file.tmp" "$started_file"
-    # Run the worker as the initial pane command. The wrapper records its exit
-    # code and then stays alive so a fast worker failure cannot destroy the
-    # tmux session before status polling observes the marker.
-    launcher_tmp="$launcher_file.tmp.$$"
-    (umask 077; : >"$launcher_tmp")
     printf -v worker_command '%q ' /bin/bash "$worker" "$lock_file" "${selection[@]}"
-    {
-      printf '#!/bin/bash\nset +e\n%s\nrc=$?\n' "$worker_command"
-      printf 'printf "%%s\\n" "$rc" >%q\n' "$status_file.tmp"
-      printf 'mv -- %q %q\n' "$status_file.tmp" "$status_file"
-      printf 'printf "E2_CI_WORKER_EXIT rc=%%s\\n" "$rc"\n'
-      printf 'exec /usr/bin/sleep infinity\n'
-    } >>"$launcher_tmp"
-    chmod 0700 "$launcher_tmp"
-    mv -- "$launcher_tmp" "$launcher_file"
-    tmux new-session -d -s "$session" /bin/bash --noprofile --norc "$launcher_file"
-    tmux set-option -t "=$session" @pib_e2_run_id "$run_id"
+    printf -v status_tmp '%q' "$status_file.tmp"
+    printf -v status_target '%q' "$status_file"
+    worker_script="set +e; $worker_command rc=\$?; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exec /bin/bash --noprofile --norc -i"
+    # Create the session with its run identity and worker command in one tmux
+    # operation. Separate session creation and identity attachment could race
+    # with a fast worker or status poll, leaving an unidentifiable session.
+    tmux new-session -d -s "$session" -e "PIB_E2_RUN_ID=$run_id" /bin/bash --noprofile --norc -c "$worker_script"
     printf 'E2_CI_BUILD_STARTED run_id=%s selection=%s session=%s\n' "$run_id" "$selection_name" "$session"
     ;;
   status)
@@ -133,16 +123,15 @@ case "$action" in
       rc="$(head -n 1 "$status_file")"
       [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
       if tmux has-session -t "=$session" 2>/dev/null; then
-        active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
+        active_run="$(tmux show-environment -t "=$session" PIB_E2_RUN_ID 2>/dev/null | sed -n 's/^PIB_E2_RUN_ID=//p' || true)"
         # A fast worker may let the session exit between has-session and
         # kill-session. The completed status marker is authoritative; cleanup
         # must not turn a recorded build result into a status-query failure.
         if [[ "$active_run" == "$run_id" ]]; then tmux kill-session -t "=$session" 2>/dev/null || true; fi
       fi
-      rm -f -- "$launcher_file"
       if [[ "$rc" != 0 ]]; then echo "FAIL:$rc"; exit 0; fi
     elif tmux has-session -t "=$session" 2>/dev/null; then
-      active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
+      active_run="$(tmux show-environment -t "=$session" PIB_E2_RUN_ID 2>/dev/null | sed -n 's/^PIB_E2_RUN_ID=//p' || true)"
       [[ "$active_run" == "$run_id" ]] || die "another build session is active: ${active_run:-unknown run}"
       echo RUNNING
       exit 0
