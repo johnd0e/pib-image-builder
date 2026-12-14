@@ -3,7 +3,6 @@ set -Eeuo pipefail
 
 root='/var/lib/pib-image-build/e2'
 stage='/home/pib/e2-stage'
-recipe_stage="$stage/recipe"
 pimod='/usr/local/lib/pib-image-build/pimod/pimod.sh'
 pishrink='/home/pib/e2-stage/tools/pishrink-v26.03.16.sh'
 pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777'
@@ -64,38 +63,15 @@ run_id="${lock_values[0]}"
 version="${lock_values[1]}"
 IFS=',' read -r -a locked_variants <<<"${lock_values[2]}"
 smart_chats="${lock_values[3]}"
-mapfile -t host_maintenance_values < <(python3 - "$lock_file" <<'PY'
+cleanup_run_ids_csv="$(python3 - "$lock_file" <<'PY'
 import json, sys
 from pathlib import Path
 lock=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
 plan_path=Path(sys.argv[1]).parent / lock['build_plan']['manifest_path']
 plan=json.loads(plan_path.read_text(encoding='utf-8'))
-maintenance=plan.get('ci_host_maintenance')
-print('LOCKED' if isinstance(maintenance, dict) else 'LEGACY')
-maintenance=maintenance if isinstance(maintenance, dict) else {}
-print(maintenance.get('privileged_wrapper_sha256', ''))
-print(maintenance.get('build_lock_validator_sha256', ''))
-print(maintenance.get('failed_raw_cleanup_sha256', ''))
 print(','.join(plan.get('cleanup_failed_raw_run_ids', [])))
 PY
-)
-host_maintenance_mode="${host_maintenance_values[0]:-LEGACY}"
-expected_wrapper_sha="${host_maintenance_values[1]:-}"
-expected_validator_sha="${host_maintenance_values[2]:-}"
-expected_cleanup_sha="${host_maintenance_values[3]:-}"
-cleanup_run_ids_csv="${host_maintenance_values[4]:-}"
-if [[ "$host_maintenance_mode" == LOCKED ]]; then
-  for pair in "privileged wrapper:$expected_wrapper_sha" "build-lock validator:$expected_validator_sha" "failed-raw cleanup helper:$expected_cleanup_sha"; do
-    helper_sha="${pair#*:}"
-    [[ "$helper_sha" =~ ^[0-9a-f]{64}$ ]] || die "immutable build plan has no valid hash for ${pair%%:*}"
-  done
-elif [[ "$host_maintenance_mode" != LEGACY ]]; then
-  die 'immutable build plan host-maintenance mode is invalid'
-fi
-cleanup_run_ids=()
-if [[ -n "$cleanup_run_ids_csv" ]]; then
-  IFS=',' read -r -a cleanup_run_ids <<<"$cleanup_run_ids_csv"
-fi
+)"
 profile_suffix=smart-chats
 [[ "$smart_chats" == enabled ]] || profile_suffix=direct-llm
 if [[ "${selection[0]}" == '--all' ]]; then
@@ -125,6 +101,35 @@ seed_status="$logs_root/seed.status"
 seed_log="$logs_root/seed.log"
 matrix_log="$logs_root/matrix.log"
 matrix_status="$logs_root/matrix.status"
+mkdir -p "$logs_root"
+recipe_stage_lock="$stage/.recipe-stage.lock"
+build_lock='/run/lock/pib-build-e2-image.lock'
+[[ -f "$recipe_stage_lock" && ! -L "$recipe_stage_lock" ]] || die 'recipe staging lock is missing'
+[[ -f "$build_lock" && ! -L "$build_lock" && -r "$build_lock" ]] || die 'shared image-build lock is missing'
+exec 8<"$recipe_stage_lock"
+exec 9>"$build_lock"
+build_lock_deadline="${PIB_E2_BUILD_LOCK_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
+[[ "$build_lock_deadline" =~ ^[0-9]+$ ]] || die 'build lock-wait deadline is malformed'
+wait_for_lock() {
+  local now deadline last_report=0 max_wait
+  local fd="$1" mode="$2" name="$3"
+  max_wait="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-21600}"
+  [[ "$max_wait" =~ ^[0-9]+$ && "$max_wait" -gt 0 ]] || die 'build lock-wait budget is malformed'
+  deadline="$(( $(date +%s) + max_wait ))"
+  (( build_lock_deadline < deadline )) && deadline="$build_lock_deadline"
+  while ! flock -n $mode "$fd"; do
+    now="$(date +%s)"
+    (( now < deadline )) || die "timed out waiting for the $name lock"
+    if (( now - last_report >= 30 )); then
+      printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)" | tee -a "$matrix_log"
+      last_report="$now"
+    fi
+    sleep 5
+  done
+}
+wait_for_lock 8 -s recipe-staging
+wait_for_lock 9 '' image-build
+[[ -z "$cleanup_run_ids_csv" ]] || die 'failed-raw cleanup must run in workflow preflight before immutable input preparation; fork a clean prepared run'
 mkdir -p "$root/input" "$run_root/recipe" "$work_root" "$candidate_root" "$logs_root"
 for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \
   pib-blockly-e2-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
@@ -141,73 +146,15 @@ for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-lo
 done
 install -m 0600 "$stage/pib-password-hash" "$root/input/pib-password-hash"
 install -m 0644 /home/pib/.ssh/authorized_keys "$root/input/authorized_keys"
-verified_helper_tmp=''
 cleanup_sensitive() {
   rm -f -- "$root/input/pib-password-hash"
-  [[ -z "$verified_helper_tmp" ]] || rm -f -- "$verified_helper_tmp"
 }
 trap cleanup_sensitive EXIT
 
 export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 [[ -d /usr/local/lib/pib-image-build/pimod/.git ]] || die 'PIMOD Git checkout is missing.'
 [[ "$(git -C /usr/local/lib/pib-image-build/pimod rev-parse HEAD)" == '27a294976825366e1faca7df03deea0cc0a5efe8' ]] || die 'PIMOD commit pin mismatch.'
-exec 9>/run/lock/pib-build-e2-image.lock
-flock -n 9 || die 'Another E2 image build is already running.'
 cd /usr/local/lib/pib-image-build/pimod
-
-install_locked_host_helper() {
-  local name="$1" source="$2" destination="$3" expected_sha="$4" actual_sha
-  [[ -f "$source" && ! -L "$source" && -r "$source" ]] || die "locked host-helper source is missing or unsafe: $source"
-  [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || die "locked host-helper hash is malformed: $name"
-  if [[ -e "$destination" || -L "$destination" ]]; then
-    [[ -f "$destination" && ! -L "$destination" ]] || die "installed host helper is unsafe: $destination"
-    [[ "$(stat -c '%U:%G:%a' "$destination")" == root:root:755 ]] || die "installed host-helper ownership or mode is unsafe: $destination"
-  fi
-  verified_helper_tmp="$(mktemp "$(dirname -- "$destination")/.${name}.XXXXXX")"
-  install -o root -g root -m 0755 "$source" "$verified_helper_tmp"
-  actual_sha="$(sha256sum "$verified_helper_tmp" | awk '{print $1}')"
-  [[ "$actual_sha" == "$expected_sha" ]] || die "installed host-helper checksum mismatch: $name"
-  bash -n "$verified_helper_tmp" || die "installed host-helper syntax check failed: $name"
-  if [[ -e "$destination" ]] && cmp -s "$verified_helper_tmp" "$destination"; then
-    rm -f -- "$verified_helper_tmp"
-    verified_helper_tmp=''
-    printf 'HOST_HELPER_SYNC=PASS name=%s state=already-current sha256=%s\n' "$name" "$actual_sha" | tee -a "$matrix_log"
-    return 0
-  fi
-  mv -f -- "$verified_helper_tmp" "$destination"
-  verified_helper_tmp=''
-  printf 'HOST_HELPER_SYNC=PASS name=%s state=updated sha256=%s\n' "$name" "$expected_sha" | tee -a "$matrix_log"
-}
-
-# New immutable plans pin the host helpers required to repair a stale runner
-# before capacity checks. Legacy plans predate that metadata and cannot safely
-# request helper replacement or failed-raw cleanup.
-if [[ "$host_maintenance_mode" == LOCKED ]]; then
-  install_locked_host_helper 'pib-e2-ci-runner-privileged' \
-    "$recipe_stage/pib-e2-ci-runner-privileged" \
-    '/usr/local/sbin/pib-e2-ci-runner-privileged' "$expected_wrapper_sha"
-  install_locked_host_helper 'pib-e2-validate-build-lock' \
-    "$locked_recipe_dir/pib-e2-validate-build-lock" \
-    '/usr/local/sbin/pib-e2-validate-build-lock' "$expected_validator_sha"
-  cleanup_helper_source="$stage/pib-e2-cleanup-failed-build-raw"
-  [[ -f "$cleanup_helper_source" && ! -L "$cleanup_helper_source" && -r "$cleanup_helper_source" ]] \
-    || die 'staged failed-raw cleanup helper is missing or unsafe'
-  verified_helper_tmp="$(mktemp /run/pib-e2-cleanup-failed-raw.XXXXXX)"
-  install -o root -g root -m 0700 "$cleanup_helper_source" "$verified_helper_tmp"
-  [[ "$(sha256sum "$verified_helper_tmp" | awk '{print $1}')" == "$expected_cleanup_sha" ]] \
-    || die 'staged failed-raw cleanup helper does not match the immutable build plan'
-  bash -n "$verified_helper_tmp" || die 'staged failed-raw cleanup helper has invalid Bash syntax'
-  for cleanup_run_id in "${cleanup_run_ids[@]}"; do
-    printf 'FAILED_RAW_CLEANUP_START run_id=%s time=%s\n' "$cleanup_run_id" "$(date -Is)" | tee -a "$matrix_log"
-    /bin/bash "$verified_helper_tmp" --run-id "$cleanup_run_id" --expected-root-partuuid "$expected_root_partuuid" \
-      2>&1 | tee -a "$matrix_log"
-  done
-  rm -f -- "$verified_helper_tmp"
-  verified_helper_tmp=''
-else
-  [[ -z "$cleanup_run_ids_csv" ]] || die 'legacy immutable plan cannot request host maintenance; fork the run first'
-  printf 'HOST_HELPER_SYNC=SKIP reason=legacy_build_plan fork_this_run_to_refresh_helpers=required\n' | tee -a "$matrix_log"
-fi
 
 current_variant="$seed_variant"
 current_stage='initialization'

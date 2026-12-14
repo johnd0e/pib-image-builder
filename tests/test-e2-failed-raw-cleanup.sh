@@ -5,7 +5,8 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cleanup="$repo_root/scripts/cleanup-failed-build-raw.sh"
 [[ -f "$cleanup" && -s "$cleanup" ]] || { echo 'Missing failed-raw cleanup helper.' >&2; exit 1; }
 
-grep -Fq "grep -qx 'failed_stage=seed_image_preflight' \"\$matrix_status\"" "$cleanup"
+grep -Fq 'seed_image_preflight)' "$cleanup"
+grep -Fq 'pimod_build)' "$cleanup"
 grep -Fq '[[ -z "$loop_users" ]]' "$cleanup"
 grep -Fq 'fuser -s "$raw"' "$cleanup"
 grep -Fq '[[ -z "$(find "$candidate_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]' "$cleanup"

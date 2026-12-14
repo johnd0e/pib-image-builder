@@ -3,6 +3,8 @@ set -Eeuo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 script="$repo_root/scripts/dispatch-build.sh"
+workflow="$repo_root/.github/workflows/pib-image-builder.yml"
+host_preflight="$repo_root/scripts/check-build-host.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/bin"
@@ -25,6 +27,54 @@ chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH"
 
 "$script" --help >/dev/null
+grep -Fq 'timeout-minutes: 360' "$workflow"
+grep -Fq 'release:' "$workflow"
+grep -Fq 'types: [published]' "$workflow"
+grep -Fq "github.event.release.prerelease == false" "$workflow"
+grep -Fq 'variant=pib5edu' "$repo_root/scripts/resolve-build-request.sh"
+grep -Fq 'default: pib5edu' "$workflow"
+grep -Fq 'bash scripts/check-build-host.sh' "$workflow"
+grep -Fq 'group: pib-e2-image-builder-${{ github.run_id }}' "$workflow"
+grep -Fq 'PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS: ${{ inputs.cleanup_failed_raw_run_ids' "$workflow"
+grep -Fq 'preflight_args+=(--cleanup-failed-raw-run-ids "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS")' "$workflow"
+preflight_line="$(grep -nF 'bash scripts/check-build-host.sh' "$workflow" | head -n 1 | cut -d: -f1)"
+resolve_line="$(grep -nF 'name: Resolve requested image build' "$workflow" | cut -d: -f1)"
+[[ "$resolve_line" -lt "$preflight_line" ]] || {
+  echo 'The full build request must be validated before host cleanup or capacity preflight.' >&2
+  exit 1
+}
+cleanup_line="$(grep -nF 'cleanup-raw "$run_id"' "$host_preflight" | cut -d: -f1)"
+normal_check_line="$(grep -nF 'sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check' "$host_preflight" | tail -n 1 | cut -d: -f1)"
+prepare_job_line="$(grep -n '^  prepare:' "$workflow" | cut -d: -f1)"
+prepare_action_line="$(grep -nF 'name: Select existing run or prepare inputs' "$workflow" | cut -d: -f1)"
+build_job_line="$(grep -n '^  build:' "$workflow" | cut -d: -f1)"
+[[ "$cleanup_line" -lt "$normal_check_line" && "$preflight_line" -lt "$prepare_action_line" && "$prepare_job_line" -lt "$build_job_line" ]] || {
+  echo 'Guarded cleanup and the normal capacity check must finish before input preparation starts.' >&2
+  exit 1
+}
+[[ "$(grep -Fc 'timeout-minutes: 360' "$workflow")" == 2 ]] || {
+  echo 'Input preparation and image build must each have an independent six-hour job budget.' >&2
+  exit 1
+}
+grep -Fq 'needs: [validate, prepare]' "$workflow"
+grep -Fq 'run_id: ${{ steps.select.outputs.run_id }}' "$workflow"
+grep -Fq 'PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}' "$workflow"
+grep -Fq 'pib-e2-mark-release-prepared' "$workflow"
+for path in \
+  /usr/local/sbin/pib-e2-ci-runner-privileged \
+  /usr/local/sbin/pib-e2-validate-build-lock \
+  /usr/local/sbin/pib-e2-check-runner \
+  /etc/tmpfiles.d/pib-e2-build-lock.conf; do
+  grep -Fq "$path" "$host_preflight"
+done
+grep -Fq '/run/lock/pib-build-e2-image.lock' "$host_preflight"
+grep -Fq 'sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check' "$host_preflight"
+grep -Fq 'cleanup-raw "$run_id"' "$host_preflight"
+grep -Fq '/usr/local/sbin/pib-e2-cleanup-failed-build-raw' "$host_preflight"
+grep -Fq 'PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}' "$workflow"
+grep -Fq 'sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged verify-prepared "$PIB_RUN_ID"' "$workflow"
+grep -Fq 'remaining_worker_seconds=$((PIB_E2_JOB_DEADLINE_EPOCH - $(date +%s)))' "$workflow"
+grep -Fq './scripts/build-image.sh "$PIB_RUN_ID" "$PIB_VARIANT" "$remaining_worker_seconds"' "$workflow"
 if "$script" --variant pib5edu >/dev/null 2>&1; then
   echo 'expected dispatch without a source input to fail' >&2
   exit 1

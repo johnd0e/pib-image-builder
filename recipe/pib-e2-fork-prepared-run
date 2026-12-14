@@ -63,6 +63,31 @@ if (( worker == 0 )); then
   exec tmux attach-session -t "$session"
 fi
 
+# Keep the frozen recipe stable while forking and finalizing the new run.
+recipe_stage_lock='/home/pib/e2-stage/.recipe-stage.lock'
+build_lock_file='/run/lock/pib-build-e2-image.lock'
+[[ -f "$recipe_stage_lock" && ! -L "$recipe_stage_lock" ]] || die 'recipe staging lock is missing'
+[[ -f "$build_lock_file" && ! -L "$build_lock_file" && -r "$build_lock_file" ]] \
+  || die 'shared image-build lock is missing or unreadable; rerun the host bootstrap'
+exec 8<"$recipe_stage_lock"
+exec 9<"$build_lock_file"
+wait_for_lock() {
+  local mode="$1" fd="$2" name="$3" now deadline max_wait job_deadline
+  job_deadline="${PIB_E2_JOB_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
+  max_wait="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-21600}"
+  [[ "$job_deadline" =~ ^[0-9]+$ && "$max_wait" =~ ^[0-9]+$ && "$max_wait" -gt 0 ]] || die 'job lock-wait budget is malformed'
+  deadline="$(( $(date +%s) + max_wait ))"
+  (( job_deadline < deadline )) && deadline="$job_deadline"
+  while ! flock -n $mode "$fd"; do
+    now="$(date +%s)"
+    (( now < deadline )) || die "timed out waiting for $name; no fork was created"
+    printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)"
+    sleep 15
+  done
+}
+wait_for_lock -s 8 recipe-staging
+wait_for_lock -s 9 image-build
+
 source_dir="$runs/$source_run_id"
 [[ -d "$source_dir" && ! -L "$source_dir" ]] || die 'source run directory is missing or unsafe'
 source_dir="$(realpath -e -- "$source_dir")"
@@ -70,10 +95,6 @@ case "$source_dir" in "$runs"/*) ;; *) die 'source run escaped the E2 runs direc
 source_lock="$source_dir/build-lock.json"
 [[ -s "$source_lock" && -s "$source_lock.sha256" ]] || die 'source run lock or checksum is missing'
 (cd "$source_dir" && sha256sum --check --status build-lock.json.sha256) || die 'source run lock checksum does not match'
-if sudo -n tmux has-session -t pib-e2-locked-build 2>/dev/null; then
-  die 'an E2 locked image build is active; wait for it to finish before forking inputs'
-fi
-
 readarray -t lock_values < <(python3 - "$source_lock" <<'PY'
 import json, sys
 lock=json.load(open(sys.argv[1], encoding='utf-8'))

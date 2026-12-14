@@ -14,9 +14,12 @@ cat >"$run_dir/build-lock.json" <<EOF
 EOF
 (cd "$run_dir" && sha256sum build-lock.json > build-lock.json.sha256)
 printf '%s\n' "$run_id" >"$releases/v0.7.20.run"
+printf '%s\n' "$run_id" >"$releases/v0.7.20.prepared.run"
 
 actual="$(bash "$recipe_dir/pib-e2-resolve-release-run" v0.7.20 "$releases" "$runs")"
 [[ "$actual" == "$run_id" ]]
+prepared_actual="$(bash "$recipe_dir/pib-e2-resolve-release-prepared-run" v0.7.20 "$releases" "$runs")"
+[[ "$prepared_actual" == "$run_id" ]]
 
 # Release tags automatically build only pib5edu, so a valid release-ready run may contain that one variant.
 python3 - "$run_dir/build-lock.json" <<'PY'
@@ -43,15 +46,28 @@ if bash "$recipe_dir/pib-e2-resolve-release-run" v0.7.20 "$releases" "$runs" >/d
   echo 'Release tag without pib5edu was accepted.' >&2
   exit 1
 fi
+if bash "$recipe_dir/pib-e2-resolve-release-prepared-run" v0.7.20 "$releases" "$runs" >/dev/null 2>&1; then
+  echo 'Prepared release marker without pib5edu was accepted.' >&2
+  exit 1
+fi
 
 if bash "$recipe_dir/pib-e2-resolve-release-run" v0.7.21 "$releases" "$runs" >/dev/null 2>&1; then
   echo 'Missing release marker was accepted.' >&2
+  exit 1
+fi
+if bash "$recipe_dir/pib-e2-resolve-release-prepared-run" v0.7.21 "$releases" "$runs" >/dev/null 2>&1; then
+  echo 'Missing prepared release marker was accepted.' >&2
   exit 1
 fi
 
 printf '%s\n' "$run_id" >"$releases/v0.7.21.run"
 if bash "$recipe_dir/pib-e2-resolve-release-run" v0.7.21 "$releases" "$runs" >/dev/null 2>&1; then
   echo 'Mismatched marker version was accepted.' >&2
+  exit 1
+fi
+printf '%s\n' "$run_id" >"$releases/v0.7.21.prepared.run"
+if bash "$recipe_dir/pib-e2-resolve-release-prepared-run" v0.7.21 "$releases" "$runs" >/dev/null 2>&1; then
+  echo 'Mismatched prepared marker version was accepted.' >&2
   exit 1
 fi
 

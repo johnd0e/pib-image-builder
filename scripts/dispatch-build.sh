@@ -14,7 +14,7 @@ Options:
   --publish-manifest   Upload the generated manifest to an existing matching
                        stable GitHub Release
   --cleanup-failed-raw-run-ids IDS
-                       Clean exact failed seed_image_preflight raw runs before
+                       Clean exact failed seed_image_preflight or pimod_build raw runs before
                        capacity checks (requires --version or --fork-run-id)
   -h, --help           Show this help
 

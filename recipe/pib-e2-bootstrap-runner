@@ -51,6 +51,7 @@ available_bytes="$(df -B1 --output=avail / | tail -n 1 | tr -d ' ')"
 id pib >/dev/null 2>&1 || die 'operator account pib does not exist'
 pib_primary_group="$(id -gn pib)"
 getent group "$pib_primary_group" >/dev/null || die "primary group for pib does not exist: $pib_primary_group"
+getent group pib >/dev/null || die 'pib group required for shared E2 lock access does not exist'
 command -v apt-get >/dev/null || die 'apt-get is missing'
 
 readonly pimod_commit='27a294976825366e1faca7df03deea0cc0a5efe8'
@@ -165,7 +166,7 @@ apt-get install -y --no-install-recommends \
   containerd.io=2.4.2-4~debian.13~trixie \
   docker-buildx-plugin=0.39.1-1~debian.13~trixie \
   docker-compose-plugin=5.8.1-1~debian.13~trixie \
-  zstd xz-utils rsync tmux util-linux kpartx parted dosfstools e2fsprogs \
+  zstd xz-utils rsync tmux util-linux psmisc kpartx parted dosfstools e2fsprogs \
   qemu-user-static binfmt-support qemu-user-binfmt sudo
 
 if [[ ! -e "$pimod_dir" ]]; then
@@ -218,6 +219,28 @@ for directory in candidate logs work input recipe; do
   [[ "$(stat -c %d "$path")" == "$(stat -c %d /)" ]] || die "directory is not on root NVMe filesystem: $path"
   [[ "$(stat -c %U "$path")" == pib ]] || die "directory is not owned by pib: $path"
 done
+
+# The unprivileged staging/fork helpers take a shared read lock to distinguish
+# an active image worker from a stale tmux shell. /run is volatile, so install
+# a tmpfiles rule that recreates the lock inode at every boot before use.
+readonly build_lock_file='/run/lock/pib-build-e2-image.lock'
+readonly tmpfiles_source="$(dirname -- "${BASH_SOURCE[0]}")/pib-e2-build-lock.conf"
+readonly tmpfiles_target='/etc/tmpfiles.d/pib-e2-build-lock.conf'
+[[ -s "$tmpfiles_source" ]] || die 'E2 build-lock tmpfiles rule is missing next to bootstrap'
+if [[ -e "$tmpfiles_target" ]]; then
+  [[ -f "$tmpfiles_target" && ! -L "$tmpfiles_target" ]] || die 'E2 build-lock tmpfiles rule path is unsafe'
+  cmp -s "$tmpfiles_source" "$tmpfiles_target" || die 'installed E2 build-lock tmpfiles rule differs; preserving it'
+else
+  install -o root -g root -m 0644 "$tmpfiles_source" "$tmpfiles_target"
+fi
+if [[ -e "$build_lock_file" || -L "$build_lock_file" ]]; then
+  [[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] || die 'E2 image-build lock path is not a regular file'
+fi
+systemd-tmpfiles --create "$tmpfiles_target"
+[[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] || die 'systemd-tmpfiles did not create the E2 build lock'
+chown root:pib "$build_lock_file"
+chmod 0660 "$build_lock_file"
+[[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == 'root:pib:660' ]] || die 'E2 build lock has unexpected ownership or mode'
 
 if [[ ! -e "$data_root/runner-tools.json" ]]; then
   python3 - "$data_root/runner-tools.json.tmp" "$pimod_commit" "$pishrink_version" "$pishrink_commit" "$pishrink_sha" <<'PY'
