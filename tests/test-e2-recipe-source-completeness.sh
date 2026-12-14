@@ -21,6 +21,10 @@ if missing:
     raise SystemExit("finalizer references missing checked-in recipe files: " + ", ".join(missing))
 
 template = (recipe / "pib-blockly-e2-locked.Pifile").read_text(encoding="utf-8")
+root_mode = template.find("RUN chmod 0755 /")
+first_apt = template.find("bootstrap-update apt-get update")
+if root_mode < 0 or first_apt < 0 or root_mode > first_apt:
+    raise SystemExit("locked Pifile must make the image root searchable before its first APT operation")
 references = set(re.findall(r"@@RECIPE_DIR@@/([A-Za-z0-9][A-Za-z0-9._-]*)", template))
 unlocked = sorted(references - names)
 if unlocked:
