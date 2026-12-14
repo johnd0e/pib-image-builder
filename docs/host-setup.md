@@ -22,6 +22,8 @@ Run the canonical root-level health check after bootstrap and after changing run
 sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
 ```
 
+If the Pi is not reachable over SSH from the operator workstation but its Actions runner is online, run **Actions → Inspect PIB image build host → Run workflow**. This read-only workflow reports root-device identity, available disk space, the installed CI-wrapper hash, and the guarded health-check result. An optional immutable run ID adds its status and log tail. It does not repair, clean, or build anything.
+
 The command is permitted by the narrow sudoers rule and verifies the NVMe root/PARTUUID, disk space, pinned build tools, Docker and loop access, sudoers/wrapper permissions, and the Imager HTTP service health. A successful check ends with `RUNNER_CHECK=PASS`. Run it through this wrapper; do not invoke `pib-e2-check-runner` directly as `pib`, because direct non-root invocation can report false failures for root-only tools and `/usr/sbin` commands.
 
 ## Provisioning sequence
