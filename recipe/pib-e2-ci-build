@@ -73,6 +73,18 @@ case "$state" in
       exit 1
     fi
     ;;
+  RETRYABLE:LOCK_BUSY)
+    start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds")"
+    printf '%s\n' "$start_output"
+    if grep -Fq "E2_CI_BUILD_STARTED run_id=$run_id " <<<"$start_output"; then
+      worker_may_be_active=true
+    elif grep -Fq "E2_CI_BUILD_ALREADY_ACTIVE run_id=$run_id " <<<"$start_output"; then
+      worker_may_be_active=false
+    else
+      echo 'Retryable CI build start returned no recognized ownership result.' >&2
+      exit 1
+    fi
+    ;;
   RUNNING)
     worker_may_be_active=false
     printf 'E2_CI_BUILD_RESUME run_id=%s state=%s\n' "$run_id" "$state"
@@ -101,6 +113,12 @@ while :; do
       printf 'E2_CI_BUILD_HEARTBEAT run_id=%s time=%s\n' "$run_id" "$(date -Is)"
       sudo -n "$runner" tail "$run_id"
       sleep 20
+      ;;
+    RETRYABLE:LOCK_BUSY)
+      worker_may_be_active=false
+      sudo -n "$runner" tail "$run_id" || true
+      echo "E2_CI_BUILD_RETRYABLE run_id=$run_id reason=lock-busy; rerun this workflow to retry the same prepared inputs." >&2
+      exit 75
       ;;
     PASS)
       worker_may_be_active=false

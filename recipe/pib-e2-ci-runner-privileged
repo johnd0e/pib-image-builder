@@ -90,6 +90,7 @@ logs_dir="/var/lib/pib-image-build/e2/logs/$run_id"
 status_dir='/var/lib/pib-image-build/e2/ci-status'
 status_file="$status_dir/$run_id.exit"
 started_file="$status_dir/$run_id.started"
+retryable_file="$status_dir/$run_id.retryable"
 # systemd owns each detached worker and collects its transient unit after exit.
 # This avoids persistent shells and makes an interrupted worker detectable.
 systemd_run_id="${run_id//./_}"
@@ -144,6 +145,11 @@ case "$action" in
       printf 'E2_CI_BUILD_ALREADY_ACTIVE run_id=%s unit=%s\n' "$run_id" "$systemd_unit"
       exit 0
     fi
+    if [[ -s "$retryable_file" ]]; then
+      [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'
+      rm -f -- "$retryable_file" "$status_file" "$started_file"
+      printf 'E2_CI_BUILD_RETRY_PREVIOUS run_id=%s reason=lock-busy\n' "$run_id"
+    fi
     [[ ! -e "$started_file" ]] || die 'this run already has a start marker; refusing to restart its worker'
     [[ ! -e "$status_file" ]] || die 'this run already has a worker exit marker; query status instead of restarting it'
     worker="$run_dir/recipe/pib-build-e2-locked-variants"
@@ -153,7 +159,11 @@ case "$action" in
     printf -v status_tmp '%q' "$status_file.tmp"
     printf -v status_target '%q' "$status_file"
     worker_deadline="$(( $(date +%s) + runtime_limit_seconds ))"
-    worker_script="export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command rc=\$?; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
+    retryable_tmp="$retryable_file.tmp"
+    printf -v retryable_tmp_q '%q' "$retryable_tmp"
+    printf -v retryable_target_q '%q' "$retryable_file"
+    printf -v started_file_q '%q' "$started_file"
+    worker_script="export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'E2_CI_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
     systemd-run --quiet --collect --unit="$systemd_unit" \
       --property=Type=exec --property=Restart=no --property=TimeoutStartSec=0 \
       --property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s \
@@ -185,6 +195,10 @@ case "$action" in
       [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
       worker_finished=true
       if [[ "$rc" != 0 ]]; then echo "FAIL:$rc"; exit 0; fi
+    elif [[ -s "$retryable_file" ]]; then
+      [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'
+      if systemctl is-active --quiet "$systemd_unit"; then echo RUNNING; else echo 'RETRYABLE:LOCK_BUSY'; fi
+      exit 0
     elif [[ -e "$status_dir/$run_id.start.lock" ]] \
       && ! flock -n "$status_dir/$run_id.start.lock" -c true; then
       echo RUNNING

@@ -119,7 +119,12 @@ wait_for_lock() {
   (( build_lock_deadline < deadline )) && deadline="$build_lock_deadline"
   while ! flock -n $mode "$fd"; do
     now="$(date +%s)"
-    (( now < deadline )) || die "timed out waiting for the $name lock"
+    if (( now >= deadline )); then
+      message="E2_LOCK_WAIT_RETRYABLE name=$name run_id=$run_id time=$(date -Is)"
+      echo "$message" >&2
+      printf '%s\n' "$message" >>"$matrix_log"
+      return 75
+    fi
     if (( now - last_report >= 30 )); then
       printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)" | tee -a "$matrix_log"
       last_report="$now"

@@ -34,6 +34,9 @@ grep -Fq '[[ -f "$run_dir/recipe/pib-build-e2-locked-variants" && -r "$run_dir/r
 grep -Fq 'install -m 0644 "$source" "$temporary"' "$recipe_dir/pib-e2-finalize-inputs"
 grep -Fq 'printf -v worker_command '\''%q '\'' /bin/bash "$worker" "$lock_file" "${selection[@]}"' "$wrapper"
 grep -Fq 'worker_script="export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command' "$wrapper"
+grep -Fq 'E2_CI_WORKER_RETRYABLE reason=lock-busy' "$wrapper"
+grep -Fq 'E2_CI_BUILD_RETRY_PREVIOUS run_id=%s reason=lock-busy' "$wrapper"
+grep -Fq 'RETRYABLE:LOCK_BUSY' "$wrapper"
 grep -Fq 'worker_deadline="$(( $(date +%s) + runtime_limit_seconds ))"' "$wrapper"
 grep -Fq 'systemd_unit="pib-e2-build-$systemd_run_id.service"' "$wrapper"
 grep -Fq 'systemd_run_id="${run_id//./_}"' "$wrapper"
@@ -52,6 +55,7 @@ if grep -Eq 'tmux (new-session|attach-session|set-option)' "$wrapper"; then
   exit 1
 fi
 grep -Fq 'started_file="$status_dir/$run_id.started"' "$wrapper"
+grep -Fq 'retryable_file="$status_dir/$run_id.retryable"' "$wrapper"
 grep -Fq 'this run already has a start marker; refusing to restart its worker' "$wrapper"
 grep -Fq 'FAIL:125' "$wrapper"
 grep -Fq 'cancel)' "$wrapper"
