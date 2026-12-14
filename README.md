@@ -64,6 +64,8 @@ The one-variant release default is a deliberate current setting. The Imager mani
 
 See [`skills/pib-image-builder-runner/SKILL.md`](skills/pib-image-builder-runner/SKILL.md) for the agent workflow. It requires the agent to verify the machine, use a visible terminal for interactive tokens and sudo prompts, preserve logs, avoid duplicate runner registrations, and report verified state rather than assuming a process launch succeeded.
 
+For API-first manual builds and run monitoring, see [`skills/pib-image-builder-workflow/SKILL.md`](skills/pib-image-builder-workflow/SKILL.md). The parameterized [`scripts/dispatch-build.sh`](scripts/dispatch-build.sh) starts a build from a version, prepared run, or forked prepared run without exposing a GitHub token.
+
 ## Security
 
 - Never run self-hosted jobs for `pull_request` from untrusted forks.
