@@ -44,15 +44,34 @@ for path in \
   /var/lib/pib-image-build/e2/logs \
   /home/pib/e2-stage/runs; do
   if [[ -d "$path" ]]; then
-    du -x -B1 -s "$path" 2>/dev/null || printf 'DU_FAILED=%s\n' "$path"
+    du -x -B1 --max-depth=1 "$path" 2>/dev/null | sort -n | tail -n 16 || printf 'DU_FAILED=%s\n' "$path"
   else
     printf 'ABSENT=%s\n' "$path"
   fi
 done
 while IFS= read -r runner_work; do
   [[ -n "$runner_work" ]] || continue
-  du -x -B1 -s "$runner_work" 2>/dev/null || printf 'DU_FAILED=%s\n' "$runner_work"
+  du -x -B1 --max-depth=1 "$runner_work" 2>/dev/null | sort -n | tail -n 16 || printf 'DU_FAILED=%s\n' "$runner_work"
 done < <(find /home/pib -mindepth 1 -maxdepth 5 -type d -name _work -print 2>/dev/null || true)
+publication_index='/home/pib/.local/state/pib-e2-image-http/publications.json'
+if [[ -f "$publication_index" && ! -L "$publication_index" ]]; then
+  python3 - "$publication_index" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+releases = state.get("releases", {})
+if not isinstance(releases, dict):
+    raise SystemExit("Imager publication index has an invalid releases object")
+print(f"IMAGER_CURRENT_RUN_ID={state.get('current_run_id', '')}")
+for run_id, publication in sorted(releases.items()):
+    files = publication.get("files", {}) if isinstance(publication, dict) else {}
+    print(f"IMAGER_PUBLISHED_RUN_ID={run_id} files={len(files) if isinstance(files, dict) else 0}")
+PY
+else
+  echo 'IMAGER_PUBLICATION_INDEX=ABSENT'
+fi
 
 if [[ -n "$run_id" ]]; then
   version="${run_id#*-}"
