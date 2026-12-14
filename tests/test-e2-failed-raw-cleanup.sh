@@ -9,6 +9,11 @@ grep -Fq "grep -qx 'failed_stage=seed_image_preflight' \"\$matrix_status\"" "$cl
 grep -Fq '[[ -z "$loop_users" ]]' "$cleanup"
 grep -Fq 'fuser -s "$raw"' "$cleanup"
 grep -Fq '[[ -z "$(find "$candidate_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]' "$cleanup"
+grep -Fq 'run_dir="/home/pib/e2-stage/runs/$run_id"' "$cleanup"
+if grep -Fq 'run_dir="/var/lib/pib-image-build/e2/runs/$run_id"' "$cleanup"; then
+  echo 'Failed-raw cleanup must read build locks from the immutable input run directory.' >&2
+  exit 1
+fi
 grep -Fq 'rm -- "$raw"' "$cleanup"
 grep -Fq 'FAILED_RAW_CLEANUP=PASS run_id=%s' "$cleanup"
 
