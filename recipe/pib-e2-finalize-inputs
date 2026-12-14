@@ -10,6 +10,7 @@ die() { echo "E2 input finalization refused: $*" >&2; exit 1; }
 lock_file="$(realpath -e -- "$1")" || die 'build lock is missing'
 case "$lock_file" in "$runs"/*/build-lock.json) ;; *) die 'build lock must be under the E2 runs directory' ;; esac
 run_dir="$(dirname -- "$lock_file")"
+recipe_dir="$run_dir/recipe"
 (cd "$run_dir" && sha256sum --check --status build-lock.json.sha256) || die 'build-lock checksum does not match'
 state="$(python3 - "$lock_file" <<'PY'
 import json, sys
@@ -70,7 +71,6 @@ files=(
   99-pib-e2-update-ip
   docker-compose.offline.yaml
 )
-recipe_dir="$run_dir/recipe"
 mkdir -p -m 0750 "$recipe_dir"
 for name in "${files[@]}"; do
   source="$stage/$name"
