@@ -86,11 +86,15 @@ New immutable CI builds also verify the helper hashes recorded in their locked b
 To reclaim only failed seed raw files as part of a new immutable build, pass their exact run IDs to the manual workflow. Use either `version` or `fork_run_id`; a frozen existing `run_id` cannot be changed to include maintenance instructions:
 
 ```bash
+: "${PREPARED_SOURCE_RUN_ID:?set the prepared source run ID}"
+: "${FAILED_SEED_RUN_IDS:?set verified seed_image_preflight run IDs, comma-separated}"
 scripts/dispatch-build.sh \
-  --fork-run-id 20261211T223126Z-v0.7.19-80678 \
+  --fork-run-id "$PREPARED_SOURCE_RUN_ID" \
   --variant pib5edu \
-  --cleanup-failed-raw-run-ids 20261211T171132Z-v0.7.19-53376,20261211T221622Z-v0.7.19-69507,20261211T223126Z-v0.7.19-80678
+  --cleanup-failed-raw-run-ids "$FAILED_SEED_RUN_IDS"
 ```
+
+Set these variables to the prepared source run and exact run IDs independently verified to have failed at `seed_image_preflight`. Never include runs that reached variant build or image preflight; preserve those raw files for diagnosis.
 
 The IDs are frozen into that new run's build plan. Before the capacity check, the root worker verifies each run independently: it must have failed at `seed_image_preflight`, have no seed PASS status or candidate output, and its raw must not be attached to a loop device or used by a process. Only that exact raw file is removed; logs, inputs and all other run files remain. If any check refuses a run, the worker stops before building. The list is optional; omit it when no failed raw cleanup is needed. The standalone [`cleanup-failed-build-raw.sh`](../scripts/cleanup-failed-build-raw.sh) applies the same checks for a manually managed cleanup.
 

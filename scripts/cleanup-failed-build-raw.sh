@@ -43,7 +43,7 @@ actual_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
   || die 'recorded runner PARTUUID does not match the current NVMe root'
 
 work_dir="/var/lib/pib-image-build/e2/work/$run_id"
-run_dir="/var/lib/pib-image-build/e2/runs/$run_id"
+run_dir="/home/pib/e2-stage/runs/$run_id"
 logs_dir="/var/lib/pib-image-build/e2/logs/$run_id"
 candidate_dir="/var/lib/pib-image-build/e2/candidate/$run_id"
 lock_file="$run_dir/build-lock.json"

@@ -47,29 +47,30 @@ grep -Fqx 'publish_manifest=false' "$calls"
 grep -Fqx 'version=v0.7.19' "$calls"
 
 : >"$calls"
-"$script" --fork-run-id 20261211T223126Z-v0.7.19-80678 --variant all --publish-manifest >/dev/null
-grep -Fqx 'fork_run_id=20261211T223126Z-v0.7.19-80678' "$calls"
+source_run_id='20260101T000000Z-v0.7.19-10001'
+"$script" --fork-run-id "$source_run_id" --variant all --publish-manifest >/dev/null
+grep -Fqx "fork_run_id=$source_run_id" "$calls"
 grep -Fqx 'variant=all' "$calls"
 grep -Fqx 'publish_manifest=true' "$calls"
 
 : >"$calls"
-cleanup_ids='20261211T171132Z-v0.7.19-53376,20261211T221622Z-v0.7.19-69507,20261211T223126Z-v0.7.19-80678'
-"$script" --fork-run-id 20261211T223126Z-v0.7.19-80678 --variant pib5edu \
+cleanup_ids='20260101T000001Z-v0.7.19-10002,20260101T000002Z-v0.7.19-10003'
+"$script" --fork-run-id "$source_run_id" --variant pib5edu \
   --cleanup-failed-raw-run-ids "$cleanup_ids" >/dev/null
 grep -Fqx "cleanup_failed_raw_run_ids=$cleanup_ids" "$calls"
 
-if "$script" --run-id 20261211T223126Z-v0.7.19-80678 \
-  --cleanup-failed-raw-run-ids 20261211T171132Z-v0.7.19-53376 >/dev/null 2>&1; then
+if "$script" --run-id "$source_run_id" \
+  --cleanup-failed-raw-run-ids 20260101T000001Z-v0.7.19-10002 >/dev/null 2>&1; then
   echo 'expected cleanup with a frozen existing run to fail' >&2
   exit 1
 fi
-if "$script" --fork-run-id 20261211T223126Z-v0.7.19-80678 \
-  --cleanup-failed-raw-run-ids '20261211T171132Z-v0.7.19-53376,20261211T171132Z-v0.7.19-53376' >/dev/null 2>&1; then
+if "$script" --fork-run-id "$source_run_id" \
+  --cleanup-failed-raw-run-ids '20260101T000001Z-v0.7.19-10002,20260101T000001Z-v0.7.19-10002' >/dev/null 2>&1; then
   echo 'expected duplicate cleanup IDs to fail' >&2
   exit 1
 fi
 
-if "$script" --version v0.7.19 --run-id 20261211T223126Z-v0.7.19-80678 >/dev/null 2>&1; then
+if "$script" --version v0.7.19 --run-id "$source_run_id" >/dev/null 2>&1; then
   echo 'expected mutually exclusive source inputs to fail' >&2
   exit 1
 fi
