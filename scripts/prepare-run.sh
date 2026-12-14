@@ -100,9 +100,11 @@ done
 
 temporary=''
 backup=''
+cleanup_helper_tmp=''
 cleanup() {
   local rc=$?
   if [[ -n "$temporary" && -d "$temporary" ]]; then rm -rf -- "$temporary"; fi
+  if [[ -n "$cleanup_helper_tmp" && -e "$cleanup_helper_tmp" ]]; then rm -f -- "$cleanup_helper_tmp"; fi
   if [[ -n "$backup" && -d "$backup" && ! -e "$recipe_target" ]]; then mv -- "$backup" "$recipe_target"; fi
   return "$rc"
 }
@@ -131,6 +133,21 @@ fi
 trap - EXIT
 exec 9>&-
 printf 'RECIPE_STAGE=PASS source=%s target=%s\n' "$recipe_source" "$recipe_target"
+
+# The cleanup helper runs only from a new immutable build plan. Keep a staged
+# copy outside recipe/ so the frozen image recipe manifest remains unchanged.
+cleanup_helper_source="$project_root/scripts/cleanup-failed-build-raw.sh"
+cleanup_helper_target="$stage_root/pib-e2-cleanup-failed-build-raw"
+trap '[[ -z "$cleanup_helper_tmp" ]] || rm -f -- "$cleanup_helper_tmp"' EXIT
+[[ -f "$cleanup_helper_source" && ! -L "$cleanup_helper_source" ]] || die 'failed-raw cleanup helper is missing or unsafe'
+bash -n "$cleanup_helper_source" || die 'failed-raw cleanup helper has invalid Bash syntax'
+cleanup_helper_tmp="$(mktemp "$stage_root/.pib-e2-cleanup-failed-build-raw.XXXXXX")"
+install -m 0644 "$cleanup_helper_source" "$cleanup_helper_tmp"
+cmp -s "$cleanup_helper_source" "$cleanup_helper_tmp" || die 'staged failed-raw cleanup helper differs from the checkout'
+mv -f -- "$cleanup_helper_tmp" "$cleanup_helper_target"
+cleanup_helper_tmp=''
+printf 'FAILED_RAW_CLEANUP_HELPER_STAGE=PASS sha256=%s\n' \
+  "$(sha256sum "$cleanup_helper_target" | awk '{print $1}')"
 
 case "$operation" in
   prepare)

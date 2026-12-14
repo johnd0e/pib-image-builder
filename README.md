@@ -23,7 +23,7 @@ The workflow uses a dedicated label (`pib-e2-image-builder`) so it does not cons
 
 When a repository update changes the installed root-owned CI wrapper or lock validator, refresh those two managed files with [`scripts/update-pib-e2-host-helpers.sh`](scripts/update-pib-e2-host-helpers.sh) as documented in [the host setup guide](docs/host-setup.md#refresh-the-installed-ci-helpers). This avoids carrying an older privileged helper across workflow updates.
 
-To reclaim a failed seed's raw intermediate without deleting its diagnostic logs or immutable run inputs, use [`scripts/cleanup-failed-build-raw.sh`](scripts/cleanup-failed-build-raw.sh) only after confirming the run failed at `seed_image_preflight` and no candidate was produced. It verifies the NVMe root identity, failure status, empty candidate directory, detached loop state, and that no process is using the raw before deleting exactly that file.
+Each new immutable CI run freezes the expected CI-wrapper, lock-validator and failed-raw-cleanup hashes. The root build worker verifies and atomically refreshes stale root-owned helpers before its capacity check. A manual dispatch can also provide `cleanup_failed_raw_run_ids` (comma-separated) when preparing a version or forking a prepared run; every listed raw is revalidated and only a failed `seed_image_preflight` raw with no candidate, active process or loop attachment is removed. Existing run inputs, logs and candidate directories are preserved, and any refused cleanup stops the build before capacity checks. See [the host setup guide](docs/host-setup.md#recover-space-from-failed-seed-runs).
 
 ## Add a second runner
 

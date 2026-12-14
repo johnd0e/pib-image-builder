@@ -73,6 +73,21 @@ plan_path = input_file("build_plan", "manifest_path", "manifest_sha256")
 plan = json.loads(plan_path.read_text(encoding="utf-8"))
 if plan.get("schema_version") != 1 or plan.get("run_id") != run_id or plan.get("software_version") != lock["software_version"] or plan.get("smart_chats") != lock["smart_chats"]:
     raise SystemExit("build plan identity does not match the build lock")
+maintenance = plan.get("ci_host_maintenance")
+cleanup_run_ids = plan.get("cleanup_failed_raw_run_ids", [])
+if maintenance is not None:
+    if not isinstance(maintenance, dict):
+        raise SystemExit("build plan CI host-maintenance metadata is malformed")
+    for key in ("privileged_wrapper_sha256", "build_lock_validator_sha256", "failed_raw_cleanup_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", str(maintenance.get(key, ""))):
+            raise SystemExit(f"build plan CI host-maintenance hash is missing or malformed: {key}")
+if not isinstance(cleanup_run_ids, list) or any(
+    not isinstance(item, str) or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+", item)
+    for item in cleanup_run_ids
+) or len(cleanup_run_ids) != len(set(cleanup_run_ids)):
+    raise SystemExit("build plan failed-raw cleanup run IDs are malformed or duplicated")
+if cleanup_run_ids and maintenance is None:
+    raise SystemExit("build plan requests failed-raw cleanup without pinned CI host-maintenance helpers")
 target = plan.get("target_first_boot", {})
 if target.get("package_install_or_upgrade") is not False or target.get("docker_pull_or_build") is not False or target.get("network_required_for_local_readiness") is not False:
     raise SystemExit("build plan does not guarantee network-independent target first boot")
@@ -105,5 +120,12 @@ for item in files:
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if digest != item.get("sha256"):
         raise SystemExit(f"frozen recipe file checksum mismatch: {rel}")
+if maintenance is not None:
+    frozen_validator_sha = next(
+        (item.get("sha256") for item in files if Path(item.get("path", "")).name == "pib-e2-validate-build-lock"),
+        None,
+    )
+    if maintenance["build_lock_validator_sha256"] != frozen_validator_sha:
+        raise SystemExit("build plan validator hash does not match the frozen recipe")
 print(f"LOCK_INPUTS_PASS run_id={run_id} version={lock['software_version']} smart_chats={lock['smart_chats']} variants={','.join(variants)}")
 PY

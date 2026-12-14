@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 stage='/home/pib/e2-stage/recipe'
+stage_root='/home/pib/e2-stage'
 runs='/home/pib/e2-stage/runs'
 die() { echo "E2 input finalization refused: $*" >&2; exit 1; }
 [[ "$EUID" -ne 0 ]] || die 'run as pib, not root'
@@ -16,6 +17,24 @@ print(json.load(open(sys.argv[1], encoding='utf-8')).get('state', ''))
 PY
 )"
 [[ "$state" == payload-prepared || "$state" == prepared ]] || die "expected payload-prepared or prepared lock, found $state"
+
+cleanup_run_ids=()
+cleanup_run_ids_csv="${PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS:-}"
+if [[ -n "$cleanup_run_ids_csv" ]]; then
+  IFS=',' read -r -a cleanup_run_ids <<<"$cleanup_run_ids_csv"
+  declare -A seen_cleanup_run_ids=()
+  for cleanup_run_id in "${cleanup_run_ids[@]}"; do
+    [[ "$cleanup_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] \
+      || die "malformed failed-raw cleanup run ID: $cleanup_run_id"
+    [[ -z "${seen_cleanup_run_ids[$cleanup_run_id]:-}" ]] || die "duplicate failed-raw cleanup run ID: $cleanup_run_id"
+    seen_cleanup_run_ids[$cleanup_run_id]=1
+  done
+fi
+for helper in "$stage/pib-e2-ci-runner-privileged" "$recipe_dir/pib-e2-validate-build-lock" \
+  "$stage_root/pib-e2-cleanup-failed-build-raw"; do
+  [[ -f "$helper" && ! -L "$helper" ]] || die "host-maintenance helper is missing or unsafe: $helper"
+  bash -n "$helper" || die "host-maintenance helper has invalid Bash syntax: $helper"
+done
 
 files=(
   pib-e2-resolve-version
@@ -101,6 +120,10 @@ PIB_E2_RECIPE_MANIFEST_SHA="$recipe_manifest_sha" \
 PIB_E2_OS_PACKAGES_SHA="$(recipe_file_sha pib-e2-os-packages)" \
 PIB_E2_BUILD_APPS_SHA="$(recipe_file_sha pib-e2-build-apps)" \
 PIB_E2_FIRST_BOOT_SHA="$(recipe_file_sha pib-e2-first-boot)" \
+PIB_E2_CI_WRAPPER_SHA="$(sha256sum "$stage/pib-e2-ci-runner-privileged" | awk '{print $1}')" \
+PIB_E2_VALIDATOR_SHA="$(recipe_file_sha pib-e2-validate-build-lock)" \
+PIB_E2_CLEANUP_HELPER_SHA="$(sha256sum "$stage_root/pib-e2-cleanup-failed-build-raw" | awk '{print $1}')" \
+PIB_E2_CLEANUP_RUN_IDS="$(printf '%s\n' "${cleanup_run_ids[@]}" | python3 -c 'import json,sys; print(json.dumps([line.rstrip("\n") for line in sys.stdin if line.rstrip("\n")]))')" \
 python3 - "$build_plan_tmp" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
@@ -110,6 +133,12 @@ document={
   'software_version': os.environ['PIB_E2_VERSION'],
   'smart_chats': os.environ['PIB_E2_SMART_CHATS'],
   'recipe_manifest_sha256': os.environ['PIB_E2_RECIPE_MANIFEST_SHA'],
+  'ci_host_maintenance': {
+    'privileged_wrapper_sha256': os.environ['PIB_E2_CI_WRAPPER_SHA'],
+    'build_lock_validator_sha256': os.environ['PIB_E2_VALIDATOR_SHA'],
+    'failed_raw_cleanup_sha256': os.environ['PIB_E2_CLEANUP_HELPER_SHA'],
+  },
+  'cleanup_failed_raw_run_ids': json.loads(os.environ['PIB_E2_CLEANUP_RUN_IDS']),
   'image_build': {
     'network_required': True,
     'apt_resolution': 'live configured repositories during the single shared PIMOD seed build',

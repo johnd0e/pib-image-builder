@@ -29,6 +29,10 @@ on:
         required: true
         type: boolean
         default: false
+      cleanup_failed_raw_run_ids:
+        description: Optional comma-separated failed seed_image_preflight run IDs to clean before capacity checks (requires version or fork_run_id)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -88,11 +92,35 @@ jobs:
           PIB_VARIANT: ${{ steps.request.outputs.variant }}
           PIB_PREPARE: ${{ steps.request.outputs.prepare }}
           PIB_RELEASE_BUILD: ${{ steps.request.outputs.release }}
+          PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS: ${{ inputs.cleanup_failed_raw_run_ids || '' }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
           run_id="$PIB_RUN_ID"
           mark_release=false
+          if [[ -n "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" ]]; then
+            [[ -z "$PIB_RUN_ID" || "$PIB_PREPARE" == true || -n "$PIB_FORK_RUN_ID" ]] || {
+              echo 'Failed raw cleanup requires a newly prepared or forked immutable run; run_id cannot be reused.' >&2
+              exit 2
+            }
+            if [[ "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" == ,* || "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" == *, || "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" == *,,* ]]; then
+              echo 'Cleanup run IDs must be comma-separated without empty entries.' >&2
+              exit 2
+            fi
+            IFS=',' read -r -a cleanup_run_ids <<<"$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS"
+            declare -A seen_cleanup_run_ids=()
+            for cleanup_run_id in "${cleanup_run_ids[@]}"; do
+              [[ "$cleanup_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || {
+                echo "Malformed failed raw run ID: $cleanup_run_id" >&2
+                exit 2
+              }
+              [[ -z "${seen_cleanup_run_ids[$cleanup_run_id]:-}" ]] || {
+                echo "Duplicate failed raw run ID: $cleanup_run_id" >&2
+                exit 2
+              }
+              seen_cleanup_run_ids[$cleanup_run_id]=1
+            done
+          fi
           if [[ -n "$PIB_FORK_RUN_ID" ]]; then
             fork_log="$RUNNER_TEMP/pib-image-fork-$GITHUB_RUN_ID.log"
             set +e
