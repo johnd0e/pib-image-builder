@@ -26,21 +26,20 @@ grep -Fq 'Hash all multi-gigabyte inputs once at launch.' "$wrapper"
 grep -Fq '[[ -f "$run_dir/recipe/pib-build-e2-locked-variants" && -r "$run_dir/recipe/pib-build-e2-locked-variants" && ! -L "$run_dir/recipe/pib-build-e2-locked-variants" ]]' "$wrapper"
 grep -Fq 'install -m 0644 "$source" "$temporary"' "$recipe_dir/pib-e2-finalize-inputs"
 grep -Fq 'printf -v worker_command '\''%q '\'' /bin/bash "$worker" "$lock_file" "${selection[@]}"' "$wrapper"
-grep -Fq 'tmux new-session -d -s "$session" /bin/bash --noprofile --norc "$launcher_file"' "$wrapper"
-grep -Fq 'tmux set-option -t "=$session" @pib_e2_run_id "$run_id"' "$wrapper"
-grep -Fq 'exec /usr/bin/sleep infinity' "$wrapper"
-grep -Fq 'rm -f -- "$launcher_file"' "$wrapper"
+grep -Fq 'worker_script="set +e; $worker_command' "$wrapper"
+grep -Fq 'tmux new-session -d -s "$session" -e "PIB_E2_RUN_ID=$run_id" /bin/bash --noprofile --norc -c "$worker_script"' "$wrapper"
+grep -Fq 'tmux show-environment -t "=$session" PIB_E2_RUN_ID' "$wrapper"
 grep -Fq 'tmux kill-session -t "=$session" 2>/dev/null || true' "$wrapper"
-if grep -Fq 'tmux send-keys' "$wrapper"; then
-  echo 'CI runner must start its worker directly instead of racing a send-keys command against an interactive shell.' >&2
+if grep -Eq 'tmux set-option|tmux send-keys' "$wrapper"; then
+  echo 'CI runner must create the worker session with its run identity, without a follow-up attachment race.' >&2
   exit 1
 fi
 grep -Fq 'started_file="$status_dir/$run_id.started"' "$wrapper"
 grep -Fq 'build session disappeared without recording its exit status; refusing to start a duplicate' "$wrapper"
-new_session_line="$(grep -nF 'tmux new-session -d -s "$session"' "$wrapper" | cut -d: -f1)"
-run_id_option_line="$(grep -nF 'tmux set-option -t "=$session" @pib_e2_run_id' "$wrapper" | cut -d: -f1)"
-[[ "$new_session_line" -lt "$run_id_option_line" ]] || {
-  echo 'CI runner must create a persistent worker session before attaching run identity.' >&2
+started_line="$(grep -nF 'mv -- "$started_file.tmp" "$started_file"' "$wrapper" | cut -d: -f1)"
+new_session_line="$(grep -nF 'tmux new-session -d -s "$session" -e "PIB_E2_RUN_ID=$run_id"' "$wrapper" | cut -d: -f1)"
+[[ "$started_line" -lt "$new_session_line" ]] || {
+  echo 'CI runner must persist the run marker before atomically creating the identified worker session.' >&2
   exit 1
 }
 grep -Fq 'echo NOT_STARTED' "$wrapper"
