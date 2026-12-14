@@ -13,6 +13,9 @@ Options:
   --repo OWNER/REPO    GitHub repository (default: detected from this checkout)
   --publish-manifest   Upload the generated manifest to an existing matching
                        stable GitHub Release
+  --cleanup-failed-raw-run-ids IDS
+                       Clean exact failed seed_image_preflight raw runs before
+                       capacity checks (requires --version or --fork-run-id)
   -h, --help           Show this help
 
 Exactly one of --version, --run-id, or --fork-run-id is required. The workflow
@@ -29,6 +32,7 @@ run_id=''
 fork_run_id=''
 version=''
 publish_manifest='false'
+cleanup_run_ids_csv=''
 
 while (($#)); do
   case "$1" in
@@ -37,6 +41,7 @@ while (($#)); do
     --run-id) (($# >= 2)) || die '--run-id requires a value'; run_id=$2; shift 2 ;;
     --fork-run-id) (($# >= 2)) || die '--fork-run-id requires a value'; fork_run_id=$2; shift 2 ;;
     --version) (($# >= 2)) || die '--version requires a value'; version=$2; shift 2 ;;
+    --cleanup-failed-raw-run-ids) (($# >= 2)) || die '--cleanup-failed-raw-run-ids requires a value'; cleanup_run_ids_csv=$2; shift 2 ;;
     --publish-manifest) publish_manifest='true'; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -53,6 +58,18 @@ source_count=0
 [[ -z "$fork_run_id" || "$fork_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed --fork-run-id'
 [[ -z "$version" || "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'malformed --version'
 [[ -z "$repo" || "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die 'malformed --repo; expected OWNER/REPO'
+cleanup_run_ids=()
+if [[ -n "$cleanup_run_ids_csv" ]]; then
+  [[ -z "$run_id" ]] || die 'failed-raw cleanup requires --version or --fork-run-id; it cannot be used with an existing --run-id'
+  [[ "$cleanup_run_ids_csv" != ,* && "$cleanup_run_ids_csv" != *, && "$cleanup_run_ids_csv" != *,,* ]] || die 'cleanup run IDs must be comma-separated without empty entries'
+  IFS=',' read -r -a cleanup_run_ids <<<"$cleanup_run_ids_csv"
+  declare -A seen_cleanup_run_ids=()
+  for cleanup_run_id in "${cleanup_run_ids[@]}"; do
+    [[ "$cleanup_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die "malformed failed-raw cleanup run ID: $cleanup_run_id"
+    [[ -z "${seen_cleanup_run_ids[$cleanup_run_id]:-}" ]] || die "duplicate failed-raw cleanup run ID: $cleanup_run_id"
+    seen_cleanup_run_ids[$cleanup_run_id]=1
+  done
+fi
 command -v gh >/dev/null 2>&1 || die 'GitHub CLI (gh) is required'
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd -- "$repo_root"
@@ -68,11 +85,13 @@ fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest")
 [[ -z "$run_id" ]] || fields+=(--field "run_id=$run_id")
 [[ -z "$fork_run_id" ]] || fields+=(--field "fork_run_id=$fork_run_id")
 [[ -z "$version" ]] || fields+=(--field "version=$version")
+[[ -z "$cleanup_run_ids_csv" ]] || fields+=(--field "cleanup_failed_raw_run_ids=$cleanup_run_ids_csv")
 
 printf 'Dispatching %s on main: variant=%s' "$workflow" "$variant"
 [[ -z "$run_id" ]] || printf ' run_id=%s' "$run_id"
 [[ -z "$fork_run_id" ]] || printf ' fork_run_id=%s' "$fork_run_id"
 [[ -z "$version" ]] || printf ' version=%s' "$version"
+[[ -z "$cleanup_run_ids_csv" ]] || printf ' cleanup_failed_raw_run_ids=%s' "$cleanup_run_ids_csv"
 printf ' publish_manifest=%s\n' "$publish_manifest"
 
 gh workflow run "$workflow" --repo "$repo" --ref main "${fields[@]}"

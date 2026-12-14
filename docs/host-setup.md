@@ -79,6 +79,21 @@ sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUI
 
 Use the PARTUUID of the currently mounted NVMe root. The helper verifies the ARM64 host, root device, recorded PARTUUID, source files, installed ownership/modes, and syntax before atomically replacing the two managed files under `/usr/local/sbin`. It does not change run inputs, image artifacts, runner credentials, or sudoers policy. Review its output for `PIB_HOST_HELPERS_UPDATE=PASS` before dispatching a workflow.
 
+New immutable CI builds also verify the helper hashes recorded in their locked build plan and refresh the root-owned wrapper and validator before checking free space. This repairs a stale installation during the next build without weakening the constrained sudoers policy.
+
+## Recover space from failed seed runs
+
+To reclaim only failed seed raw files as part of a new immutable build, pass their exact run IDs to the manual workflow. Use either `version` or `fork_run_id`; a frozen existing `run_id` cannot be changed to include maintenance instructions:
+
+```bash
+scripts/dispatch-build.sh \
+  --fork-run-id 20261211T223126Z-v0.7.19-80678 \
+  --variant pib5edu \
+  --cleanup-failed-raw-run-ids 20261211T171132Z-v0.7.19-53376,20261211T221622Z-v0.7.19-69507,20261211T223126Z-v0.7.19-80678
+```
+
+The IDs are frozen into that new run's build plan. Before the capacity check, the root worker verifies each run independently: it must have failed at `seed_image_preflight`, have no seed PASS status or candidate output, and its raw must not be attached to a loop device or used by a process. Only that exact raw file is removed; logs, inputs and all other run files remain. If any check refuses a run, the worker stops before building. The list is optional; omit it when no failed raw cleanup is needed. The standalone [`cleanup-failed-build-raw.sh`](../scripts/cleanup-failed-build-raw.sh) applies the same checks for a manually managed cleanup.
+
 ## Limits and failure handling
 
 The host bootstrap provisions the pinned build tools, recipe helpers, constrained privilege path and Imager LAN service on an already provisioned Pi with the required `pib` account and NVMe root. It does not configure a GitHub runner registration. A matching immutable run can be prepared manually or by the Actions workflow. Never run two image builds concurrently against one prepared-run store unless the build wrapper's lock has been verified to serialize them.
