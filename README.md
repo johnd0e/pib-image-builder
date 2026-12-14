@@ -4,7 +4,7 @@ Reproducible, on-demand Raspberry Pi image builds on a self-hosted Linux runner.
 
 ## What this repository does
 
-- On a published `vX.Y.Z` GitHub Release, asks a compatible, already-prepared PIB build host to build the configured default variant (`pib5edu`).
+- On a published stable `vX.Y.Z` GitHub Release, prepares matching immutable inputs when needed, then builds the configured default variant (`pib5edu`) on a compatible PIB build host.
 - Verifies the image against the prepared run status and provenance, then uploads one Raspberry Pi Imager `.rpi-imager-manifest` asset to that existing release.
 - Leaves the release title and description untouched. The Imager manifest records the direct image URL, compressed and extracted sizes and SHA-256 values, device variant, build run, workflow URL, source revisions, and preflight result.
 - Allows an operator to start a build for any supported variant or `all` from **Actions → PIB image builder → Run workflow**.
