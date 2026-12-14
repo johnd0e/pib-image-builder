@@ -37,6 +37,20 @@ printf 'ROOT_DEVICE=%s\nROOT_PARTUUID=%s\n' "$root_source" "$root_partuuid"
 echo '== filesystem capacity =='
 df -B1 --output=avail,size,target /
 
+if [[ -n "$run_id" ]]; then
+  version="${run_id#*-}"
+  version="${version%-*}"
+  echo "== matching build processes: $run_id =="
+  ps -eo pid,ppid,stat,etime,pcpu,pmem,comm,args --sort=-pcpu \
+    | awk -v run_id="$run_id" 'NR == 1 { print; next } (index($0, run_id) || $0 ~ /pib-build-e2-locked-variants|pimod|apt-get|dpkg|qemu|pib-e2-first-boot/) && shown++ < 40 { print }'
+  raw="/var/lib/pib-image-build/e2/work/$run_id/$version-common.raw.img"
+  if [[ -f "$raw" && ! -L "$raw" ]]; then
+    echo '== active raw image allocation =='
+    stat -c 'bytes=%s allocated_blocks=%b path=%n' "$raw"
+    du -B1 "$raw"
+  fi
+fi
+
 echo '== installed CI wrapper =='
 if [[ -f "$wrapper" && ! -L "$wrapper" ]]; then
   installed_sha="$(sha256sum "$wrapper" | awk '{print $1}')"
@@ -71,6 +85,11 @@ if [[ -n "$run_id" ]]; then
   tail_exit=$?
   set -e
   printf 'BUILD_LOG_TAIL_EXIT=%s\n' "$tail_exit"
+  log="/var/lib/pib-image-build/e2/logs/$run_id/matrix.log"
+  if [[ -f "$log" && ! -L "$log" ]]; then
+    echo "== recent build log lines: $run_id =="
+    tail -n 80 "$log"
+  fi
 fi
 
 echo 'BUILD_HOST_INSPECTION=COMPLETE'
