@@ -18,6 +18,14 @@ helper_validation_line="$(grep -nF 'for helper in "$stage/pib-e2-ci-runner-privi
   echo 'The finalizer must initialize recipe_dir before validating its helper paths.' >&2
   exit 1
 }
+staged_validator_check_line="$(grep -nF 'for helper in "$stage/pib-e2-ci-runner-privileged" "$stage/pib-e2-validate-build-lock"' "$finalizer" | cut -d: -f1)"
+recipe_file_copy_line="$(grep -nF 'for name in "${files[@]}"' "$finalizer" | cut -d: -f1)"
+recipe_validator_check_line="$(grep -nF 'helper="$recipe_dir/pib-e2-validate-build-lock"' "$finalizer" | cut -d: -f1)"
+[[ -n "$staged_validator_check_line" && -n "$recipe_file_copy_line" && -n "$recipe_validator_check_line" ]]
+((staged_validator_check_line < recipe_file_copy_line && recipe_file_copy_line < recipe_validator_check_line)) || {
+  echo 'The finalizer must stage the current validator into a fork before validating the frozen recipe copy.' >&2
+  exit 1
+}
 grep -Fq "'ci_host_maintenance': {" "$finalizer"
 grep -Fq "'cleanup_failed_raw_run_ids': json.loads" "$finalizer"
 grep -Fq 'failed_raw_cleanup_sha256' "$validator"
