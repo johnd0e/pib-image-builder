@@ -37,6 +37,23 @@ printf 'ROOT_DEVICE=%s\nROOT_PARTUUID=%s\n' "$root_source" "$root_partuuid"
 echo '== filesystem capacity =='
 df -B1 --output=avail,size,target /
 
+echo '== build and runner working-directory usage =='
+for path in \
+  /var/lib/pib-image-build/e2/work \
+  /var/lib/pib-image-build/e2/candidate \
+  /var/lib/pib-image-build/e2/logs \
+  /home/pib/e2-stage/runs; do
+  if [[ -d "$path" ]]; then
+    du -x -B1 -s "$path" 2>/dev/null || printf 'DU_FAILED=%s\n' "$path"
+  else
+    printf 'ABSENT=%s\n' "$path"
+  fi
+done
+while IFS= read -r runner_work; do
+  [[ -n "$runner_work" ]] || continue
+  du -x -B1 -s "$runner_work" 2>/dev/null || printf 'DU_FAILED=%s\n' "$runner_work"
+done < <(find /home/pib -mindepth 1 -maxdepth 5 -type d -name _work -print 2>/dev/null || true)
+
 if [[ -n "$run_id" ]]; then
   version="${run_id#*-}"
   version="${version%-*}"
