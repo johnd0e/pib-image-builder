@@ -43,6 +43,7 @@ check_rejected() {
 }
 check_rejected release v1.2.3 "$manual_run" '' pib5edu ''
 check_rejected release v1.2 '' '' '' '' ''
+check_rejected release v1.2.3-rc.1 '' '' '' '' ''
 check_rejected workflow_dispatch '' '' '' pib5edu ''
 check_rejected workflow_dispatch '' "$manual_run" v2.4.0 pib5advanced ''
 check_rejected workflow_dispatch '' '' v2.4 pib5edu ''
@@ -51,6 +52,9 @@ check_rejected workflow_dispatch '' "$manual_run" '' pib5edu "$manual_run"
 check_rejected workflow_dispatch '' '' v2.4.0 pib5edu "$manual_run"
 
 grep -Fq 'bash scripts/resolve-build-request.sh' "$workflow"
+grep -Fq '  release:' "$workflow"
+grep -Fq '    types: [published]' "$workflow"
+grep -Fq "      (github.event_name == 'release' && github.event.action == 'published' && startsWith(github.event.release.tag_name, 'v') && github.event.release.prerelease == false) ||" "$workflow"
 grep -Fq 'bash ./scripts/prepare-run.sh "${prepare_args[@]}"' "$workflow"
 grep -Fq 'bash ./scripts/prepare-run.sh fork --ci "$PIB_FORK_RUN_ID"' "$workflow"
 grep -Fq 'PIB_RELEASE_BUILD' "$workflow"
