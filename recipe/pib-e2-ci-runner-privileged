@@ -9,6 +9,11 @@ die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
 
 action=${1:-}
 case "$action" in
+  prepare-start)
+    [[ $# == 4 && $2 =~ ^[0-9]+$ && $3 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || usage
+    prepare_id=$2 prepare_version=$3 prepare_variant=$4
+    case "$prepare_variant" in all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) usage ;; esac
+    ;;
   start)
     [[ $# == 3 || $# == 4 ]] || usage
     run_id=$2
@@ -53,6 +58,30 @@ esac
 root_partuuid="$(lsblk -nro PARTUUID /dev/nvme0n1p2 | head -n 1)"
 [[ -s /etc/pib-image-builder/root-partuuid ]] || die 'recorded runner PARTUUID is missing'
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$root_partuuid" ]] || die 'root PARTUUID does not match the recorded runner'
+
+if [[ "$action" == prepare-start ]]; then
+  for tool in systemd-run systemctl flock; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
+  status_dir=/var/lib/pib-image-build/e2/ci-status
+  install -d -o root -g root -m 0750 "$status_dir"
+  exec 8>"$status_dir/prepare-gh-$prepare_id.lock"
+  flock -n 8 || die 'another launcher is starting this preparation'
+  unit="pib-e2-prepare-gh-$prepare_id.service"
+  directory=/home/pib/e2-stage/ci-prepare
+  if systemctl is-active --quiet "$unit"; then
+    echo "E2_CI_PREPARE_ALREADY_ACTIVE id=$prepare_id"
+    exit 0
+  fi
+  if [[ -s "$directory/$prepare_id.exit" ]]; then
+    echo "E2_CI_PREPARE_FINISHED id=$prepare_id"
+    exit 0
+  fi
+  [[ ! -e "$directory/$prepare_id.log" ]] || die 'previous preparation lost its worker; inspect its log'
+  systemd-run --quiet --collect --unit="$unit" --uid=pib --gid=pib \
+    --property=Type=exec --property=RuntimeMaxSec=21600s --property=TimeoutStopSec=30s \
+    /bin/bash /home/pib/e2-stage/recipe/pib-e2-ci-prepare-worker "$prepare_id" "$prepare_version" "$prepare_variant"
+  echo "E2_CI_PREPARE_STARTED id=$prepare_id unit=$unit"
+  exit 0
+fi
 
 if [[ "$action" == check ]]; then
   readonly checker='/usr/local/sbin/pib-e2-check-runner'
