@@ -203,12 +203,9 @@ try:
     result = subprocess.run([sys.executable, publisher, "v0.7.20", manifest_path], env=env, text=True, capture_output=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PIB_RELEASE_MANIFEST_UPLOAD=PASS" in result.stdout
-    assert "PIB_OLD_GENERATED_MANIFEST_REMOVED" in result.stdout
     assert requests == [
         ("GET", "/repos/johnd0e/pib-image-builder/releases/tags/v0.7.20"),
         ("POST", "/uploads/123/assets?name=pib-images-v0.7.20-run-987654321-attempt-1.rpi-imager-manifest"),
-        ("DELETE", "/repos/johnd0e/pib-image-builder/releases/assets/10"),
-        ("DELETE", "/repos/johnd0e/pib-image-builder/releases/assets/11"),
     ], requests
 finally:
     server.shutdown()

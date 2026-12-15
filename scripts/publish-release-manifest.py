@@ -77,16 +77,29 @@ def main() -> None:
     if not isinstance(imager, dict) or not isinstance(imager.get("devices"), list) or not imager["devices"]:
         fail("manifest has no Raspberry Pi Imager device definitions")
 
+    if not all(item["name"].endswith(f"— {tag}") for item in images):
+        fail("manifest image version does not match the target release tag")
+
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repo_path = urllib.parse.quote(repo, safe="/")
     tag_path = urllib.parse.quote(tag, safe="")
     status, release = request("GET", f"{api}/repos/{repo_path}/releases/tags/{tag_path}", token)
-    if status != 200 or release.get("draft") or release.get("prerelease"):
-        fail(f"target must be an existing published stable release: HTTP {status} {release}")
+    if status == 404 and os.environ.get("PIB_ENSURE_RELEASE") == "true":
+        # A tag push can precede creation of its GitHub Release.
+        status, release = request(
+            "POST", f"{api}/repos/{repo_path}/releases", token,
+            data=json.dumps({"tag_name": tag, "name": tag, "draft": False, "prerelease": False}).encode("utf-8"),
+            content_type="application/json",
+        )
+        if status == 422:
+            status, release = request("GET", f"{api}/repos/{repo_path}/releases/tags/{tag_path}", token)
+        if status == 201:
+            print(f"PIB_RELEASE_CREATED=PASS tag={tag}")
+            status = 200
+    if status != 200 or not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+        fail(f"target must be a published stable release: HTTP {status} {release}")
     if release.get("tag_name") != tag or not release.get("upload_url"):
         fail("GitHub release response does not match the requested tag or lacks an asset upload URL")
-    if not all(item["name"].endswith(f"— {tag}") for item in images):
-        fail("manifest image version does not match the target release tag")
 
     run_id = os.environ.get("GITHUB_RUN_ID", "unknown")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
@@ -97,15 +110,6 @@ def main() -> None:
     if status not in (200, 201) or not isinstance(asset, dict) or asset.get("state") != "uploaded" or asset.get("size") != len(content):
         fail(f"GitHub did not confirm a complete asset upload: HTTP {status} {asset}")
     print(f"PIB_RELEASE_MANIFEST_UPLOAD=PASS tag={tag} name={name} bytes={len(content)} url={asset.get('browser_download_url', '')}")
-    for old in release.get("assets", []):
-        old_name = old.get("name", "")
-        generated_imager = old_name.startswith("pib-images-") and old_name.endswith(".rpi-imager-manifest")
-        generated_legacy = re.fullmatch(rf"pib-image-manifest-{re.escape(tag)}-run-[0-9]+-attempt-[0-9]+\.json", old_name)
-        if (generated_imager or generated_legacy) and old.get("id") != asset.get("id"):
-            delete_status, _ = request("DELETE", f"{api}/repos/{repo_path}/releases/assets/{old['id']}", token)
-            if delete_status != 204:
-                fail(f"new manifest uploaded, but replacing prior generated manifest {old_name} failed: HTTP {delete_status}")
-            print(f"PIB_OLD_GENERATED_MANIFEST_REMOVED name={old_name}")
     print("PIB_RELEASE_METADATA_EDITED=NO")
 
 
