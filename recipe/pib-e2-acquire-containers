@@ -6,6 +6,24 @@ usage() {
 }
 die() { echo "E2 container acquisition refused: $*" >&2; exit 1; }
 
+pull_image_with_retry() {
+  local image="$1" attempt rc delay
+  for attempt in 1 2 3 4; do
+    if docker pull --platform=linux/arm64 "$image"; then
+      return 0
+    else
+      rc=$?
+    fi
+    if (( attempt == 4 )); then
+      printf 'PULL_FAILED image=%s attempt=%s exit=%s\n' "$image" "$attempt" "$rc" >&2
+      return "$rc"
+    fi
+    delay=$((15 * (1 << (attempt - 1))))
+    printf 'PULL_RETRY image=%s attempt=%s exit=%s delay_seconds=%s\n' "$image" "$attempt" "$rc" "$delay" >&2
+    sleep "$delay"
+  done
+}
+
 [[ "$#" -eq 1 ]] || { usage; exit 2; }
 [[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
 [[ "$(uname -m)" == 'aarch64' ]] || die "host architecture is $(uname -m), expected aarch64"
@@ -151,7 +169,7 @@ sort -u "$run_dir/inputs/backend-images.raw" "$run_dir/inputs/cerebra-images.raw
 while IFS= read -r image; do
   [[ -n "$image" && "$image" != *$'\t'* ]] || die 'Compose returned an invalid image reference'
   printf 'STAGE_START name=pull_image time=%s image=%s platform=linux/arm64\n' "$(date -Is)" "$image"
-  docker pull --platform=linux/arm64 "$image"
+  pull_image_with_retry "$image"
   platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
   [[ "$platform" == 'linux/arm64' ]] || die "$image resolved to $platform, expected linux/arm64"
   if [[ "$image" == *@sha256:* ]]; then
