@@ -75,6 +75,9 @@ try:
         env = {**os.environ, "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
                "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "fixture",
                "PIB_ENSURE_RELEASE": "true", "GITHUB_RUN_ID": "123"}
+        requests.clear()
+        rejected = subprocess.run([sys.executable, publisher, "v1.2.4", str(path)], env=env, capture_output=True, text=True)
+        assert rejected.returncode != 0 and not requests, rejected.stdout + rejected.stderr
         for existing in (False, True):
             state["exists"] = existing
             requests.clear()

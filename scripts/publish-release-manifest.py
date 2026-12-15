@@ -77,6 +77,9 @@ def main() -> None:
     if not isinstance(imager, dict) or not isinstance(imager.get("devices"), list) or not imager["devices"]:
         fail("manifest has no Raspberry Pi Imager device definitions")
 
+    if not all(item["name"].endswith(f"— {tag}") for item in images):
+        fail("manifest image version does not match the target release tag")
+
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repo_path = urllib.parse.quote(repo, safe="/")
     tag_path = urllib.parse.quote(tag, safe="")
@@ -97,8 +100,6 @@ def main() -> None:
         fail(f"target must be a published stable release: HTTP {status} {release}")
     if release.get("tag_name") != tag or not release.get("upload_url"):
         fail("GitHub release response does not match the requested tag or lacks an asset upload URL")
-    if not all(item["name"].endswith(f"— {tag}") for item in images):
-        fail("manifest image version does not match the target release tag")
 
     run_id = os.environ.get("GITHUB_RUN_ID", "unknown")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
