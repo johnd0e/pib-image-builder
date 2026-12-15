@@ -54,7 +54,7 @@ class Response(io.BytesIO):
 def request(url, headers=None):
     if "/token?" in url:
         return Response(b'{"token":"fixture"}')
-    if url.endswith("/manifests/v1"):
+    if url.endswith("/manifests/" + reference.rsplit(":", 1)[1]):
         return Response(index)
     if url.endswith("/manifests/" + ghcr.digest_bytes(manifest)):
         return Response(manifest)
