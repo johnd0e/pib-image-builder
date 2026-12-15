@@ -59,8 +59,8 @@ grep -Fq 'retryable_file="$status_dir/$run_id.retryable"' "$wrapper"
 grep -Fq 'this run already has a start marker; refusing to restart its worker' "$wrapper"
 grep -Fq 'FAIL:125' "$wrapper"
 grep -Fq 'cancel)' "$wrapper"
-grep -Fq 'trap cancel_worker_on_exit EXIT' "$ci_build"
-grep -Fq '"$runner" cancel "$run_id"' "$ci_build"
+if grep -Fq 'trap cancel_worker_on_exit EXIT' "$ci_build"; then echo 'Observer must not cancel the worker' >&2; exit 1; fi
+if grep -Fq '"$runner" cancel "$run_id"' "$ci_build"; then echo 'Observer must not cancel the worker' >&2; exit 1; fi
 grep -Fq "build_lock_file='/run/lock/pib-build-e2-image.lock'" "$prepare_run"
 grep -Fq 'wait_for_lock 8 -s image-build' "$prepare_run"
 grep -Fq 'wait_for_lock -s 9 image-build' "$fork_worker"

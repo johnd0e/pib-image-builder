@@ -94,6 +94,16 @@ jobs:
           PIB_E2_LOCK_WAIT_MAX_SECONDS: 600
         run: |
           set -euo pipefail
+          # A rerun observing its own detached work must not wait for the
+          # exclusive lock held by that work. Cleanup always requires preflight.
+          prepare_dir=/home/pib/e2-stage/ci-prepare
+          prepare_unit="pib-e2-prepare-gh-$GITHUB_RUN_ID.service"
+          if [[ -z "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" ]] && {
+            systemctl is-active --quiet "$prepare_unit" || [[ -s "$prepare_dir/$GITHUB_RUN_ID.exit" ]];
+          }; then
+            echo "E2_PREFLIGHT_RECONCILE=existing-preparation github_run_id=$GITHUB_RUN_ID"
+            exit 0
+          fi
           preflight_args=()
           if [[ -n "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" ]]; then
             [[ -z "$PIB_INPUT_RUN_ID" ]] || { echo 'Failed-raw cleanup cannot reuse an existing immutable run.' >&2; exit 2; }
