@@ -29,9 +29,9 @@ export PATH="$tmp/bin:$PATH"
 
 "$script" --help >/dev/null
 grep -Fq 'timeout-minutes: 360' "$workflow"
-grep -Fq 'release:' "$workflow"
-grep -Fq 'types: [published]' "$workflow"
-grep -Fq "github.event.release.prerelease == false" "$workflow"
+grep -Fq '  push:' "$workflow"
+grep -Fq "    tags: ['v*']" "$workflow"
+grep -Fq "github.event.deleted == false" "$workflow"
 grep -Fq 'variant=pib5edu' "$repo_root/scripts/resolve-build-request.sh"
 grep -Fq 'default: pib5edu' "$workflow"
 grep -Fq 'bash scripts/check-build-host.sh' "$workflow"
