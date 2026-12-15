@@ -16,9 +16,9 @@ input_fork_run_id=$6
 allowed_variants='|all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum|'
 
 case "$event" in
-  release)
-    [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Published release must use a stable vX.Y.Z tag.' >&2; exit 2; }
-    [[ -z "$input_run_id" && -z "$input_version" && -z "$input_fork_run_id" ]] || { echo 'Release events cannot contain manual run inputs.' >&2; exit 2; }
+  push|release)
+    [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Automatic builds require a stable vX.Y.Z tag.' >&2; exit 2; }
+    [[ -z "$input_run_id" && -z "$input_version" && -z "$input_fork_run_id" ]] || { echo 'Automatic builds cannot contain manual run inputs.' >&2; exit 2; }
     run_id=''
     fork_from_run_id=''
     version=$release_tag
