@@ -71,8 +71,15 @@ try:
          patch.object(sys, "argv", ["helper", reference, temporary]):
         ghcr.main()
     image = json.loads(subprocess.check_output(["docker", "image", "inspect", reference]))[0]
-    assert image["Id"] == ghcr.digest_bytes(config), image["Id"]
     assert image["Os"] == "linux" and image["Architecture"] == "arm64"
+    # Docker's inspect Id may identify the OCI manifest with the containerd store.
+    # The build contract pins the config digest from docker save instead.
+    saved = subprocess.check_output(["docker", "save", reference])
+    with tarfile.open(fileobj=io.BytesIO(saved)) as archive:
+        saved_manifest = json.load(archive.extractfile("manifest.json"))
+        entry = next(item for item in saved_manifest if reference in item["RepoTags"])
+        saved_config = archive.extractfile(entry["Config"]).read()
+        assert ghcr.digest_bytes(saved_config) == ghcr.digest_bytes(config)
     print("GHCR_DOCKER_LOAD=PASS")
 finally:
     socket.getaddrinfo = original_dns
