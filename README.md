@@ -4,8 +4,8 @@ Reproducible, on-demand Raspberry Pi image builds on a self-hosted Linux runner.
 
 ## What this repository does
 
-- On a published `vX.Y.Z` GitHub Release, asks a compatible, already-prepared PIB build host to build the configured default variant (`pib5edu`).
-- Verifies the image against the prepared run status and provenance, then uploads one Raspberry Pi Imager `.rpi-imager-manifest` asset to that existing release.
+- On a new `vX.Y.Z` Git tag, asks a compatible, already-prepared PIB build host to build the configured default variant (`pib5edu`).
+- Verifies the image against the prepared run status and provenance, then creates the matching GitHub Release if needed and uploads one Raspberry Pi Imager `.rpi-imager-manifest` asset.
 - Leaves the release title and description untouched. The Imager manifest records the direct image URL, compressed and extracted sizes and SHA-256 values, device variant, build run, workflow URL, source revisions, and preflight result.
 - Allows an operator to start a build for any supported variant or `all` from **Actions → PIB image builder → Run workflow**.
 
@@ -54,9 +54,9 @@ This is a destructive registration change: it stops and uninstalls that director
 
 ## Release workflow
 
-Pull requests run the GitHub-hosted validation job only; image builds remain limited to stable published releases and manual dispatch on the default branch.
+Pull requests run the GitHub-hosted validation job only; image builds run on stable version tag pushes and manual dispatch on the default branch.
 
-Publishing a GitHub Release with a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. If that version already has a valid immutable release marker, the workflow uses its prepared run. Otherwise it prepares the inputs from the matching backend and Cerebra tags, records the release marker, and then builds. The runner validates and publishes the candidate to the always-on Imager LAN catalog, writes the direct LAN download link into the standard Raspberry Pi Imager manifest, and uploads that single manifest asset to the release. On a workflow rerun it replaces only previously generated PIB manifest assets; release notes and unrelated assets remain untouched.
+Pushing a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. Create and push the tag after the matching backend and Cerebra tags are available. The workflow creates the GitHub Release if it does not exist when the build finishes. If that version already has a valid immutable release marker, the workflow uses its prepared run. Otherwise it prepares the inputs from the matching backend and Cerebra tags, records the release marker, and then builds. The runner validates and publishes the candidate to the always-on Imager LAN catalog, writes the direct LAN download link into the standard Raspberry Pi Imager manifest, and uploads that single manifest asset to the release. On a workflow rerun it adds a manifest named for that run and attempt. Existing release notes and assets remain untouched.
 
 Manual dispatch can build directly from a prepared `run_id`, prepare inputs from a supplied `version`, or fork a prepared `fork_run_id` into a fresh immutable run before building. Use the fork option to retry a build with the same verified inputs after correcting a recipe or runner issue; inputs and source trees are hard-linked on the NVMe, so the fork does not download or duplicate those large files. The requested variant must be present in the source run's locked variant set. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets one standard manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation/fork and build share the job's six-hour limit and stream their logs into Actions.
 
