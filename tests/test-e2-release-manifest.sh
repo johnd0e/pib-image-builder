@@ -213,4 +213,62 @@ finally:
     thread.join()
 PY
 
+# Exercise the generated manifest through the publisher against an existing release.
+python3 - "$repo_root/scripts/publish-release-manifest.py" "$manifest" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+publisher, manifest_path = sys.argv[1:]
+payload = Path(manifest_path).read_bytes()
+requests = []
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, value):
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        requests.append(("GET", self.path))
+        self.reply(200, {
+            "tag_name": "v0.7.20", "draft": False, "prerelease": False,
+            "body": "Existing release notes",
+            "upload_url": f"http://127.0.0.1:{self.server.server_port}/assets{{?name}}",
+        })
+
+    def do_POST(self):
+        requests.append(("POST", self.path))
+        assert self.path.startswith("/assets?name=")
+        assert self.rfile.read(int(self.headers["Content-Length"])) == payload
+        self.reply(201, {"state": "uploaded", "size": len(payload)})
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+try:
+    env = dict(os.environ, GITHUB_API_URL=f"http://127.0.0.1:{server.server_port}",
+               GITHUB_REPOSITORY="owner/repo", GITHUB_TOKEN="fixture",
+               PIB_ENSURE_RELEASE="true", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1")
+    result = subprocess.run([sys.executable, publisher, "v0.7.20", manifest_path],
+                            env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PIB_RELEASE_MANIFEST_UPLOAD=PASS" in result.stdout
+    assert requests[0] == ("GET", "/repos/owner/repo/releases/tags/v0.7.20")
+    assert len(requests) == 2 and requests[1][0] == "POST", requests
+finally:
+    server.shutdown()
+    server.server_close()
+    thread.join()
+PY
+
 echo 'E2 Raspberry Pi Imager release manifest checks passed.'
