@@ -169,7 +169,13 @@ sort -u "$run_dir/inputs/backend-images.raw" "$run_dir/inputs/cerebra-images.raw
 while IFS= read -r image; do
   [[ -n "$image" && "$image" != *$'\t'* ]] || die 'Compose returned an invalid image reference'
   printf 'STAGE_START name=pull_image time=%s image=%s platform=linux/arm64\n' "$(date -Is)" "$image"
-  pull_image_with_retry "$image"
+  registry_digest_override=''
+  if ! pull_image_with_retry "$image"; then
+    [[ "$image" == ghcr.io/* ]] || die "Docker pull failed for $image"
+    printf 'PULL_GHCR_FALLBACK image=%s transport=ipv4\n' "$image" >&2
+    registry_digest_override="$(python3 "$staging_root/recipe/pib-e2-fetch-ghcr-image.py" "$image" "$run_dir/inputs/oci-download-cache")" \
+      || die "GHCR fallback failed for $image"
+  fi
   platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
   [[ "$platform" == 'linux/arm64' ]] || die "$image resolved to $platform, expected linux/arm64"
   if [[ "$image" == *@sha256:* ]]; then
@@ -179,9 +185,13 @@ while IFS= read -r image; do
   else
     repository="$image"
   fi
-  digest_ref="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F -m1 "$repository@sha256:" || true)"
-  [[ -n "$digest_ref" ]] || die "registry digest is unavailable for $image"
-  digest="${digest_ref##*@}"
+  if [[ -n "$registry_digest_override" ]]; then
+    digest="$registry_digest_override"
+  else
+    digest_ref="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F -m1 "$repository@sha256:" || true)"
+    [[ -n "$digest_ref" ]] || die "registry digest is unavailable for $image"
+    digest="${digest_ref##*@}"
+  fi
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "malformed registry digest for $image: $digest"
   printf '%s\t%s\t%s\t%s\n' "$image" "$digest" pending "$platform" >>"$run_dir/inputs/oci-manifest.tsv"
 done <"$run_dir/inputs/images.txt"

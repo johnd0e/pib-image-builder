@@ -36,6 +36,7 @@ fi
 files=(
   pib-e2-resolve-version
   pib-e2-acquire-containers
+  pib-e2-fetch-ghcr-image.py
   pib-e2-acquire-assets
   pib-e2-acquire-base-os
   pib-e2-acquire-ollama

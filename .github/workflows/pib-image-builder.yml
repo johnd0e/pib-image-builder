@@ -52,6 +52,7 @@ jobs:
           set -euo pipefail
           for check in tests/test-e2-*.sh; do bash "$check"; done
           bash tests/test-workflow-dispatch.sh
+          python3 tests/test-ghcr-docker-load.py
 
   prepare:
     if: >-
