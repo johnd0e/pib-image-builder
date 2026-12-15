@@ -10,9 +10,17 @@ readonly pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbae
 readonly ci_wrapper='/usr/local/sbin/pib-e2-ci-runner-privileged'
 readonly ci_validator='/usr/local/sbin/pib-e2-validate-build-lock'
 readonly ci_sudoers='/etc/sudoers.d/pib-e2-ci-runner'
+readonly build_lock_file='/run/lock/pib-build-e2-image.lock'
+readonly build_lock_tmpfiles='/etc/tmpfiles.d/pib-e2-build-lock.conf'
+readonly expected_build_lock_tmpfiles='f /run/lock/pib-build-e2-image.lock 0660 root pib -'
 readonly http_service='/etc/systemd/system/pib-e2-image-http.service'
 readonly data_root='/var/lib/pib-image-build/e2'
 readonly staging_root='/home/pib/e2-stage'
+
+if [[ $# != 0 ]]; then
+  echo 'Usage: pib-e2-check-runner' >&2
+  exit 2
+fi
 
 failures=0
 check() {
@@ -50,7 +58,7 @@ else
   check 'PiShrink v26.03.16' FAIL
 fi
 
-for tool in git curl python3 docker tmux flock losetup kpartx parted e2fsck resize2fs zstd rsync; do
+for tool in git curl python3 docker tmux systemctl systemd-run flock losetup fuser kpartx parted e2fsck resize2fs zstd rsync; do
   if command -v "$tool" >/dev/null 2>&1; then check "Tool $tool" PASS; else check "Tool $tool" FAIL; fi
 done
 if docker info >/dev/null 2>&1; then check 'Docker daemon access' PASS; else check 'Docker daemon access' FAIL; fi
@@ -76,6 +84,18 @@ if [[ -f "$ci_sudoers" && ! -L "$ci_sudoers" && "$(stat -c '%U:%G:%a' "$ci_sudoe
   check 'CI sudoers policy' PASS
 else
   check 'CI sudoers policy' FAIL
+fi
+if [[ -f "$build_lock_tmpfiles" && ! -L "$build_lock_tmpfiles" ]] \
+  && [[ "$(awk 'NF && $1 !~ /^#/ { if (count++) exit 2; print } END { if (count != 1) exit 2 }' "$build_lock_tmpfiles")" == "$expected_build_lock_tmpfiles" ]]; then
+  check 'Persistent build-lock tmpfiles rule' PASS
+else
+  check 'Persistent build-lock tmpfiles rule' FAIL
+fi
+if [[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] \
+  && [[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == 'root:pib:660' ]]; then
+  check 'Shared E2 build lock' PASS
+else
+  check 'Shared E2 build lock' FAIL
 fi
 if [[ -d "$staging_root/runs" && -d "$data_root/candidate" && -d "$data_root/logs" ]]; then
   check 'NVMe build directories' PASS

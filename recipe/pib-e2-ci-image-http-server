@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.server
 import ipaddress
@@ -11,6 +12,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import urllib.request
@@ -22,6 +24,7 @@ RUN_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
 VARIANTS = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
 PORT = int(os.environ.get("PIB_E2_HTTP_PORT", "8765"))
 STATE_FILE = Path(os.environ.get("PIB_E2_HTTP_PUBLICATIONS", "/home/pib/.local/state/pib-e2-image-http/publications.json"))
+BUILD_LOCK_FILE = Path("/run/lock/pib-build-e2-image.lock")
 ICON = b'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="20" fill="#202b3c"/><text x="64" y="78" text-anchor="middle" font-family="sans-serif" font-size="42" font-weight="bold" fill="#fff">PIB</text></svg>'''
 
 
@@ -201,7 +204,29 @@ def same_candidate_identity(existing: dict, candidate: dict) -> bool:
     return old_identity is not None and old_identity == new_identity
 
 
+@contextlib.contextmanager
+def publication_lock():
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(BUILD_LOCK_FILE, flags, 0o660)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            fail("E2 build/publication lock is not a regular file")
+        import fcntl
+
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def publish(run_id: str, selection: str) -> None:
+    # Serialize publication-index mutations with each other and with candidate
+    # cleanup, which holds this same lock from its index check through deletion.
+    with publication_lock():
+        _publish_locked(run_id, selection)
+
+
+def _publish_locked(run_id: str, selection: str) -> None:
     images = selected_images(run_id, selection)
     lan_ip = private_lan_ip()
     origin = f"http://{lan_ip}:{PORT}"

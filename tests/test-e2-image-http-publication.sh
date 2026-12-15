@@ -12,6 +12,9 @@ import tempfile
 from pathlib import Path
 
 script = sys.argv[1]
+source = Path(script).read_text(encoding="utf-8")
+assert "with publication_lock():" in source, "publication index writes must be serialized with candidate cleanup"
+assert 'BUILD_LOCK_FILE = Path("/run/lock/pib-build-e2-image.lock")' in source
 loader = importlib.machinery.SourceFileLoader("imager", script)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)

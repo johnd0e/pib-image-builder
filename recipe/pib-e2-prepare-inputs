@@ -116,11 +116,6 @@ else
   ((${#variant_args[@]} == 0)) || die '--variant/--all can be selected only with --version'
 fi
 
-for helper in pib-e2-resolve-version pib-e2-acquire-containers pib-e2-acquire-assets \
-  pib-e2-acquire-base-os pib-e2-acquire-ollama pib-e2-prepare-payload \
-  pib-e2-finalize-inputs pib-e2-validate-build-lock; do
-  [[ -s "$stage/$helper" ]] || die "staged helper is missing: $helper"
-done
 command -v tmux >/dev/null || die 'tmux is not installed'
 
 if (( worker == 0 )); then
@@ -131,6 +126,36 @@ if (( worker == 0 )); then
   echo "E2_INPUT_PREPARATION_LAUNCHED session=$session"
   exec tmux attach-session -t "$session"
 fi
+
+# Use the global order recipe-stage then image-build. These shared locks keep
+# the selected staged helpers stable through the entire preparation worker.
+recipe_stage_lock="$stage_root/.recipe-stage.lock"
+build_lock_file='/run/lock/pib-build-e2-image.lock'
+[[ -f "$recipe_stage_lock" && ! -L "$recipe_stage_lock" ]] || die 'recipe staging lock is missing'
+[[ -f "$build_lock_file" && ! -L "$build_lock_file" && -r "$build_lock_file" ]] || die 'shared image-build lock is missing'
+exec 8<"$recipe_stage_lock"
+exec 9<"$build_lock_file"
+wait_for_lock() {
+  local mode="$1" fd="$2" name="$3" now deadline max_wait job_deadline
+  job_deadline="${PIB_E2_JOB_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
+  max_wait="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-21600}"
+  [[ "$job_deadline" =~ ^[0-9]+$ && "$max_wait" =~ ^[0-9]+$ && "$max_wait" -gt 0 ]] || die 'job lock-wait budget is malformed'
+  deadline="$(( $(date +%s) + max_wait ))"
+  (( job_deadline < deadline )) && deadline="$job_deadline"
+  while ! flock -n $mode "$fd"; do
+    now="$(date +%s)"
+    (( now < deadline )) || die "timed out waiting for $name; no image inputs were changed"
+    printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)"
+    sleep 15
+  done
+}
+wait_for_lock -s 8 recipe-staging
+wait_for_lock -s 9 image-build
+for helper in pib-e2-resolve-version pib-e2-acquire-containers pib-e2-acquire-assets \
+  pib-e2-acquire-base-os pib-e2-acquire-ollama pib-e2-prepare-payload \
+  pib-e2-finalize-inputs pib-e2-validate-build-lock; do
+  [[ -s "$stage/$helper" && ! -L "$stage/$helper" ]] || die "staged helper is missing or unsafe: $helper"
+done
 
 if [[ -n "$version" ]]; then
   current_step='version_resolution'

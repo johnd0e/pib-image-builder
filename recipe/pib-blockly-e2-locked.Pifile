@@ -2,6 +2,10 @@ FROM @@BASE_IMAGE@@
 TO @@RAW_IMAGE@@
 PUMP 40G
 
+# APT's _apt sandbox and package triggers need the image root to be searchable.
+# Restore the normal root-directory mode before any package operation.
+RUN chmod 0755 /
+
 INSTALL 755 @@RECIPE_DIR@@/pib-e2-apt-diagnostics /usr/local/sbin/pib-e2-apt-diagnostics
 
 RUN /usr/local/sbin/pib-e2-apt-diagnostics run bootstrap-update apt-get update

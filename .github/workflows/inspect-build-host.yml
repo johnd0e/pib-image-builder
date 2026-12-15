@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   inspect:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
     runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
     timeout-minutes: 10
     steps:

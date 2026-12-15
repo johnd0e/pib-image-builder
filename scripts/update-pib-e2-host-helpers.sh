@@ -5,8 +5,9 @@ usage() {
   cat >&2 <<'EOF'
 Usage: sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID
 
-Refreshes only the root-owned PIB CI wrapper and build-lock validator from this
-checkout. It does not modify prepared runs, build artifacts, or runner config.
+Refreshes the root-owned PIB CI wrapper, lock validator and health checker,
+then installs the persistent shared-lock rule. It does not modify prepared
+runs, build artifacts, or runner config.
 EOF
 }
 die() { printf 'PIB host-helper update refused: %s\n' "$*" >&2; exit 1; }
@@ -33,12 +34,28 @@ actual_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
 [[ "$actual_partuuid" == "$expected_partuuid" ]] || die "root PARTUUID is $actual_partuuid, expected $expected_partuuid"
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$actual_partuuid" ]] \
   || die 'recorded runner PARTUUID does not match the current NVMe root'
+readonly build_lock_file='/run/lock/pib-build-e2-image.lock'
+[[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] \
+  || die 'shared image-build lock is missing; bootstrap the host before refreshing helpers'
+exec 8>"$build_lock_file"
+lock_wait_deadline="$(( $(date +%s) + 600 ))"
+while ! flock -n 8; do
+  now="$(date +%s)"
+  (( now < lock_wait_deadline )) || die 'timed out waiting for the active build before refreshing host helpers'
+  printf 'HOST_HELPER_UPDATE_WAIT active_build=YES remaining_seconds=%s\n' "$((lock_wait_deadline-now))"
+  sleep 15
+done
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 declare -A helpers=(
   [pib-e2-ci-runner-privileged]="$repo_root/recipe/pib-e2-ci-runner-privileged"
   [pib-e2-validate-build-lock]="$repo_root/recipe/pib-e2-validate-build-lock"
+  [pib-e2-check-runner]="$repo_root/recipe/pib-e2-check-runner"
+  [pib-e2-cleanup-failed-build-raw]="$repo_root/scripts/cleanup-failed-build-raw.sh"
 )
+readonly lock_rule_source="$repo_root/recipe/pib-e2-build-lock.conf"
+readonly lock_rule_target='/etc/tmpfiles.d/pib-e2-build-lock.conf'
+getent group pib >/dev/null || die 'pib group required for shared E2 lock access does not exist'
 temporary=''
 cleanup_temporary() {
   [[ -z "$temporary" ]] || rm -f -- "$temporary"
@@ -54,6 +71,11 @@ for name in "${!helpers[@]}"; do
     [[ "$(stat -c '%U:%G:%a' "$destination")" == root:root:755 ]] || die "installed helper ownership or mode is unsafe: $destination"
   fi
 done
+[[ -f "$lock_rule_source" && ! -L "$lock_rule_source" && -r "$lock_rule_source" ]] \
+  || die "shared build-lock tmpfiles rule is missing or unsafe: $lock_rule_source"
+if [[ -e "$lock_rule_target" || -L "$lock_rule_target" ]]; then
+  [[ -f "$lock_rule_target" && ! -L "$lock_rule_target" ]] || die "installed tmpfiles rule is not a regular file: $lock_rule_target"
+fi
 for name in "${!helpers[@]}"; do
   source=${helpers[$name]}
   destination="/usr/local/sbin/$name"
@@ -65,4 +87,15 @@ for name in "${!helpers[@]}"; do
   temporary=''
   printf 'HOST_HELPER_UPDATED name=%s sha256=%s\n' "$name" "$(sha256sum "$destination" | awk '{print $1}')"
 done
+temporary="$(mktemp '/etc/tmpfiles.d/.pib-e2-build-lock.XXXXXX')"
+install -o root -g root -m 0644 "$lock_rule_source" "$temporary"
+cmp -s "$lock_rule_source" "$temporary" || die 'staged lock rule does not match source'
+mv -f -- "$temporary" "$lock_rule_target"
+temporary=''
+systemd-tmpfiles --create "$lock_rule_target"
+[[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] || die 'systemd-tmpfiles did not create the shared E2 lock'
+chown root:pib "$build_lock_file"
+chmod 0660 "$build_lock_file"
+[[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == root:pib:660 ]] || die 'shared E2 lock has unexpected ownership or mode'
+printf 'HOST_HELPER_UPDATED name=pib-e2-build-lock.conf sha256=%s\n' "$(sha256sum "$lock_rule_target" | awk '{print $1}')"
 printf 'PIB_HOST_HELPERS_UPDATE=PASS root=%s partuuid=%s\n' "$root_source" "$actual_partuuid"

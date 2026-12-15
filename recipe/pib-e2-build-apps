@@ -81,6 +81,7 @@ sdk_version="$(tr -d '[:space:]' <"$backend/pib_sdk_version.txt")"
 # Keep Debian-owned Python packages in place; pip installs compatible wheels
 # into /usr/local without trying to remove packages that have no RECORD file.
 python3 -m pip install --break-system-packages --ignore-installed --no-cache-dir \
+  --retries 10 --resume-retries 10 --timeout 120 \
   "pib-sdk==$sdk_version" "marimo>=0.10.0" \
   -e "$backend/pib_capability" \
   -e "$backend/pib_mcp_server" \

@@ -55,5 +55,19 @@ fi
 
 printf 'BOOTSTRAP_ROOT_DEVICE=/dev/nvme0n1p2 BOOTSTRAP_ROOT_PARTUUID=%s\n' "$actual_partuuid"
 bash "$recipe_target/pib-e2-bootstrap-runner" --expected-root-partuuid "$expected_partuuid"
+cleanup_helper_source="$project_root/scripts/cleanup-failed-build-raw.sh"
+cleanup_helper_target='/usr/local/sbin/pib-e2-cleanup-failed-build-raw'
+[[ -f "$cleanup_helper_source" && ! -L "$cleanup_helper_source" ]] || die 'failed-raw cleanup helper is missing or unsafe'
+bash -n "$cleanup_helper_source" || die 'failed-raw cleanup helper has invalid Bash syntax'
+if [[ -e "$cleanup_helper_target" || -L "$cleanup_helper_target" ]]; then
+  [[ -f "$cleanup_helper_target" && ! -L "$cleanup_helper_target" ]] || die 'installed failed-raw cleanup helper is unsafe'
+  [[ "$(stat -c '%U:%G:%a' "$cleanup_helper_target")" == root:root:755 ]] || die 'installed failed-raw cleanup helper ownership or mode is unsafe'
+fi
+cleanup_helper_tmp="$(mktemp /usr/local/sbin/.pib-e2-cleanup-failed-build-raw.XXXXXX)"
+trap 'rm -f -- "$cleanup_helper_tmp"' EXIT
+install -o root -g root -m 0755 "$cleanup_helper_source" "$cleanup_helper_tmp"
+cmp -s "$cleanup_helper_source" "$cleanup_helper_tmp" || die 'staged failed-raw cleanup helper differs from the checkout'
+mv -f -- "$cleanup_helper_tmp" "$cleanup_helper_target"
+trap - EXIT
 bash "$recipe_target/pib-e2-check-runner"
 printf 'PIB_E2_HOST_BOOTSTRAP=PASS root_partuuid=%s\n' "$actual_partuuid"

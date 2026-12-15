@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 usage() {
-  echo 'Usage: pib-e2-ci-runner-privileged check | start RUN_ID VARIANT_OR_ALL | status RUN_ID VARIANT_OR_ALL | tail RUN_ID' >&2
+  echo 'Usage: pib-e2-ci-runner-privileged check | verify-prepared RUN_ID | cleanup-raw RUN_ID | start RUN_ID VARIANT_OR_ALL [RUNTIME_SECONDS] | status RUN_ID VARIANT_OR_ALL | tail RUN_ID | cancel RUN_ID' >&2
   exit 2
 }
 die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
@@ -10,9 +10,12 @@ die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
 action=${1:-}
 case "$action" in
   start)
-    [[ $# == 3 ]] || usage
+    [[ $# == 3 || $# == 4 ]] || usage
     run_id=$2
     selection_name=$3
+    runtime_limit_seconds=${4:-21600}
+    [[ "$runtime_limit_seconds" =~ ^[0-9]+$ ]] \
+      && (( runtime_limit_seconds > 0 && runtime_limit_seconds <= 21600 )) || usage
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
     case "$selection_name" in
       all) selection=(--all) ;;
@@ -20,7 +23,7 @@ case "$action" in
       *) usage ;;
     esac
     ;;
-  status|tail)
+  status|tail|cancel|verify-prepared)
     [[ $# == 2 || $# == 3 ]] || usage
     run_id=$2
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
@@ -35,6 +38,11 @@ case "$action" in
     ;;
   check)
     [[ $# == 1 ]] || usage
+    ;;
+  cleanup-raw)
+    [[ $# == 2 ]] || usage
+    run_id=$2
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
     ;;
   *) usage ;;
 esac
@@ -53,13 +61,40 @@ if [[ "$action" == check ]]; then
   exec "$checker"
 fi
 
+if [[ "$action" == verify-prepared ]]; then
+  validator='/usr/local/sbin/pib-e2-validate-build-lock'
+  [[ -f "$validator" && -x "$validator" && ! -L "$validator" ]] || die 'root-owned build-lock validator is missing or unsafe'
+  [[ "$(stat -c '%U:%G:%a' "$validator")" == 'root:root:755' ]] || die 'build-lock validator ownership or mode is unsafe'
+  run_dir="/home/pib/e2-stage/runs/$run_id"
+  lock_file="$run_dir/build-lock.json"
+  [[ -d "$run_dir" && ! -L "$run_dir" && -f "$lock_file" && ! -L "$lock_file" ]] \
+    || die "prepared fork source is missing or unsafe: $run_id"
+  "$validator" "$lock_file"
+  printf 'PREPARED_FORK_SOURCE=PASS run_id=%s\n' "$run_id"
+  exit 0
+fi
+
+if [[ "$action" == cleanup-raw ]]; then
+  command -v flock >/dev/null 2>&1 || die 'required cleanup tool is missing: flock'
+  readonly cleanup_helper='/usr/local/sbin/pib-e2-cleanup-failed-build-raw'
+  [[ -f "$cleanup_helper" && -x "$cleanup_helper" && ! -L "$cleanup_helper" ]] || die 'root-owned failed-raw cleanup helper is missing or unsafe'
+  [[ "$(stat -c '%U:%G:%a' "$cleanup_helper")" == 'root:root:755' ]] || die 'failed-raw cleanup helper ownership or mode is unsafe'
+  exec "$cleanup_helper" --run-id "$run_id" --expected-root-partuuid "$root_partuuid"
+fi
+
+for tool in systemctl systemd-run flock; do command -v "$tool" >/dev/null 2>&1 || die "required runner control tool is missing: $tool"; done
+
 run_dir="/home/pib/e2-stage/runs/$run_id"
 lock_file="$run_dir/build-lock.json"
 logs_dir="/var/lib/pib-image-build/e2/logs/$run_id"
 status_dir='/var/lib/pib-image-build/e2/ci-status'
 status_file="$status_dir/$run_id.exit"
 started_file="$status_dir/$run_id.started"
-session='pib-e2-locked-build'
+retryable_file="$status_dir/$run_id.retryable"
+# systemd owns each detached worker and collects its transient unit after exit.
+# This avoids persistent shells and makes an interrupted worker detectable.
+systemd_run_id="${run_id//./_}"
+systemd_unit="pib-e2-build-$systemd_run_id.service"
 readonly validator='/usr/local/sbin/pib-e2-validate-build-lock'
 [[ -d "$run_dir" && ! -L "$run_dir" ]] || die "prepared run directory is missing or unsafe: $run_dir"
 [[ -f "$lock_file" && ! -L "$lock_file" ]] || die "prepared run lock is missing: $lock_file"
@@ -97,49 +132,102 @@ chown root:root "$status_dir"
 chmod 0750 "$status_dir"
 case "$action" in
   start)
+    start_lock_file="$status_dir/$run_id.start.lock"
+    exec 8>"$start_lock_file"
+    flock -n 8 || die 'another launcher is starting this run'
     if [[ ! -e "$logs_dir" ]]; then
       install -d -o root -g root -m 0755 "$logs_dir"
     fi
     [[ -d "$logs_dir" && ! -L "$logs_dir" ]] || die "run log directory is missing or unsafe: $logs_dir"
-    if tmux has-session -t "=$session" 2>/dev/null; then
-      die "build session already exists: $session"
+    if systemctl is-active --quiet "$systemd_unit"; then
+      [[ -s "$started_file" && "$(head -n 1 "$started_file")" == "$run_id" ]] \
+        || die "worker unit is active without this run's start marker: $systemd_unit"
+      printf 'E2_CI_BUILD_ALREADY_ACTIVE run_id=%s unit=%s\n' "$run_id" "$systemd_unit"
+      exit 0
     fi
+    if [[ -s "$retryable_file" ]]; then
+      [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'
+      rm -f -- "$retryable_file" "$status_file" "$started_file"
+      printf 'E2_CI_BUILD_RETRY_PREVIOUS run_id=%s reason=lock-busy\n' "$run_id"
+    fi
+    [[ ! -e "$started_file" ]] || die 'this run already has a start marker; refusing to restart its worker'
+    [[ ! -e "$status_file" ]] || die 'this run already has a worker exit marker; query status instead of restarting it'
     worker="$run_dir/recipe/pib-build-e2-locked-variants"
-    rm -f -- "$status_file"
     printf '%s\n' "$run_id" >"$started_file.tmp"
     mv -- "$started_file.tmp" "$started_file"
     printf -v worker_command '%q ' /bin/bash "$worker" "$lock_file" "${selection[@]}"
     printf -v status_tmp '%q' "$status_file.tmp"
     printf -v status_target '%q' "$status_file"
-    worker_script="set +e; $worker_command rc=\$?; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exec /bin/bash --noprofile --norc -i"
-    # Keep the session alive after the worker exits so its run identity can be
-    # attached immediately after creation and read reliably by status polls.
-    # tmux's new-session -e supplies a process environment; it is not the
-    # session option queried by show-options below.
-    tmux new-session -d -s "$session" /bin/bash --noprofile --norc -c "$worker_script"
-    tmux set-option -t "=$session" @pib_e2_run_id "$run_id"
-    printf 'E2_CI_BUILD_STARTED run_id=%s selection=%s session=%s\n' "$run_id" "$selection_name" "$session"
+    worker_deadline="$(( $(date +%s) + runtime_limit_seconds ))"
+    retryable_tmp="$retryable_file.tmp"
+    printf -v retryable_tmp_q '%q' "$retryable_tmp"
+    printf -v retryable_target_q '%q' "$retryable_file"
+    printf -v started_file_q '%q' "$started_file"
+    worker_script="export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'E2_CI_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
+    systemd-run --quiet --collect --unit="$systemd_unit" \
+      --property=Type=exec --property=Restart=no --property=TimeoutStartSec=0 \
+      --property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s \
+      /bin/bash --noprofile --norc -c "$worker_script"
+    printf 'E2_CI_BUILD_STARTED run_id=%s selection=%s unit=%s\n' "$run_id" "$selection_name" "$systemd_unit"
+    ;;
+  cancel)
+    [[ -s "$started_file" && "$(head -n 1 "$started_file")" == "$run_id" ]] \
+      || die 'refusing to cancel a run without its matching start marker'
+    if [[ -s "$status_file" ]]; then
+      echo "E2_CI_BUILD_CANCEL_SKIP run_id=$run_id reason=worker-already-finished"
+    elif systemctl is-active --quiet "$systemd_unit"; then
+      if systemctl stop "$systemd_unit"; then
+        if systemctl is-active --quiet "$systemd_unit"; then die "worker remains active after cancellation: $systemd_unit"; fi
+        echo "E2_CI_BUILD_CANCELLED run_id=$run_id unit=$systemd_unit"
+      elif ! systemctl is-active --quiet "$systemd_unit"; then
+        echo "E2_CI_BUILD_CANCEL_SKIP run_id=$run_id reason=unit-ended-during-cancel"
+      else
+        die "systemd could not stop the active worker: $systemd_unit"
+      fi
+    else
+      echo "E2_CI_BUILD_CANCEL_SKIP run_id=$run_id reason=unit-not-active"
+    fi
     ;;
   status)
+    worker_finished=false
     if [[ -s "$status_file" ]]; then
       rc="$(head -n 1 "$status_file")"
       [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
-      if tmux has-session -t "=$session" 2>/dev/null; then
-        active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
-        # A fast worker may let the session exit between has-session and
-        # kill-session. The completed status marker is authoritative; cleanup
-        # must not turn a recorded build result into a status-query failure.
-        if [[ "$active_run" == "$run_id" ]]; then tmux kill-session -t "=$session" 2>/dev/null || true; fi
-      fi
+      worker_finished=true
       if [[ "$rc" != 0 ]]; then echo "FAIL:$rc"; exit 0; fi
-    elif tmux has-session -t "=$session" 2>/dev/null; then
-      active_run="$(tmux show-options -qv -t "=$session" @pib_e2_run_id 2>/dev/null || true)"
-      [[ "$active_run" == "$run_id" ]] || die "another build session is active: ${active_run:-unknown run}"
+    elif [[ -s "$retryable_file" ]]; then
+      [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'
+      if systemctl is-active --quiet "$systemd_unit"; then echo RUNNING; else echo 'RETRYABLE:LOCK_BUSY'; fi
+      exit 0
+    elif [[ -e "$status_dir/$run_id.start.lock" ]] \
+      && ! flock -n "$status_dir/$run_id.start.lock" -c true; then
+      echo RUNNING
+      exit 0
+    elif systemctl is-active --quiet "$systemd_unit"; then
       echo RUNNING
       exit 0
     elif [[ -s "$started_file" ]]; then
       [[ "$(head -n 1 "$started_file")" == "$run_id" ]] || die 'started marker belongs to a different run'
-      die 'build session disappeared without recording its exit status; refusing to start a duplicate'
+      # During a one-time host upgrade, an older wrapper may have launched the
+      # worker in its legacy tmux session before this wrapper was installed by
+      # that worker. The global exclusive image-build lock proves it is still
+      # doing real work; an abandoned tmux shell with no worker lock is terminal.
+      legacy_run=''
+      if tmux has-session -t '=pib-e2-locked-build' 2>/dev/null; then
+        legacy_run="$(tmux show-options -qv -t '=pib-e2-locked-build' @pib_e2_run_id 2>/dev/null || true)"
+      fi
+      if [[ "$legacy_run" == "$run_id" ]] \
+        && [[ -f /run/lock/pib-build-e2-image.lock && ! -L /run/lock/pib-build-e2-image.lock ]] \
+        && ! flock -n /run/lock/pib-build-e2-image.lock -c true; then
+        echo RUNNING
+        exit 0
+      fi
+      unit_state="$(systemctl show --property=ActiveState --value "$systemd_unit" 2>/dev/null || true)"
+      unit_result="$(systemctl show --property=Result --value "$systemd_unit" 2>/dev/null || true)"
+      printf 'E2_CI_WORKER_LOST run_id=%s unit=%s state=%s result=%s\n' \
+        "$run_id" "$systemd_unit" "${unit_state:-not-found}" "${unit_result:-unknown}" >&2
+      echo 'FAIL:125'
+      exit 0
     fi
     if [[ -s "$logs_dir/matrix.status" ]] \
       && grep -qx 'result=PASS' "$logs_dir/matrix.status" \
@@ -166,9 +254,9 @@ PY
           break
         fi
       done
-      if [[ "$complete" == true ]]; then echo PASS; else echo NOT_STARTED; fi
+      if [[ "$complete" == true ]]; then echo PASS; elif [[ "$worker_finished" == true ]]; then echo 'FAIL:125'; else echo NOT_STARTED; fi
     else
-      echo NOT_STARTED
+      if [[ "$worker_finished" == true ]]; then echo 'FAIL:125'; else echo NOT_STARTED; fi
     fi
     ;;
   tail)

@@ -91,9 +91,32 @@ fi
 
 lock_file="$stage_root/.recipe-stage.lock"
 exec 9>"$lock_file"
-flock -n 9 || die 'another recipe staging operation holds the lock'
+wait_for_lock() {
+  local fd="$1" mode="$2" name="$3" now deadline max_wait job_deadline
+  job_deadline="${PIB_E2_JOB_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
+  max_wait="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-21600}"
+  [[ "$job_deadline" =~ ^[0-9]+$ && "$max_wait" =~ ^[0-9]+$ && "$max_wait" -gt 0 ]] || die 'job lock-wait budget is malformed'
+  deadline="$(( $(date +%s) + max_wait ))"
+  (( job_deadline < deadline )) && deadline="$job_deadline"
+  while ! flock -n $mode "$fd"; do
+    now="$(date +%s)"
+    (( now < deadline )) || die "timed out waiting for $name; no preparation or build was started"
+    printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)"
+    sleep 15
+  done
+}
+wait_for_lock 9 '' recipe-staging
 
-for session in pib-e2-prepare-inputs pib-e2-fork-prepared pib-e2-variant-build pib-e2-locked-build; do
+# Hold a shared image-build lock while replacing staged recipe/helper sources.
+# This detects live builds by their real lock, not by whether an old tmux shell
+# happens to exist, and prevents a new worker from starting mid-staging.
+build_lock_file='/run/lock/pib-build-e2-image.lock'
+[[ -f "$build_lock_file" && ! -L "$build_lock_file" && -r "$build_lock_file" ]] \
+  || die 'shared image-build lock is missing or unreadable; rerun the host bootstrap'
+exec 8<"$build_lock_file"
+wait_for_lock 8 -s image-build
+
+for session in pib-e2-prepare-inputs pib-e2-fork-prepared pib-e2-variant-build; do
   if tmux has-session -t "$session" 2>/dev/null; then die "E2 session is active: $session"; fi
   if sudo -n tmux has-session -t "$session" 2>/dev/null; then die "privileged E2 session is active: $session"; fi
 done
@@ -148,6 +171,10 @@ mv -f -- "$cleanup_helper_tmp" "$cleanup_helper_target"
 cleanup_helper_tmp=''
 printf 'FAILED_RAW_CLEANUP_HELPER_STAGE=PASS sha256=%s\n' \
   "$(sha256sum "$cleanup_helper_target" | awk '{print $1}')"
+
+# The staging critical section is over. Release before starting any worker that
+# may need the exclusive build lock.
+exec 8<&-
 
 case "$operation" in
   prepare)

@@ -5,8 +5,11 @@ recipe_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../recipe" && pwd)"
 wrapper="$recipe_dir/pib-e2-ci-runner-privileged"
 sudoers="$recipe_dir/pib-e2-ci-runner.sudoers"
 bootstrap="$recipe_dir/pib-e2-bootstrap-runner"
+host_bootstrap="$(cd -- "$recipe_dir/../scripts" && pwd)/bootstrap-pib-e2-host.sh"
 check_runner="$recipe_dir/pib-e2-check-runner"
 ci_build="$recipe_dir/pib-e2-ci-build"
+prepare_run="$(cd -- "$recipe_dir/../scripts" && pwd)/prepare-run.sh"
+fork_worker="$recipe_dir/pib-e2-fork-prepared-run"
 
 [[ -x "$wrapper" ]] || { echo 'Missing executable CI privilege wrapper.' >&2; exit 1; }
 [[ -f "$sudoers" ]] || { echo 'Missing CI runner sudoers policy.' >&2; exit 1; }
@@ -14,6 +17,10 @@ grep -qx 'pib ALL=(root) NOPASSWD: /usr/local/sbin/pib-e2-ci-runner-privileged \
 grep -Fqx 'install -o root -g root -m 0755 "$ci_wrapper_source" "$ci_wrapper_path"' "$bootstrap"
 grep -Fqx 'install -o root -g root -m 0755 "$ci_validator_source" "$ci_validator_path"' "$bootstrap"
 grep -Fqx 'install -o root -g root -m 0440 "$ci_sudoers_source" "$ci_sudoers_path"' "$bootstrap"
+grep -Fq 'tmpfiles_target=' "$bootstrap"
+grep -Fq 'systemd-tmpfiles --create "$tmpfiles_target"' "$bootstrap"
+grep -Fq "cleanup_helper_target='/usr/local/sbin/pib-e2-cleanup-failed-build-raw'" "$host_bootstrap"
+grep -Fqx 'f /run/lock/pib-build-e2-image.lock 0660 root pib -' "$recipe_dir/pib-e2-build-lock.conf"
 grep -Fq 'sudo -n "$runner" start "$run_id" "$2"' "$ci_build"
 grep -Fq 'sudo -n "$runner" status "$run_id"' "$ci_build"
 grep -Fq 'sudo -n "$runner" tail "$run_id"' "$ci_build"
@@ -26,22 +33,45 @@ grep -Fq 'Hash all multi-gigabyte inputs once at launch.' "$wrapper"
 grep -Fq '[[ -f "$run_dir/recipe/pib-build-e2-locked-variants" && -r "$run_dir/recipe/pib-build-e2-locked-variants" && ! -L "$run_dir/recipe/pib-build-e2-locked-variants" ]]' "$wrapper"
 grep -Fq 'install -m 0644 "$source" "$temporary"' "$recipe_dir/pib-e2-finalize-inputs"
 grep -Fq 'printf -v worker_command '\''%q '\'' /bin/bash "$worker" "$lock_file" "${selection[@]}"' "$wrapper"
-grep -Fq 'worker_script="set +e; $worker_command' "$wrapper"
-grep -Fq 'tmux new-session -d -s "$session" /bin/bash --noprofile --norc -c "$worker_script"' "$wrapper"
-grep -Fq 'tmux set-option -t "=$session" @pib_e2_run_id "$run_id"' "$wrapper"
-grep -Fq 'tmux show-options -qv -t "=$session" @pib_e2_run_id' "$wrapper"
-grep -Fq 'tmux kill-session -t "=$session" 2>/dev/null || true' "$wrapper"
-if grep -Fq 'tmux send-keys' "$wrapper"; then
-  echo 'CI runner must start its worker directly and must not race a send-keys command against an interactive shell.' >&2
+grep -Fq 'worker_script="export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command' "$wrapper"
+grep -Fq 'E2_CI_WORKER_RETRYABLE reason=lock-busy' "$wrapper"
+grep -Fq 'E2_CI_BUILD_RETRY_PREVIOUS run_id=%s reason=lock-busy' "$wrapper"
+grep -Fq 'RETRYABLE:LOCK_BUSY' "$wrapper"
+grep -Fq 'worker_deadline="$(( $(date +%s) + runtime_limit_seconds ))"' "$wrapper"
+grep -Fq 'systemd_unit="pib-e2-build-$systemd_run_id.service"' "$wrapper"
+grep -Fq 'systemd_run_id="${run_id//./_}"' "$wrapper"
+grep -Fq 'systemd-run --quiet --collect --unit="$systemd_unit"' "$wrapper"
+grep -Fq -- '--property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s' "$wrapper"
+grep -Fq 'runtime_limit_seconds=${4:-21600}' "$wrapper"
+grep -Fq 'worker_runtime_seconds=${3:-21600}' "$ci_build"
+grep -Fq 'systemctl is-active --quiet "$systemd_unit"' "$wrapper"
+grep -Fq 'systemctl stop "$systemd_unit"' "$wrapper"
+grep -Fq 'E2_CI_WORKER_LOST run_id=%s unit=%s state=%s result=%s' "$wrapper"
+grep -Fq 'another launcher is starting this run' "$wrapper"
+grep -Fq 'E2_CI_BUILD_ALREADY_ACTIVE run_id=%s unit=%s' "$wrapper"
+grep -Fq "flock -n /run/lock/pib-build-e2-image.lock -c true" "$wrapper"
+if grep -Eq 'tmux (new-session|attach-session|set-option)' "$wrapper"; then
+  echo 'CI runner must use collected systemd units, not persistent tmux sessions.' >&2
   exit 1
 fi
 grep -Fq 'started_file="$status_dir/$run_id.started"' "$wrapper"
-grep -Fq 'build session disappeared without recording its exit status; refusing to start a duplicate' "$wrapper"
+grep -Fq 'retryable_file="$status_dir/$run_id.retryable"' "$wrapper"
+grep -Fq 'this run already has a start marker; refusing to restart its worker' "$wrapper"
+grep -Fq 'FAIL:125' "$wrapper"
+grep -Fq 'cancel)' "$wrapper"
+grep -Fq 'trap cancel_worker_on_exit EXIT' "$ci_build"
+grep -Fq '"$runner" cancel "$run_id"' "$ci_build"
+grep -Fq "build_lock_file='/run/lock/pib-build-e2-image.lock'" "$prepare_run"
+grep -Fq 'wait_for_lock 8 -s image-build' "$prepare_run"
+grep -Fq 'wait_for_lock -s 9 image-build' "$fork_worker"
+grep -Fq 'wait_for_lock -s 9 image-build' "$recipe_dir/pib-e2-prepare-inputs"
+grep -Fq 'E2_LOCK_WAIT name=%s' "$prepare_run" "$fork_worker" "$recipe_dir/pib-e2-prepare-inputs"
+grep -Fq '[[ "$legacy_run" == "$run_id" ]]' "$wrapper"
+grep -Fq '[[ -f /run/lock/pib-build-e2-image.lock && ! -L /run/lock/pib-build-e2-image.lock ]]' "$wrapper"
 started_line="$(grep -nF 'mv -- "$started_file.tmp" "$started_file"' "$wrapper" | cut -d: -f1)"
-new_session_line="$(grep -nF 'tmux new-session -d -s "$session"' "$wrapper" | cut -d: -f1)"
-session_option_line="$(grep -nF 'tmux set-option -t "=$session" @pib_e2_run_id "$run_id"' "$wrapper" | cut -d: -f1)"
-[[ "$started_line" -lt "$new_session_line" && "$new_session_line" -lt "$session_option_line" ]] || {
-  echo 'CI runner must persist the run marker, create the persistent worker session, then attach its identity.' >&2
+systemd_run_line="$(grep -nF 'systemd-run --quiet --collect --unit="$systemd_unit"' "$wrapper" | cut -d: -f1)"
+[[ "$started_line" -lt "$systemd_run_line" ]] || {
+  echo 'CI runner must persist the run marker before starting its transient systemd unit.' >&2
   exit 1
 }
 grep -Fq 'echo NOT_STARTED' "$wrapper"
@@ -49,7 +79,7 @@ grep -Fq 'E2_CI_BUILD_LOG_PENDING' "$wrapper"
 grep -Fq '/usr/bin/tail -n 16 "$logs_dir/matrix.log"' "$wrapper"
 grep -Fq 'E2_CI_BUILD_RESUME run_id=%s state=%s' "$ci_build"
 grep -Fq 'E2 image build previously failed: $state' "$ci_build"
-for check in 'CI privilege wrapper' 'Root build-lock validator' 'CI sudoers policy'; do
+for check in 'CI privilege wrapper' 'Root build-lock validator' 'CI sudoers policy' 'systemd-run'; do
   grep -Fq "$check" "$check_runner"
 done
 if grep -Eq 'NOPASSWD:.*(tmux|ALL)' "$sudoers"; then
@@ -72,7 +102,11 @@ expect_usage_failure start '20261210T100000Z-v0.7.20-1234' shell
 expect_usage_failure status '../etc/passwd'
 expect_usage_failure check extra
 
-grep -Fq 'check | start RUN_ID' "$wrapper"
+grep -Fq 'start RUN_ID VARIANT_OR_ALL [RUNTIME_SECONDS]' "$wrapper"
+grep -Fq 'verify-prepared RUN_ID' "$wrapper"
+grep -Fq 'verify-prepared)' "$wrapper"
+grep -Fq "cleanup_helper='/usr/local/sbin/pib-e2-cleanup-failed-build-raw'" "$wrapper"
+grep -Fq 'cleanup-raw)' "$wrapper"
 grep -Fq "readonly checker='/usr/local/sbin/pib-e2-check-runner'" "$wrapper"
 grep -Fq 'exec "$checker"' "$wrapper"
 

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-[[ $# == 2 ]] || { echo 'Usage: pib-e2-ci-build RUN_ID_OR_RELEASE_TAG VARIANT_OR_ALL' >&2; exit 2; }
+[[ $# == 2 || $# == 3 ]] || { echo 'Usage: pib-e2-ci-build RUN_ID_OR_RELEASE_TAG VARIANT_OR_ALL [RUNTIME_SECONDS]' >&2; exit 2; }
 run_selector=$1
+worker_runtime_seconds=${3:-21600}
+[[ "$worker_runtime_seconds" =~ ^[0-9]+$ ]] \
+  && (( worker_runtime_seconds > 0 && worker_runtime_seconds <= 21600 )) \
+  || { echo 'RUNTIME_SECONDS must be an integer from 1 through 21600.' >&2; exit 2; }
 if [[ "$run_selector" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   run_id="$(bash "$(dirname -- "$0")/pib-e2-resolve-release-run" "$run_selector")"
 else
@@ -39,18 +43,58 @@ logs="$logs_root/$run_id"
 printf 'Build log: %s/matrix.log\n' "$logs"
 
 runner="${PIB_E2_CI_RUNNER:-/usr/local/sbin/pib-e2-ci-runner-privileged}"
+worker_may_be_active=false
+cancel_worker_on_exit() {
+  local exit_code=$?
+  trap - EXIT INT TERM
+  if [[ "$worker_may_be_active" == true ]]; then
+    printf 'E2_CI_BUILD_CANCEL_REQUESTED run_id=%s exit_code=%s\n' "$run_id" "$exit_code" >&2
+    sudo -n "$runner" cancel "$run_id" || printf 'E2_CI_BUILD_CANCEL_FAILED run_id=%s\n' "$run_id" >&2
+  fi
+  exit "$exit_code"
+}
+trap cancel_worker_on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if ! state="$(sudo -n "$runner" status "$run_id" "$2")"; then
   echo 'CI runner could not determine the selected run status; refusing to start a duplicate build.' >&2
   exit 1
 fi
 case "$state" in
   NOT_STARTED)
-    sudo -n "$runner" start "$run_id" "$2"
+    start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds")"
+    printf '%s\n' "$start_output"
+    if grep -Fq "E2_CI_BUILD_STARTED run_id=$run_id " <<<"$start_output"; then
+      worker_may_be_active=true
+    elif grep -Fq "E2_CI_BUILD_ALREADY_ACTIVE run_id=$run_id " <<<"$start_output"; then
+      worker_may_be_active=false
+    else
+      echo 'CI runner start returned no recognized ownership result.' >&2
+      exit 1
+    fi
     ;;
-  RUNNING|PASS)
+  RETRYABLE:LOCK_BUSY)
+    start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds")"
+    printf '%s\n' "$start_output"
+    if grep -Fq "E2_CI_BUILD_STARTED run_id=$run_id " <<<"$start_output"; then
+      worker_may_be_active=true
+    elif grep -Fq "E2_CI_BUILD_ALREADY_ACTIVE run_id=$run_id " <<<"$start_output"; then
+      worker_may_be_active=false
+    else
+      echo 'Retryable CI build start returned no recognized ownership result.' >&2
+      exit 1
+    fi
+    ;;
+  RUNNING)
+    worker_may_be_active=false
+    printf 'E2_CI_BUILD_RESUME run_id=%s state=%s\n' "$run_id" "$state"
+    ;;
+  PASS)
     printf 'E2_CI_BUILD_RESUME run_id=%s state=%s\n' "$run_id" "$state"
     ;;
   FAIL:*)
+    worker_may_be_active=false
+    sudo -n "$runner" tail "$run_id" || true
     echo "E2 image build previously failed: $state; create a new immutable run after resolving the failure." >&2
     exit "${state#FAIL:}"
     ;;
@@ -70,8 +114,18 @@ while :; do
       sudo -n "$runner" tail "$run_id"
       sleep 20
       ;;
-    PASS) break ;;
+    RETRYABLE:LOCK_BUSY)
+      worker_may_be_active=false
+      sudo -n "$runner" tail "$run_id" || true
+      echo "E2_CI_BUILD_RETRYABLE run_id=$run_id reason=lock-busy; rerun this workflow to retry the same prepared inputs." >&2
+      exit 75
+      ;;
+    PASS)
+      worker_may_be_active=false
+      break
+      ;;
     FAIL:*)
+      worker_may_be_active=false
       sudo -n "$runner" tail "$run_id" || true
       echo "E2 image build failed: $state" >&2
       exit "${state#FAIL:}"
