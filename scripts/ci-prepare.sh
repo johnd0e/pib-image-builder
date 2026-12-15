@@ -15,12 +15,20 @@ sudo -n "$runner" prepare-start "$id" "$version" "$variant"
 lines=0
 while :; do
   if [[ -f "$log" ]]; then
-    tail -n "+$((lines+1))" "$log"
+    # The final result is read from the atomic result file below.
+    tail -n "+$((lines+1))" "$log" | sed '/^E2_INPUT_PREPARATION_PASS /d'
     lines=$(wc -l <"$log")
   fi
   if [[ -s "$status" ]]; then
     read -r rc <"$status"
     [[ "$rc" =~ ^[0-9]+$ && "$rc" == 0 ]] || { echo "Preparation failed: $rc" >&2; exit 1; }
+    result="$directory/$id.result"
+    [[ -s "$result" ]] || { echo 'Preparation result record is missing.' >&2; exit 1; }
+    run_id=$(sed -n 's/^run_id=//p' "$result")
+    grep -Fxq "version=$version" "$result" && grep -Fxq "variant=$variant" "$result" \
+      && [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] \
+      || { echo 'Preparation result does not match the request.' >&2; exit 1; }
+    echo "E2_INPUT_PREPARATION_PASS run_id=$run_id"
     exit 0
   fi
   if ! systemctl is-active --quiet "$unit"; then

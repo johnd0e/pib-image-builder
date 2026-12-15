@@ -26,6 +26,7 @@ cat >"$tmp/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 mkdir -p "$TEST_DIR/stage/ci-prepare"
 echo 'E2_INPUT_PREPARATION_PASS run_id=20261215T160403Z-v0.7.21-146773' >"$TEST_DIR/stage/ci-prepare/123.log"
+printf 'run_id=20261215T160403Z-v0.7.21-146773\nversion=v0.7.21\nvariant=pib5edu\n' >"$TEST_DIR/stage/ci-prepare/123.result"
 echo 0 >"$TEST_DIR/stage/ci-prepare/123.exit"
 EOF
 chmod +x "$tmp/bin/"* "$tmp/stage/recipe/pib-e2-prepare-inputs"

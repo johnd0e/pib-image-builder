@@ -11,10 +11,28 @@ log="$directory/$id.log"
 status="$directory/$id.exit"
 exec >>"$log" 2>&1
 finish() {
-  local rc=$?
+  local rc=$? ready run_id
+  if ((rc == 0)); then
+    # The result is authoritative even when the observer missed log lines.
+    ready=''
+    for attempt in 1 2 3 4 5; do
+      ready=$(grep -E '^E2_INPUT_PREPARATION_PASS run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$' "$log" | sort -u || true)
+      [[ -n "$ready" ]] && break
+      sleep 1
+    done
+    if [[ "$ready" =~ ^E2_INPUT_PREPARATION_PASS\ run_id=([0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+)$ ]]; then
+      run_id=${BASH_REMATCH[1]}
+      printf 'run_id=%s\nversion=%s\nvariant=%s\n' "$run_id" "$version" "$variant" >"$directory/$id.result.tmp"
+      mv -f -- "$directory/$id.result.tmp" "$directory/$id.result"
+    else
+      echo 'E2_CI_PREPARE_RESULT_MISSING' >&2
+      rc=1
+    fi
+  fi
   printf '%s\n' "$rc" >"$status.tmp"
   mv -f -- "$status.tmp" "$status"
   printf 'E2_CI_PREPARE_WORKER_EXIT rc=%s\n' "$rc"
+  exit "$rc"
 }
 trap finish EXIT
 trap 'exit 143' TERM

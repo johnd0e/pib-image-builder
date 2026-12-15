@@ -154,8 +154,7 @@ grep -Fq 'E2 image build previously failed: FAIL:1' "$temporary/failure.log"
 grep -Fq 'E2_TEST_TAIL=PASS' "$temporary/failure.log"
 [[ ! -s "$PIB_E2_TEST_STARTS" ]] || { echo 'A failed run was automatically restarted.' >&2; exit 1; }
 
-# A successful start is owned by this invocation and is cancelled if the
-# monitor itself fails before observing the worker's terminal status.
+# A failed observer must leave its detached worker running for reconciliation.
 write_pass_status
 : >"$PIB_E2_TEST_POLLS"
 printf NOT_STARTED >"$PIB_E2_TEST_STATE"
@@ -165,8 +164,7 @@ if bash "$build_helper" "$run_id" "$variant" >"$temporary/owned-cancel.log" 2>&1
   echo 'A failing monitor unexpectedly passed.' >&2
   exit 1
 fi
-grep -Fq 'E2_CI_BUILD_CANCEL_REQUESTED' "$temporary/owned-cancel.log"
-[[ "$(wc -l <"$PIB_E2_TEST_CANCELS" | tr -d ' ')" == 1 ]] || { echo 'The invocation did not cancel its own worker.' >&2; exit 1; }
+[[ ! -s "$PIB_E2_TEST_CANCELS" ]] || { echo 'A failed observer cancelled the detached worker.' >&2; exit 1; }
 
 # A duplicate start that attaches to an existing worker does not own it.
 : >"$PIB_E2_TEST_CANCELS"
