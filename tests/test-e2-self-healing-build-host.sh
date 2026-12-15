@@ -71,3 +71,9 @@ preflight_line="$(grep -nF 'bash scripts/check-build-host.sh' "$workflow" | head
 ((resolve_line < preflight_line)) || { echo 'Build request must be resolved before guarded cleanup.' >&2; exit 1; }
 
 echo 'E2 host cleanup and lock-order checks passed.'
+
+# PIMOD recursively binds /sys. Its mount teardown must stay in a private namespace.
+grep -Fq 'run_stage pimod_build unshare --mount --propagation private -- "$pimod"' "$worker"
+grep -Fq 'Host cgroup v2 mount' "$repo_root/recipe/pib-e2-check-runner"
+grep -Fq 'findmnt -nro FSTYPE --mountpoint /sys/fs/cgroup' "$repo_root/recipe/pib-e2-check-runner"
+echo 'PIMOD mount isolation and cgroup preflight checks passed.'

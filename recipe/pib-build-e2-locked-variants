@@ -323,7 +323,9 @@ ensure_seed() {
   local seed_bytes seed_shrunk_bytes pifile_sha
   run_stage pifile_render /bin/bash "$run_root/recipe/pib-e2-render-locked-pifile" \
     "$run_root/recipe/pib-blockly-e2-locked.Pifile" "$lock_file" "$seed_raw" "$seed_variant" "$seed_variant_file" "$seed_pifile" || return $?
-  run_stage pimod_build "$pimod" --trace "$seed_pifile" || return $?
+  # PIMOD recursively binds /sys and recursively unmounts its chroot.
+  # Keep those mounts private so teardown cannot propagate to the host.
+  run_stage pimod_build unshare --mount --propagation private -- "$pimod" --trace "$seed_pifile" || return $?
   [[ -s "$seed_raw" ]] || { echo 'PIMOD reported success but the common raw image is missing.' >&2; return 45; }
   seed_bytes="$(stat -c %s "$seed_raw")" || return $?
   run_stage pishrink_in_place /usr/bin/bash "$pishrink" -n -s -v "$seed_raw" || return $?
