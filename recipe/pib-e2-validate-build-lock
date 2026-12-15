@@ -106,6 +106,11 @@ required_recipe = {
     "pib-e2-enable-wifi-radio-first-boot", "pib-e2-wifi-radio-first-boot.service", "pib-e2-ollama.service",
     "pib-voice-hermes-view.service", "99-pib-e2-update-ip", "docker-compose.offline.yaml",
 }
+# Older immutable runs predate the optional GHCR recovery helper.
+if any(isinstance(item, dict) and Path(item.get("path", "")).name == "pib-e2-fetch-ghcr-image.py"
+       for item in recipe_manifest.get("files", [])):
+    required_recipe.add("pib-e2-fetch-ghcr-image.py")
+
 files = recipe_manifest.get("files")
 if not isinstance(files, list) or {Path(item.get("path", "")).name for item in files if isinstance(item, dict)} != required_recipe:
     raise SystemExit("frozen recipe manifest has a missing, extra, or malformed file entry")
