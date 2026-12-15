@@ -45,6 +45,7 @@ ci_mode=0
 variant_args=()
 build_args=()
 case "$operation" in
+  stage) (($# == 0)) || die 'stage takes no arguments' ;;
   prepare)
     while (($#)); do
       case "$1" in
@@ -177,6 +178,7 @@ printf 'FAILED_RAW_CLEANUP_HELPER_STAGE=PASS sha256=%s\n' \
 exec 8<&-
 
 case "$operation" in
+  stage) echo 'E2_RECIPE_STAGE_ONLY=PASS' ;;
   prepare)
     if ((ci_mode)); then
       exec bash "$recipe_target/pib-e2-prepare-inputs" --worker --version "$version" "${variant_args[@]}"

@@ -146,10 +146,8 @@ jobs:
             run_id="$(sed -E 's/^E2_PREPARED_RUN_FORK_PASS source_run_id=[^ ]+ run_id=([^ ]+).*/\1/' <<<"${fork_lines[0]}")"
           elif [[ "$PIB_PREPARE" == true && -z "$run_id" ]]; then
             prepare_log="$RUNNER_TEMP/pib-image-prepare-$GITHUB_RUN_ID.log"
-            prepare_args=(prepare --ci --version "$PIB_VERSION")
-            if [[ "$PIB_VARIANT" == all ]]; then prepare_args+=(--all); else prepare_args+=(--variant "$PIB_VARIANT"); fi
             set +e
-            bash ./scripts/prepare-run.sh "${prepare_args[@]}" 2>&1 | tee "$prepare_log"
+            bash ./scripts/ci-prepare.sh "$GITHUB_RUN_ID" "$PIB_VERSION" "$PIB_VARIANT" 2>&1 | tee "$prepare_log"
             prepare_exit=${PIPESTATUS[0]}
             set -e
             if [[ "$prepare_exit" != 0 ]]; then echo "Input preparation failed with exit $prepare_exit; log: $prepare_log" >&2; exit "$prepare_exit"; fi
