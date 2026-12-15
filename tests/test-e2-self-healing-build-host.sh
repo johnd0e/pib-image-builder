@@ -9,7 +9,13 @@ workflow="$repo_root/.github/workflows/pib-image-builder.yml"
 host_preflight="$repo_root/scripts/check-build-host.sh"
 wrapper="$repo_root/recipe/pib-e2-ci-runner-privileged"
 prepare="$repo_root/scripts/prepare-run.sh"
+prepare_worker="$repo_root/recipe/pib-e2-prepare-inputs"
 dispatch="$repo_root/scripts/dispatch-build.sh"
+
+grep -Fq "stage_root='/home/pib/e2-stage'" "$prepare_worker"
+grep -Fq 'stage="$stage_root/recipe"' "$prepare_worker"
+grep -Fq 'runs="$stage_root/runs"' "$prepare_worker"
+grep -Fq 'recipe_stage_lock="$stage_root/.recipe-stage.lock"' "$prepare_worker"
 
 grep -Fq 'cleanup_helper_source="$project_root/scripts/cleanup-failed-build-raw.sh"' "$prepare"
 grep -Fq 'cleanup_helper_target="$stage_root/pib-e2-cleanup-failed-build-raw"' "$prepare"

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-stage='/home/pib/e2-stage/recipe'
-runs='/home/pib/e2-stage/runs'
+stage_root='/home/pib/e2-stage'
+stage="$stage_root/recipe"
+runs="$stage_root/runs"
 session='pib-e2-prepare-inputs'
 worker=0
 version=''
