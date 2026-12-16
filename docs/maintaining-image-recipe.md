@@ -11,6 +11,20 @@ The selected `pib-backend` release is the reference for installation behavior. T
 
 The current build plan records the recipe and selected policies. A general declarative dependency resolver remains [backlog work](backlog.md).
 
+## Steps added or adapted for an image
+
+The ordinary installer configures a running Pi. The image builder also owns the disk image lifecycle and prepares an offline first boot. The following table records the current mapping.
+
+| Image step | Difference from the running installer | Owner |
+| --- | --- | --- |
+| Resolve and freeze inputs | Pin backend and Cerebra commits, base OS, container identities, assets and recipe hashes for an immutable run. | `pib-e2-resolve-version`, `pib-e2-acquire-*`, `pib-e2-finalize-inputs` |
+| Build the root filesystem | Apply the Pifile to the base disk image with PIMOD and a private mount namespace. Install OS packages and configure the offline filesystem, adapting live-system operations. | `pib-blockly-e2-locked.Pifile`, `pib-e2-os-packages`, `pib-e2-configure-base`, `pib-e2-build-apps` |
+| Prepare offline startup | Stage container archives, model assets, service units and first-boot logic. On the device, load and verify the pinned images, start Compose without pulling or building, and check readiness. | `pib-e2-acquire-containers`, `pib-e2-finalize`, `pib-e2-first-boot` |
+| Validate the disk | Check filesystem integrity, partitions, configuration, services and variant-specific settings. Shrink the common image and validate each selected variant. | `pib-build-e2-locked-variants`, `pib-e2-image-preflight`, PiShrink |
+| Publish the artifact | Compress the image, record checksums and provenance, publish the verified image to the LAN catalog and generate the Imager manifest. A release workflow uploads the manifest without replacing release notes. | `pib-build-e2-locked-variants`, `.github/workflows/pib-image-builder.yml` |
+
+For each upstream change, identify whether it affects ordinary installation behavior, an image-only step, or both. Preserve the image-only safeguards when updating the upstream mapping.
+
 ## When the upstream installer changes
 
 1. Compare the old and new pinned backend tags and the corresponding Cerebra tags. Start with `setup/setup-pib.sh`, follow changed sourced or invoked helpers, then inspect Compose files, package lists, service units and variant-specific assets. For example, in a backend clone run `git diff OLD_TAG NEW_TAG -- setup docker-compose.yaml`.
