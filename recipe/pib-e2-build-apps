@@ -15,11 +15,9 @@ if lock.get('schema_version') != 1 or lock.get('state') != 'prepared':
 variant=open('/etc/pib_hardware_variant', encoding='ascii').read().strip()
 if variant not in lock.get('variants', []):
     raise SystemExit('image variant is not included in the embedded lock')
-model=lock.get('ollama', {}).get('derived_model', '')
-if lock.get('ollama', {}).get('status') == 'retired':
-    model = 'retired'
-elif not re.fullmatch(r'[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+', model) or '..' in model.split('/'):
-    raise SystemExit('derived Ollama model ref is malformed')
+if lock.get('ollama', {}).get('status') != 'retired':
+    raise SystemExit('only releases with retired Ollama are supported')
+model = 'retired'
 print(lock['sources']['pib-backend']['commit'])
 print(lock['sources']['cerebra']['commit'])
 print(model)
@@ -130,10 +128,8 @@ trap - EXIT
 [[ -x /home/pib/.local/bin/hermes ]] || die 'Hermes CLI did not install.'
 [[ -d /home/pib/.local/share/uv ]] || die 'Hermes uv runtime is missing.'
 
-if [[ "$derived_model" != retired ]]; then
-# Keep the Hermes MCP entry aligned with the pinned installer contract; no provider keys
-# or operator-specific profile data are created in the shared image.
-PIB_E2_DERIVED_MODEL="$derived_model" python3 - <<'PY'
+# Keep the Hermes MCP entry aligned with the pinned installer contract.
+python3 - <<'PY'
 import copy
 import os
 import yaml
@@ -141,14 +137,6 @@ import yaml
 path = '/home/pib/.hermes/config.yaml'
 with open(path, 'r', encoding='utf-8') as stream:
     config = yaml.safe_load(stream) or {}
-model = config.get('model')
-if not isinstance(model, dict):
-    model = {}
-    config['model'] = model
-model['default'] = os.environ['PIB_E2_DERIVED_MODEL']
-model['provider'] = 'custom'
-model['base_url'] = 'http://host.docker.internal:11434/v1'
-config.pop('provider', None)
 servers = config.setdefault('mcp_servers', {})
 if not isinstance(servers, dict):
     servers = {}
@@ -176,7 +164,6 @@ else:
 with open(path, 'w', encoding='utf-8') as stream:
     yaml.safe_dump(config, stream, sort_keys=False)
 PY
-fi
 fi
 
 cat >/etc/profile.d/pib-local-bin.sh <<'EOF'

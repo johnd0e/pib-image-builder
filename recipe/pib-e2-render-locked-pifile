@@ -61,9 +61,6 @@ values = {
     "@@RECIPE_DIR@@": str(recipe_dir),
 }
 text = template_path.read_text(encoding="utf-8")
-if lock.get("ollama", {}).get("status") == "retired":
-    text = text.replace("INSTALL 644 @@RECIPE_DIR@@/pib-e2-ollama.service /etc/systemd/system/ollama.service\n", "")
-    text = text.replace(" ollama.service", "")
 for marker, value in values.items():
     count = text.count(marker)
     if count < 1 or (marker != "@@RECIPE_DIR@@" and count != 1):
