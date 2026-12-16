@@ -36,7 +36,9 @@ if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /home/pib/.local/share/applications
 fi
 
-# Mirror the installer's desktop links/assets and launch Cerebra after autologin.
+# Mirror the installer's desktop links and assets.
+# Temporary image-side workaround: launch Cerebra after login and wait for readiness.
+# The standard build script is expected to provide this soon; remove the duplicate after verification.
 install -d -o pib -g "$pib_group" -m 0755 /home/pib/Desktop /home/pib/.local/bin \
   /home/pib/.config/autostart
 smart_chats="$(python3 - /opt/pib-e2/build-lock.json <<'PY'

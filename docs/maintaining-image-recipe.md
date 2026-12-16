@@ -24,6 +24,8 @@ The ordinary installer configures a running Pi. The image builder also owns the 
 | Validate the disk | Check filesystem integrity, partitions, configuration, services and variant-specific settings. Shrink the common image and validate each selected variant. | `pib-build-e2-locked-variants`, `pib-e2-image-preflight`, PiShrink |
 | Publish the artifact | Compress the image, record checksums and provenance, publish the verified image to the LAN catalog and generate the Imager manifest. A release workflow uploads the manifest without replacing release notes. | `pib-build-e2-locked-variants`, `.github/workflows/pib-image-builder.yml` |
 
+The image-side Cerebra autostart launcher and readiness wait are a temporary workaround maintained here. The standard build script is expected to provide this behavior soon. Once it does, verify the upstream behavior and remove the duplicate image-side launcher. The Chromium basic password-store setting already mirrors the installer.
+
 For each upstream change, identify whether it affects ordinary installation behavior, an image-only step, or both. Preserve the image-only safeguards when updating the upstream mapping.
 
 ## When the upstream installer changes
