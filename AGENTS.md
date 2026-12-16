@@ -7,3 +7,9 @@
 - A dispatch being accepted or queued does not mean the build passed. Follow the run through validation, build, Imager publication, manifest generation, and (when requested) release upload. Report the final state from the run, not from the dispatch response.
 - Do not create a public release or tag solely to test release publication unless the user explicitly authorizes that publication. Manual manifest upload requires an existing matching release.
 - Never dispatch a duplicate while an equivalent build is active. Check the current workflow run and the self-hosted runner state first.
+
+## Commit and publication policy
+
+- Commit routine changes directly to `main` and push them after the applicable local checks pass. Use a short, descriptive commit message.
+- Create a pull request only when the user requests one or repository protection requires review. If direct push is rejected by a branch rule, report the rule and use the required review path.
+- Preserve unrelated work and never force-push. Check the remote tip before publishing and resolve concurrent changes without overwriting them.
