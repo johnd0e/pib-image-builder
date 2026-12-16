@@ -5,6 +5,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: sudo bash scripts/cleanup-failed-build-raw.sh --run-id RUN_ID --expected-root-partuuid PARTUUID
        sudo bash scripts/cleanup-failed-build-raw.sh --mode unpublished-candidate --run-id RUN_ID --expected-root-partuuid PARTUUID
+       Add --dry-run to validate and report the cleanup without deleting files.
 
 The default mode removes only the common raw intermediate from a failed
 seed_image_preflight or pimod_build stage. The unpublished-candidate mode
@@ -17,6 +18,7 @@ die() { printf 'PIB failed-raw cleanup refused: %s\n' "$*" >&2; exit 1; }
 run_id=''
 expected_partuuid=''
 mode='failed-raw'
+dry_run=false
 while (($#)); do
   case "$1" in
     --mode)
@@ -34,6 +36,7 @@ while (($#)); do
       expected_partuuid=$2
       shift 2
       ;;
+    --dry-run) dry_run=true; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage; die "unknown argument: $1" ;;
   esac
@@ -78,20 +81,10 @@ PY
 )" || die 'build lock is malformed or has the wrong identity'
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'build lock version is malformed'
 
-if [[ "$mode" == unpublished-candidate ]]; then
-  [[ -d "$candidate_dir" && ! -L "$candidate_dir" ]] || die "candidate directory is missing or unsafe: $candidate_dir"
-  candidate_root_real="$(realpath -e /var/lib/pib-image-build/e2/candidate)" || die 'candidate storage root cannot be resolved'
-  candidate_real="$(realpath -e "$candidate_dir")" || die 'candidate directory cannot be resolved'
-  [[ "$candidate_real" == "$candidate_root_real/$run_id" ]] || die 'candidate directory resolves outside its expected run path'
-  grep -qx 'result=PASS' "$matrix_status" || die 'candidate run did not finish with a PASS matrix status'
-  if ! compgen -G "$logs_dir/build-*.status" >/dev/null \
-    || ! grep -qx 'result=PASS' "$logs_dir"/build-*.status 2>/dev/null; then
-    die 'candidate run has no successful variant build status'
-  fi
-  publication_index='/home/pib/.local/state/pib-e2-image-http/publications.json'
-  [[ -f "$publication_index" && ! -L "$publication_index" ]] \
-    || die 'Imager publication index is missing or unsafe; cannot prove the candidate is unpublished'
-  python3 - "$publication_index" "$run_id" <<'PY' || die 'candidate is present in the Imager publication index or that index is invalid'
+publication_index='/home/pib/.local/state/pib-e2-image-http/publications.json'
+[[ -f "$publication_index" && ! -L "$publication_index" ]] \
+  || die 'Imager publication index is missing or unsafe; cannot establish run protection'
+python3 - "$publication_index" "$run_id" <<'PY' || die 'run is present in the Imager publication index or that index is invalid'
 import json, sys
 from pathlib import Path
 data=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
@@ -101,14 +94,24 @@ if not isinstance(releases, dict):
 if data.get('current_run_id') == sys.argv[2] or sys.argv[2] in releases:
     raise SystemExit(1)
 PY
-  release_markers='/home/pib/e2-stage/releases'
-  if [[ -e "$release_markers" || -L "$release_markers" ]]; then
-    [[ -d "$release_markers" && ! -L "$release_markers" ]] || die 'release-marker directory is unsafe'
-    while IFS= read -r -d '' marker; do
-      [[ -f "$marker" && ! -L "$marker" ]] || die 'release marker is unsafe'
-      marker_run_id="$(cat -- "$marker")" || die "could not read release marker: $marker"
-      [[ "$marker_run_id" != "$run_id" ]] || die 'candidate is referenced by a release-ready marker'
-    done < <(find "$release_markers" -mindepth 1 -maxdepth 1 -type f -name '*.run' -print0)
+release_markers='/home/pib/e2-stage/releases'
+if [[ -e "$release_markers" || -L "$release_markers" ]]; then
+  [[ -d "$release_markers" && ! -L "$release_markers" ]] || die 'release-marker directory is unsafe'
+  while IFS= read -r -d '' marker; do
+    [[ -f "$marker" && ! -L "$marker" ]] || die 'release marker is unsafe'
+    marker_run_id="$(cat -- "$marker")" || die "could not read release marker: $marker"
+    [[ "$marker_run_id" != "$run_id" ]] || die 'run is referenced by a release-ready marker'
+  done < <(find "$release_markers" -mindepth 1 -maxdepth 1 -name '*.run' -print0)
+fi
+if [[ "$mode" == unpublished-candidate ]]; then
+  [[ -d "$candidate_dir" && ! -L "$candidate_dir" ]] || die "candidate directory is missing or unsafe: $candidate_dir"
+  candidate_root_real="$(realpath -e /var/lib/pib-image-build/e2/candidate)" || die 'candidate storage root cannot be resolved'
+  candidate_real="$(realpath -e "$candidate_dir")" || die 'candidate directory cannot be resolved'
+  [[ "$candidate_real" == "$candidate_root_real/$run_id" ]] || die 'candidate directory resolves outside its expected run path'
+  grep -qx 'result=PASS' "$matrix_status" || die 'candidate run did not finish with a PASS matrix status'
+  if ! compgen -G "$logs_dir/build-*.status" >/dev/null \
+    || ! grep -qx 'result=PASS' "$logs_dir"/build-*.status 2>/dev/null; then
+    die 'candidate run has no successful variant build status'
   fi
   if find "$candidate_dir" -mindepth 1 \( -type l -o ! -type f \) -print -quit | grep -q .; then
     die 'candidate directory contains a symlink or non-regular entry'
@@ -165,8 +168,12 @@ actual_files = {path.name for path in candidate.iterdir()}
 if actual_files != expected_files:
     raise SystemExit(1)
 PY
-  printf 'REMOVING_UNPUBLISHED_CANDIDATE=%s bytes=%s\n' \
-    "$candidate_dir" "$(du -s -B1 "$candidate_dir" | awk '{print $1}')"
+  candidate_bytes="$(du -s -B1 "$candidate_dir" | awk '{print $1}')"
+  if [[ "$dry_run" == true ]]; then
+    printf 'CLEANUP_PLAN=PASS type=unpublished-candidate run_id=%s bytes=%s\n' "$run_id" "$candidate_bytes"
+    exit 0
+  fi
+  printf 'REMOVING_UNPUBLISHED_CANDIDATE=%s bytes=%s\n' "$candidate_dir" "$candidate_bytes"
   rm -rf -- "$candidate_dir"
   sync
   printf 'REMOVED_CANDIDATE=%s\n' "$candidate_dir"
@@ -211,6 +218,10 @@ loop_users="$(losetup -j "$raw")" || die 'could not query loop-device associatio
 [[ -z "$loop_users" ]] || die "raw is attached to a loop device: $loop_users"
 if fuser -s "$raw"; then die 'a process is using the raw intermediate'; fi
 
+if [[ "$dry_run" == true ]]; then
+  printf 'CLEANUP_PLAN=PASS type=failed-raw run_id=%s bytes=%s\n' "$run_id" "$(( $(stat -c '%b' "$raw") * 512 ))"
+  exit 0
+fi
 printf 'REMOVING_ONLY=%s bytes=%s allocated_blocks=%s\n' \
   "$raw" "$(stat -c '%s' "$raw")" "$(stat -c '%b' "$raw")"
 rm -- "$raw"

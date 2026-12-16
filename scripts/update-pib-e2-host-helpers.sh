@@ -3,16 +3,19 @@ set -Eeuo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID
+Usage: sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID [--lock-only]
 
 Refreshes the root-owned PIB CI wrapper, lock validator and health checker,
 then installs the persistent shared-lock rule. It does not modify prepared
 runs, build artifacts, or runner config.
+With --lock-only, repair the shared lock and its persistent rule without
+replacing installed helpers.
 EOF
 }
 die() { printf 'PIB host-helper update refused: %s\n' "$*" >&2; exit 1; }
 
 expected_partuuid=''
+lock_only=false
 while (($#)); do
   case "$1" in
     --expected-root-partuuid)
@@ -20,6 +23,7 @@ while (($#)); do
       expected_partuuid=$2
       shift 2
       ;;
+    --lock-only) lock_only=true; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage; die "unknown argument: $1" ;;
   esac
@@ -45,6 +49,9 @@ while ! flock -n 8; do
   printf 'HOST_HELPER_UPDATE_WAIT active_build=YES remaining_seconds=%s\n' "$((lock_wait_deadline-now))"
   sleep 15
 done
+lock_identity="$(stat -Lc '%d:%i' /proc/$$/fd/8)"
+[[ "$(stat -c '%d:%i' "$build_lock_file")" == "$lock_identity" ]] \
+  || die 'shared image-build lock inode changed while acquiring it'
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 declare -A helpers=(
@@ -61,6 +68,7 @@ cleanup_temporary() {
   [[ -z "$temporary" ]] || rm -f -- "$temporary"
 }
 trap cleanup_temporary EXIT
+if [[ "$lock_only" != true ]]; then
 for name in "${!helpers[@]}"; do
   source=${helpers[$name]}
   destination="/usr/local/sbin/$name"
@@ -71,11 +79,13 @@ for name in "${!helpers[@]}"; do
     [[ "$(stat -c '%U:%G:%a' "$destination")" == root:root:755 ]] || die "installed helper ownership or mode is unsafe: $destination"
   fi
 done
+fi
 [[ -f "$lock_rule_source" && ! -L "$lock_rule_source" && -r "$lock_rule_source" ]] \
   || die "shared build-lock tmpfiles rule is missing or unsafe: $lock_rule_source"
 if [[ -e "$lock_rule_target" || -L "$lock_rule_target" ]]; then
   [[ -f "$lock_rule_target" && ! -L "$lock_rule_target" ]] || die "installed tmpfiles rule is not a regular file: $lock_rule_target"
 fi
+if [[ "$lock_only" != true ]]; then
 for name in "${!helpers[@]}"; do
   source=${helpers[$name]}
   destination="/usr/local/sbin/$name"
@@ -87,6 +97,7 @@ for name in "${!helpers[@]}"; do
   temporary=''
   printf 'HOST_HELPER_UPDATED name=%s sha256=%s\n' "$name" "$(sha256sum "$destination" | awk '{print $1}')"
 done
+fi
 temporary="$(mktemp '/etc/tmpfiles.d/.pib-e2-build-lock.XXXXXX')"
 install -o root -g root -m 0644 "$lock_rule_source" "$temporary"
 cmp -s "$lock_rule_source" "$temporary" || die 'staged lock rule does not match source'
@@ -94,6 +105,8 @@ mv -f -- "$temporary" "$lock_rule_target"
 temporary=''
 systemd-tmpfiles --create "$lock_rule_target"
 [[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] || die 'systemd-tmpfiles did not create the shared E2 lock'
+[[ "$(stat -c '%d:%i' "$build_lock_file")" == "$lock_identity" ]] \
+  || die 'shared image-build lock inode changed during update'
 chown root:pib "$build_lock_file"
 chmod 0660 "$build_lock_file"
 [[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == root:pib:660 ]] || die 'shared E2 lock has unexpected ownership or mode'
