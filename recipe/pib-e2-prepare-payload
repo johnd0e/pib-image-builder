@@ -29,12 +29,12 @@ exec > >(tee -a "$log") 2>&1
 current_stage='preflight'
 assembly=''
 temporary_archive=''
-runtime_tmp=''
 on_exit() {
   local rc=$?
   [[ -z "$assembly" ]] || rm -rf -- "$assembly"
   [[ -z "$temporary_archive" ]] || rm -f -- "$temporary_archive"
-  [[ -z "$runtime_tmp" ]] || rm -rf -- "$runtime_tmp"
++
+
   if ((rc == 0)); then
     printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$status"
   else
@@ -79,42 +79,13 @@ payload_manifest="$run_dir/payload.json"
 [[ "$(sha256sum "$assets_manifest" | awk '{print $1}')" == "${values[3]}" ]] || die 'asset manifest does not match the build lock'
 [[ "$(sha256sum "$ollama_manifest" | awk '{print $1}')" == "${values[4]}" ]] || die 'Ollama manifest does not match the build lock'
 
-ollama_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ollama",{}).get("status","required"))' "$lock_file")"
-python3 - "$ollama_manifest" "$ollama_status" <<'PY'
+python3 - "$lock_file" "$ollama_manifest" <<'PY'
 import json, sys
-manifest = json.load(open(sys.argv[1], encoding="utf-8"))
-if manifest.get("status", "required") != sys.argv[2]:
-    raise SystemExit("Ollama manifest status does not match the build lock")
+lock, manifest = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:])
+if lock.get("ollama", {}).get("status") != "retired" or manifest.get("status") != "retired":
+    raise SystemExit("only releases with retired Ollama are supported")
 PY
-case "$ollama_status" in
-  retired) expected_ollama_version=retired; runtime_binary_sha='' ;;
-  required)
-mapfile -t runtime_values < <(python3 - "$ollama_manifest" <<'PY'
-import json
-import sys
-from pathlib import Path
 
-manifest = json.load(open(sys.argv[1], encoding="utf-8"))
-relative = Path(manifest.get("runtime_path", ""))
-version = manifest.get("runtime", {}).get("version", "")
-if relative.is_absolute() or not relative.parts or ".." in relative.parts:
-    raise SystemExit("Ollama manifest has an unsafe runtime path")
-if not isinstance(version, str) or not version:
-    raise SystemExit("Ollama manifest has no runtime version")
-print(relative.as_posix())
-print(version)
-PY
-)
-[[ "${#runtime_values[@]}" -eq 2 ]] || die 'could not read pinned Ollama runtime metadata'
-ollama_runtime="$run_dir/${runtime_values[0]}"
-expected_ollama_version="${runtime_values[1]#v}"
-[[ -x "$ollama_runtime/bin/ollama" && -d "$ollama_runtime/lib/ollama" ]] || die 'pinned Ollama runtime binary or library directory is missing'
-ollama_runtime_report="$("$ollama_runtime/bin/ollama" --version 2>&1)" || die 'pinned Ollama runtime cannot execute on the ARM64 builder'
-grep -Fq "version is $expected_ollama_version" <<<"$ollama_runtime_report" || die "pinned Ollama runtime version mismatch: $ollama_runtime_report"
-
-  ;;
-  *) die "unknown Ollama status: $ollama_status" ;;
-esac
 
 current_stage='validate_asset_manifest'
 python3 - "$payload_root" "$assets_manifest" <<'PY'
@@ -141,104 +112,11 @@ for item in files:
 print(f"ASSET_MANIFEST_RECHECK=PASS files={len(files)}")
 PY
 
-if [[ "$ollama_status" == required ]]; then
-current_stage='validate_ollama_model_store'
-python3 - "$payload_root" "$ollama_manifest" <<'PY'
-import hashlib
-import json
-import re
-import sys
-from pathlib import Path
-
-payload_root = Path(sys.argv[1]).resolve(strict=True)
-manifest = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
-store = manifest.get("model_store", {})
-relative_store = store.get("path")
-if not isinstance(relative_store, str) or not relative_store.startswith("inputs/payload-root/"):
-    raise SystemExit("Ollama manifest has an invalid payload model-store path")
-model_root = Path(relative_store.removeprefix("inputs/payload-root/"))
-if model_root.is_absolute() or ".." in model_root.parts:
-    raise SystemExit("Ollama manifest has an unsafe payload model-store path")
-derived = manifest.get("derived_model", {}).get("name", "")
-match = re.fullmatch(r"([A-Za-z0-9._/-]+):([A-Za-z0-9._-]+)", derived)
-if not match or ".." in match.group(1).split("/"):
-    raise SystemExit("Ollama manifest has an invalid derived-model name")
-name, tag = match.groups()
-model_path = Path(name) if "/" in name else Path("library") / name
-manifest_relatives = {
-    (Path("manifests/registry.ollama.ai") / model_path / tag).as_posix(),
-    (Path("manifests-v2/ollama.com") / model_path / tag).as_posix(),
-}
-files = store.get("files")
-if not isinstance(files, list) or not files:
-    raise SystemExit("Ollama model-store manifest has no files")
-seen = set()
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-for item in files:
-    relative = item.get("path")
-    if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
-        raise SystemExit("Ollama model-store manifest contains an unsafe path")
-    if relative in seen:
-        raise SystemExit(f"Ollama model-store manifest contains a duplicate path: {relative}")
-    seen.add(relative)
-    path = payload_root / model_root / relative
-    try:
-        resolved = path.resolve(strict=True)
-    except FileNotFoundError:
-        raise SystemExit(f"Ollama model-store path is missing: {relative}")
-    if path.is_symlink():
-        blob_dir = (payload_root / model_root / "blobs").resolve(strict=True)
-        if not relative.startswith("manifests-v2/") or resolved.parent != blob_dir or not resolved.name.startswith("sha256-"):
-            raise SystemExit(f"Ollama model-store has an unexpected symlink: {relative}")
-    if not resolved.is_file() or resolved.stat().st_size != item.get("size_bytes"):
-        raise SystemExit(f"Ollama model-store path/type/size differs from manifest: {relative}")
-    digest = sha256_file(resolved)
-    if digest != item.get("sha256"):
-        raise SystemExit(f"Ollama model-store SHA-256 differs from manifest: {relative}")
-if not (manifest_relatives & seen):
-    raise SystemExit(f"Ollama model-store manifest omits required derived model {derived}")
-print(f"OLLAMA_MODEL_STORE_RECHECK=PASS files={len(files)} derived_model={derived}")
-PY
-
-current_stage='stage_ollama_runtime_in_application_payload'
-runtime_binary="$payload_root/usr/local/bin/ollama"
-runtime_libraries="$payload_root/usr/local/lib/ollama"
-if [[ -e "$runtime_binary" || -L "$runtime_binary" || -e "$runtime_libraries" || -L "$runtime_libraries" ]]; then
-  [[ -f "$runtime_binary" && ! -L "$runtime_binary" && -x "$runtime_binary" && -d "$runtime_libraries" && ! -L "$runtime_libraries" ]] || \
-    die 'payload contains a partial or unsafe Ollama runtime; preserving it'
-  cmp -s "$ollama_runtime/bin/ollama" "$runtime_binary" || die 'payload Ollama binary differs from the pinned runtime; preserving it'
-  diff -qr -- "$ollama_runtime/lib/ollama" "$runtime_libraries" >/dev/null || die 'payload Ollama libraries differ from the pinned runtime; preserving them'
-  echo 'OLLAMA_RUNTIME=REUSED_VERIFIED'
-else
-  runtime_tmp="$(mktemp -d "$run_dir/inputs/.ollama-runtime.XXXXXX")"
-  install -d "$runtime_tmp/usr/local/bin" "$runtime_tmp/usr/local/lib"
-  install -m 0755 "$ollama_runtime/bin/ollama" "$runtime_tmp/usr/local/bin/ollama"
-  cp -a --no-preserve=ownership "$ollama_runtime/lib/ollama" "$runtime_tmp/usr/local/lib/"
-  [[ -x "$runtime_tmp/usr/local/bin/ollama" && -d "$runtime_tmp/usr/local/lib/ollama" ]] || die 'staged Ollama runtime is incomplete'
-  install -d "$payload_root/usr/local/bin" "$payload_root/usr/local/lib"
-  mv -- "$runtime_tmp/usr/local/bin/ollama" "$runtime_binary"
-  mv -- "$runtime_tmp/usr/local/lib/ollama" "$runtime_libraries"
-  rmdir "$runtime_tmp/usr/local/bin" "$runtime_tmp/usr/local/lib" "$runtime_tmp/usr/local" "$runtime_tmp/usr" "$runtime_tmp"
-  runtime_tmp=''
-  echo "OLLAMA_RUNTIME=STAGED version=$expected_ollama_version"
-fi
-runtime_binary_sha="$(sha256sum "$runtime_binary" | awk '{print $1}')"
-
-else
-  [[ ! -e "$payload_root/usr/local/bin/ollama" && ! -e "$payload_root/usr/local/lib/ollama" ]] || die 'retired Ollama runtime found in payload'
-  echo 'OLLAMA_RUNTIME=RETIRED'
-fi
+[[ ! -e "$payload_root/usr/local/bin/ollama" && ! -e "$payload_root/usr/local/lib/ollama" ]] || die 'unexpected Ollama runtime in payload'
+echo 'OLLAMA_RUNTIME=RETIRED'
 
 if [[ -f "$payload_manifest" && ! -L "$payload_manifest" && -s "$archive" && ! -L "$archive" ]]; then
   current_stage='verify_existing_payload'
-  PIB_E2_OLLAMA_RUNTIME_VERSION="$expected_ollama_version" \
-  PIB_E2_OLLAMA_RUNTIME_BINARY_SHA="$runtime_binary_sha" \
   python3 - "$payload_manifest" "$archive" "$lock_file" <<'PY'
 import hashlib
 import json
@@ -256,9 +134,8 @@ with archive_path.open("rb") as source:
 expected = manifest.get("archive", {})
 if digest.hexdigest() != expected.get("sha256") or archive_path.stat().st_size != expected.get("size_bytes"):
     raise SystemExit("existing payload archive does not match its manifest")
-runtime = manifest.get("ollama_runtime", {})
-if runtime.get("version") != os.environ["PIB_E2_OLLAMA_RUNTIME_VERSION"] or runtime.get("binary_sha256") != os.environ["PIB_E2_OLLAMA_RUNTIME_BINARY_SHA"]:
-    raise SystemExit("existing payload does not record the pinned Ollama runtime; preserving it")
+if manifest.get("ollama_status") != "retired":
+    raise SystemExit("existing payload does not record retired Ollama; preserving it")
 if manifest.get("run_id") != lock.get("run_id") or manifest.get("source_commits") != {name: lock["sources"][name]["commit"] for name in ("pib-backend", "cerebra")}:
     raise SystemExit("existing payload manifest does not match selected source commits")
 if manifest.get("asset_manifest_sha256") != lock.get("assets", {}).get("manifest_sha256") or manifest.get("ollama_manifest_sha256") != lock.get("ollama", {}).get("manifest_sha256"):
@@ -295,8 +172,6 @@ else
   PIB_E2_ARCHIVE_SHA="$archive_sha" \
   PIB_E2_ARCHIVE_BYTES="$archive_bytes" \
   PIB_E2_FILE_COUNT="$file_count" \
-  PIB_E2_OLLAMA_RUNTIME_VERSION="$expected_ollama_version" \
-  PIB_E2_OLLAMA_RUNTIME_BINARY_SHA="$runtime_binary_sha" \
   python3 - "$payload_manifest.tmp" <<'PY'
 import json
 import os
@@ -313,10 +188,7 @@ document = {
     },
     "asset_manifest_sha256": os.environ["PIB_E2_ASSET_SHA"],
     "ollama_manifest_sha256": os.environ["PIB_E2_OLLAMA_SHA"],
-    "ollama_runtime": {
-        "version": os.environ["PIB_E2_OLLAMA_RUNTIME_VERSION"],
-        "binary_sha256": os.environ["PIB_E2_OLLAMA_RUNTIME_BINARY_SHA"],
-    },
+    "ollama_status": "retired",
     "archive": {
         "path": "inputs/application-payload.tar.zst",
         "sha256": os.environ["PIB_E2_ARCHIVE_SHA"],

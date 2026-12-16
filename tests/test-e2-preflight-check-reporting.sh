@@ -32,6 +32,6 @@ network_checks="$(sed -n '/^begin_stage network_configuration$/,/^begin_stage re
 names="$(sed -n '/^begin_stage network_configuration$/,/^begin_stage resize_configuration$/p' "$preflight" | sed -n 's/^check_preflight \([a-z0-9_]*\) .*/\1/p')"
 unique_names="$(printf '%s\n' "$names" | sort -u | wc -l)"
 [[ "$unique_names" -eq "$network_checks" ]] || { echo 'Network preflight check names must be unique.' >&2; exit 1; }
-grep -Fqx "After=local-fs.target cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
-grep -Fqx "Wants=cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
+grep -Fqx "After=local-fs.target cloud-init.target docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
+grep -Fqx "Wants=cloud-init.target docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
 echo 'E2 preflight check reporting tests passed.'

@@ -38,7 +38,6 @@ INSTALL 755 @@RECIPE_DIR@@/pib-e2-audio-defaults /usr/local/bin/pib-e2-audio-def
 INSTALL 755 @@RECIPE_DIR@@/99-pib-e2-update-ip /etc/NetworkManager/dispatcher.d/99-pib-e2-update-ip
 INSTALL 644 @@RECIPE_DIR@@/pib-e2-first-boot.service /etc/systemd/system/pib-e2-first-boot.service
 INSTALL 644 @@RECIPE_DIR@@/pib-e2-wifi-radio-first-boot.service /etc/systemd/system/pib-e2-wifi-radio-first-boot.service
-INSTALL 644 @@RECIPE_DIR@@/pib-e2-ollama.service /etc/systemd/system/ollama.service
 INSTALL 644 @@RECIPE_DIR@@/pib-voice-hermes-view.service /etc/systemd/system/pib-voice-hermes-view.service
 INSTALL 644 @@RECIPE_DIR@@/pib-e2-audio-defaults.service /usr/lib/systemd/user/pib-e2-audio-defaults.service
 INSTALL 644 @@RECIPE_DIR@@/docker-compose.offline.yaml /etc/pib-e2/docker-compose.offline.yaml
@@ -52,4 +51,4 @@ RUN /usr/local/sbin/pib-e2-finalize
 RUN rm -f /opt/pib-e2/application-payload.tar.zst
 RUN apt-get clean
 RUN rm -rf /var/lib/apt/lists/*
-RUN systemctl enable docker.service ssh.service ollama.service brickd.service pib-e2-first-boot.service pib-e2-wifi-radio-first-boot.service regenerate_ssh_host_keys.service
+RUN systemctl enable docker.service ssh.service brickd.service pib-e2-first-boot.service pib-e2-wifi-radio-first-boot.service regenerate_ssh_host_keys.service

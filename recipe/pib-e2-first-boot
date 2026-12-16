@@ -91,11 +91,9 @@ if plan.get('target_first_boot', {}).get('package_install_or_upgrade') is not Fa
 variant=open('/etc/pib_hardware_variant', encoding='ascii').read().strip()
 if variant not in lock.get('variants', []):
     raise SystemExit('configured hardware variant is not in the lock')
-model=lock.get('ollama', {}).get('derived_model', '')
-if lock.get('ollama', {}).get('status') == 'retired':
-    model = 'retired'
-elif not re.fullmatch(r'[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+', model) or '..' in model.split('/'):
-    raise SystemExit('derived model ref is malformed')
+if lock.get('ollama', {}).get('status') != 'retired':
+    raise SystemExit('only releases with retired Ollama are supported')
+model = 'retired'
 print(lock['run_id'])
 print(lock['software_version'])
 print(model)
@@ -137,35 +135,8 @@ if not seen:
     raise SystemExit('OCI manifest contains no image rows')
 print(f'OCI manifest validated: {len(seen)} linux/arm64 images')
 PY
-if [[ "$derived_model" != retired ]]; then
-[[ -x /usr/local/bin/ollama ]] || fail 'Pinned local Ollama runtime binary is missing or not executable.'
-[[ -d /usr/local/lib/ollama ]] || fail 'Pinned local Ollama runtime libraries are missing.'
-model_name="${derived_model%:*}"
-model_tag="${derived_model##*:}"
-model_store=/home/pib/app/data/ollama/models
-if [[ "$model_name" == */* ]]; then
-  legacy_model_manifest="$model_store/manifests/registry.ollama.ai/$model_name/$model_tag"
-  modern_model_manifest="$model_store/manifests-v2/ollama.com/$model_name/$model_tag"
-else
-  legacy_model_manifest="$model_store/manifests/registry.ollama.ai/library/$model_name/$model_tag"
-  modern_model_manifest="$model_store/manifests-v2/ollama.com/library/$model_name/$model_tag"
-fi
-if [[ -s "$legacy_model_manifest" ]]; then
-  model_manifest="$legacy_model_manifest"
-  model_manifest_format=legacy
-elif [[ -s "$modern_model_manifest" ]]; then
-  model_manifest="$modern_model_manifest"
-  model_manifest_format=v2
-else
-  fail "Local model $derived_model is missing; checked $legacy_model_manifest and $modern_model_manifest."
-fi
-echo "Local model manifest found: $derived_model format=$model_manifest_format path=$model_manifest"
-
-fi
-
 echo "Starting offline E2 first boot at $(date --iso-8601=seconds)"
 systemctl start docker.service
-if [[ "$derived_model" != retired ]]; then systemctl start ollama.service; fi
 
 wait_for() {
   local description="$1" command="$2" timeout="$3" elapsed=0
@@ -178,9 +149,6 @@ wait_for() {
 }
 
 wait_for 'Docker' 'systemctl is-active --quiet docker.service' 180
-if [[ "$derived_model" != retired ]]; then
-wait_for 'Ollama API' 'curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null' 180
-fi
 
 docker_storage_driver="$(docker info --format '{{.Driver}}')" || fail 'Could not read the Docker storage driver.'
 [[ "$docker_storage_driver" == overlay2 ]] || fail "Expected the classic overlay2 image store, found $docker_storage_driver."
@@ -278,10 +246,6 @@ wait_for 'Marimo notebook service' 'curl -fsS --max-time 3 -o /dev/null http://1
 
 wait_for 'Cerebra local web UI' 'curl -fsS --max-time 5 http://127.0.0.1/ >/dev/null' 180
 wait_for 'Flask API after database migration' 'curl -fsS --max-time 5 http://127.0.0.1:5000/host-ip >/dev/null' 900
-if [[ "$derived_model" != retired ]]; then
-wait_for 'local model generation' "curl -fsS --max-time 300 http://127.0.0.1:11434/api/generate -H 'Content-Type: application/json' -d '{\"model\":\"$derived_model\",\"prompt\":\"Reply with READY.\",\"stream\":false}' | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"response\"].strip())' | grep -q ." 900
-fi
-
 recovery_smart_chats=0
 [[ "$smart_chats" == enabled ]] && recovery_smart_chats=1
 if [[ -x /home/pib/app/.update/deployment_recovery.py && -s /etc/systemd/system/pib-deployment-recovery.service ]]; then
