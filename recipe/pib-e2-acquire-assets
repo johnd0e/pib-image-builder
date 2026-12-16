@@ -178,20 +178,44 @@ if [[ -n "$whisper_cache_file" && ! -e "$whisper_cache_file" && -s "$whisper_tar
 fi
 
 current_stage='provision_robot_model_from_selected_backend_release'
-printf 'STAGE_START name=%s time=%s version=%s\n' "$current_stage" "$(date -Is)" "$version"
-env \
-  HOME="$run_dir/home/pib" \
-  APP_DIR="$payload_root/home/pib/app" \
-  PIB_ROBOT_MODEL_DIR="$payload_root/home/pib/app/data/robot-model" \
-  bash "$backend/setup/installation_scripts/install_robot_model.sh"
+printf 'STAGE_START name=%s time=%s version=%s\n' \
+  "$current_stage" "$(date -Is)" "$version"
+mapfile -t image_variants < <(python3 - "$lock_file" <<'PY'
+import json, sys
+variants = json.load(open(sys.argv[1], encoding="utf-8")).get("variants", [])
+if not variants or any(not isinstance(v, str) or not v.isalnum() for v in variants):
+    raise SystemExit("invalid hardware variants in build lock")
+sys.stdout.buffer.write(("\n".join(variants) + "\n").encode("ascii"))
+PY
+)
+(("${#image_variants[@]}" > 0)) || die 'build lock has no hardware variants'
+robot_model_root="$payload_root/home/pib/app/data/robot-model"
+robot_required=()
+robot_installer="$backend/setup/installation_scripts/install_robot_model.sh"
+if grep -Fq 'PIB_ROBOT_MODEL_SKIP_DB' "$robot_installer"; then
+  for image_variant in "${image_variants[@]}"; do
+    env HOME="$run_dir/home/pib" APP_DIR="$payload_root/home/pib/app" \
+      PIB_ROBOT_MODEL_DIR="$robot_model_root" PIB_ROBOT_MODEL_SKIP_DB=1 \
+      PIB_HARDWARE_VARIANT="$image_variant" bash "$robot_installer"
+    if [[ -d "$robot_model_root/$image_variant" ]]; then
+      robot_required+=("$robot_model_root/$image_variant/model.json" "$robot_model_root/$image_variant/version.json")
+    else
+      robot_required+=("$robot_model_root/model.json" "$robot_model_root/version.json")
+    fi
+  done
+else
+  # Older installers provide one shared bundle and have no database-only mode.
+  env HOME="$run_dir/home/pib" APP_DIR="$payload_root/home/pib/app" \
+    PIB_ROBOT_MODEL_DIR="$robot_model_root" bash "$robot_installer"
+  robot_required+=("$robot_model_root/model.json" "$robot_model_root/version.json")
+fi
 
 current_stage='verify_required_assets'
 for required in \
   "$payload_root/home/pib/app/pib-models/manifest.yaml" \
   "$payload_root/home/pib/app/data/voice/models/whisper/small/model.bin" \
   "$payload_root/home/pib/app/data/voice/models/supertone/onnx/vocoder.onnx" \
-  "$payload_root/home/pib/app/data/robot-model/model.json" \
-  "$payload_root/home/pib/app/data/robot-model/version.json"; do
+  "${robot_required[@]}"; do
   [[ -s "$required" ]] || die "selected PIB release did not provide required asset: $required"
 done
 
