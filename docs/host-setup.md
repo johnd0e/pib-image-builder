@@ -121,3 +121,5 @@ reboot with the operator and verify the mount and runner health afterward.
 Do not start repeated builds while the mount is missing.
 
 On the current Debian/systemd 257 host, setting `TimeoutStartSec=0` on a transient `Type=exec` build unit caused an immediate startup timeout in a reproduced user-unit probe. The wrapper leaves the startup timeout at the systemd default and sets `--expand-environment=no` so Bash receives its own variable expressions unchanged. The separate `RuntimeMaxSec` still bounds the worker. After changing the wrapper, update the installed root helper and run the privilege-wrapper tests before retrying with a fresh fork of the prepared inputs.
+
+The wrapper separates the worker invocation from exit-code capture with a shell command separator. A regression test executes the generated shell command with success, failure and lock-busy stubs, checking the recorded status and retry marker. This covers argument quoting and exit handling before any image work starts.
