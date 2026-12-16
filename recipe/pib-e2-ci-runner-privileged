@@ -193,8 +193,8 @@ case "$action" in
     printf -v retryable_target_q '%q' "$retryable_file"
     printf -v started_file_q '%q' "$started_file"
     worker_script="export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'E2_CI_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
-    systemd-run --quiet --collect --unit="$systemd_unit" \
-      --property=Type=exec --property=Restart=no --property=TimeoutStartSec=0 \
+    systemd-run --quiet --collect --expand-environment=no --unit="$systemd_unit" \
+      --property=Type=exec --property=Restart=no \
       --property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s \
       /bin/bash --noprofile --norc -c "$worker_script"
     printf 'E2_CI_BUILD_STARTED run_id=%s selection=%s unit=%s\n' "$run_id" "$selection_name" "$systemd_unit"
