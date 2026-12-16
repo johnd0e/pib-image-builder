@@ -40,11 +40,6 @@ echo 'deb https://download.tinkerforge.com/apt/debian trixie main' \
 /usr/bin/docker compose version
 dpkg-query -W docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-if ! getent passwd ollama >/dev/null 2>&1; then
-  /usr/sbin/adduser --system --group --home /var/lib/ollama --no-create-home --shell /usr/sbin/nologin ollama
-fi
-install -d -o ollama -g ollama -m 0750 /var/lib/ollama
-
 if [[ -f /etc/brickd.conf ]]; then
   sed -i 's/^listen\.mesh_gateway_port = .*/listen.mesh_gateway_port = 0/' /etc/brickd.conf
 fi

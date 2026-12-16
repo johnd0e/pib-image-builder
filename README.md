@@ -83,3 +83,5 @@ For API-first manual builds and run monitoring, see [`skills/pib-image-builder-w
 GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
 
 See the [dependency lifecycle policy](docs/dependency-lifecycle-policy.md) for the rationale and the [build recipe backlog](docs/backlog.md) for planned release-capability discovery.
+
+See [maintaining the image recipe](docs/maintaining-image-recipe.md) for the current upstream mapping and the procedure for installer changes.
