@@ -19,6 +19,11 @@ The Actions runner registration scripts support Linux x86-64 and ARM64. The **PI
 
 After bootstrapping or changing the host tools, verify them with the documented root-level [build-host health check](docs/host-setup.md#verify-the-build-host); do not run the root-only checker directly as `pib`.
 
+On a Pi booted from a built image, inspect first-boot status with
+`bash scripts/inspect-image-first-boot.sh --lines 80` from a checkout.
+Use `--ollama-url http://127.0.0.1:PORT` for a non-default local API.
+The helper only reads state; some logs require elevated access.
+
 The workflow uses a dedicated label (`pib-e2-image-builder`) so it does not consume the existing `pib-image` runner registration. The second runner must use a separate installation directory and separate systemd unit. Never configure a second runner into the existing runner directory. The cloned repository supplies the recipe in `$GITHUB_WORKSPACE/recipe`; prepared run inputs and the guarded wrapper remain on the host's NVMe.
 
 When a repository update changes installed root-owned CI helpers or the shared build-lock rule, refresh them with [`scripts/update-pib-e2-host-helpers.sh`](scripts/update-pib-e2-host-helpers.sh) as documented in [the host setup guide](docs/host-setup.md#refresh-the-installed-ci-helpers). The workflow compares installed helpers with its checkout before downloading build inputs, so a stale host fails fast.
