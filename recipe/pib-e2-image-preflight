@@ -96,10 +96,16 @@ case "${app_mode: -1}" in
   1|3|5|7) ;;
   *) echo "Ollama cannot traverse /home/pib/app (mode=$app_mode)." >&2; exit 32 ;;
 esac
+ollama_status="$(python3 -c 'import json; print(json.load(open(__import__("sys").argv[1])).get("ollama",{}).get("status","required"))' "$rootfs/opt/pib-e2/build-lock.json")"
+case "$ollama_status" in required|retired) ;; *) echo "Unknown Ollama status" >&2; exit 32 ;; esac
+if [[ "$ollama_status" == required ]]; then
 grep -qx 'ConditionPathIsExecutable=/usr/local/bin/ollama' "$rootfs/etc/systemd/system/ollama.service"
 grep -qx 'StartLimitIntervalSec=60' "$rootfs/etc/systemd/system/ollama.service"
 grep -qx 'StartLimitBurst=5' "$rootfs/etc/systemd/system/ollama.service"
 grep -qx 'RestartSec=5' "$rootfs/etc/systemd/system/ollama.service"
+else
+  [[ ! -e "$rootfs/usr/local/bin/ollama" && ! -e "$rootfs/etc/systemd/system/ollama.service" ]] || { echo 'Retired Ollama is installed' >&2; exit 32; }
+fi
 grep -qx 'PasswordAuthentication yes' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
 grep -qx 'PubkeyAuthentication yes' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
 grep -qx 'KbdInteractiveAuthentication no' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
@@ -233,6 +239,7 @@ for reference, expected_id in expected_image_ids.items():
 print(f'OCI archive identity mapping validated: {len(references)} images')
 PY
 begin_stage ollama_model_manifest
+if [[ "$ollama_status" == required ]]; then
 [[ -x "$rootfs/usr/local/bin/ollama" ]] || { echo 'Pinned Ollama runtime binary is missing or not executable.' >&2; exit 35; }
 [[ -d "$rootfs/usr/local/lib/ollama" ]] || { echo 'Pinned Ollama runtime libraries are missing.' >&2; exit 36; }
 derived_model="$(python3 - "$rootfs/opt/pib-e2/build-lock.json" <<'PY'
@@ -270,6 +277,10 @@ if [[ "$model_manifest" == "$modern_model_manifest" ]]; then
   }
 fi
 echo "IMAGE_OLLAMA_MODEL_MANIFEST=PASS model=$derived_model"
+
+else
+  echo 'IMAGE_OLLAMA_MODEL_MANIFEST=RETIRED'
+fi
 
 begin_stage desktop_browser_configuration
 browser_launcher="$rootfs/home/pib/.local/share/applications/x-www-browser.desktop"
@@ -378,8 +389,10 @@ check_preflight wifi_radio_helper_executable test -x "$rootfs/usr/local/sbin/pib
 check_preflight wifi_radio_unit_present test -s "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
 check_preflight wifi_radio_unit_execstart grep -qx 'ExecStart=/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
 check_preflight wifi_radio_unit_order grep -qx 'Before=pib-e2-first-boot.service graphical.target' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
-check_preflight first_boot_unit_after_dependencies grep -qx 'After=local-fs.target cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
-check_preflight first_boot_unit_wants_dependencies grep -qx 'Wants=cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+ollama_dependency=''
+[[ "$ollama_status" == required ]] && ollama_dependency=' ollama.service'
+check_preflight first_boot_unit_after_dependencies grep -Fqx "After=local-fs.target cloud-init.target docker.service docker_cleaner.service${ollama_dependency} pib-e2-wifi-radio-first-boot.service" "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+check_preflight first_boot_unit_wants_dependencies grep -Fqx "Wants=cloud-init.target docker.service docker_cleaner.service${ollama_dependency} pib-e2-wifi-radio-first-boot.service" "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
 check_preflight wifi_radio_unit_enabled bash -c 'systemctl --root="$1" is-enabled pib-e2-wifi-radio-first-boot.service >/dev/null' _ "$rootfs"
 check_preflight first_boot_precreates_oci_containers grep -q 'docker create --pull=never --entrypoint /bin/true' "$rootfs/usr/local/sbin/pib-e2-first-boot"
 check_preflight docker_snapshotter_setting grep -q 'containerd-snapshotter' "$rootfs/etc/docker/daemon.json"

@@ -82,3 +82,4 @@ For API-first manual builds and run monitoring, see [`skills/pib-image-builder-w
 
 GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
 
+See the [build recipe backlog](docs/backlog.md) for planned release-capability discovery.

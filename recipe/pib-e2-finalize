@@ -174,12 +174,20 @@ chown -R "pib:$pib_group" /home/pib
 # Ollama runs as its own UID. Let it traverse the app directory to reach its
 # dedicated model store without allowing it to list the PIB application tree.
 chmod o+x /home/pib/app
-chown -R ollama:ollama /home/pib/app/data/ollama/models
-chmod 0750 /home/pib/app/data/ollama/models
+ollama_status="$(python3 -c 'import json; print(json.load(open("/opt/pib-e2/build-lock.json")).get("ollama",{}).get("status","required"))')"
+case "$ollama_status" in
+  required)
+    chown -R ollama:ollama /home/pib/app/data/ollama/models
+    chmod 0750 /home/pib/app/data/ollama/models ;;
+  retired)
+    sed -i 's/ ollama.service//g' /etc/systemd/system/pib-e2-first-boot.service ;;
+  *) echo "Unknown Ollama status: $ollama_status" >&2; exit 1 ;;
+esac
 chmod 0700 /home/pib/.ssh
 chmod 0600 /home/pib/.ssh/authorized_keys
 
-systemctl enable docker.service ssh.service ollama.service brickd.service \
+if [[ "$ollama_status" == required ]]; then systemctl enable ollama.service; fi
+systemctl enable docker.service ssh.service brickd.service \
   pib-e2-first-boot.service regenerate_ssh_host_keys.service
 if [[ "$smart_chats" == enabled ]]; then
   systemctl enable pib-voice-hermes-view.service
