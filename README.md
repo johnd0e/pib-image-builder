@@ -82,4 +82,4 @@ For API-first manual builds and run monitoring, see [`skills/pib-image-builder-w
 
 GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
 
-See the [Ollama support decision](docs/ollama-support-decision.md) for the rationale and the [build recipe backlog](docs/backlog.md) for planned release-capability discovery.
+See the [dependency lifecycle policy](docs/dependency-lifecycle-policy.md) for the rationale and the [build recipe backlog](docs/backlog.md) for planned release-capability discovery.
