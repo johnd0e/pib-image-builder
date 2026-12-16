@@ -91,6 +91,43 @@ current_stage='verify_source_and_manifests'
 
 current_stage='resolve_model_reference'
 modelfile="$backend/setup/ollama/Modelfile"
+if [[ -e "$modelfile" && -e "$backend/tests/unit/test_qwen_removal_retirement.py" ]]; then
+  die "conflicting Ollama installation and retirement evidence"
+fi
+if [[ ! -e "$modelfile" && -f "$backend/tests/unit/test_qwen_removal_retirement.py" ]]; then
+  evidence="$backend/tests/unit/test_qwen_removal_retirement.py"
+  git -C "$backend" ls-files --error-unmatch tests/unit/test_qwen_removal_retirement.py >/dev/null || die 'retirement evidence is not tracked'
+  grep -Fq 'fresh setup skips Ollama/Qwen' "$evidence" && grep -Fq 'assert not (REPO_ROOT / "setup/ollama/Modelfile").exists()' "$evidence" || die 'unrecognized Ollama retirement contract'
+  PIB_E2_LOCK="$lock_file" PIB_E2_EVIDENCE="$evidence" python3 - <<'PY'
+import hashlib, json, os
+from pathlib import Path
+path = Path(os.environ["PIB_E2_LOCK"])
+lock = json.loads(path.read_text(encoding="utf-8"))
+if lock.get("state") != "base-os-prepared":
+    raise SystemExit("build lock changed during Ollama discovery")
+evidence = Path(os.environ["PIB_E2_EVIDENCE"])
+manifest = {
+    "schema_version": 1, "run_id": lock["run_id"], "software_version": lock["software_version"],
+    "status": "retired", "source_commit": lock["sources"]["pib-backend"]["commit"],
+    "evidence": {"path": "tests/unit/test_qwen_removal_retirement.py",
+                 "sha256": hashlib.sha256(evidence.read_bytes()).hexdigest()},
+}
+output = path.parent / "ollama.json"
+output.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+lock["ollama"] = {"status": "retired", "manifest_path": "ollama.json",
+                  "manifest_sha256": hashlib.sha256(output.read_bytes()).hexdigest()}
+lock["state"] = "ollama-prepared"
+temporary = path.with_suffix(".json.tmp")
+temporary.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+temporary.replace(path)
+PY
+  sha256sum "$run_dir/ollama.json" >"$run_dir/ollama.json.sha256"
+  sha256sum "$lock_file" >"$lock_file.sha256"
+  current_stage='complete'
+  echo 'OLLAMA_STATUS=RETIRED'
+  echo 'E2_OLLAMA_ACQUISITION_PASS'
+  exit 0
+fi
 [[ -s "$modelfile" ]] || die "selected backend release has no Ollama Modelfile: $modelfile"
 model="$(python3 - "$modelfile" <<'PY'
 import sys

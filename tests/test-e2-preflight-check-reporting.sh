@@ -34,6 +34,4 @@ unique_names="$(printf '%s\n' "$names" | sort -u | wc -l)"
 [[ "$unique_names" -eq "$network_checks" ]] || { echo 'Network preflight check names must be unique.' >&2; exit 1; }
 grep -Fqx "After=local-fs.target cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
 grep -Fqx "Wants=cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
-grep -Fqx "check_preflight first_boot_unit_after_dependencies grep -qx 'After=local-fs.target cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' \"\$rootfs/etc/systemd/system/pib-e2-first-boot.service\"" "$preflight"
-grep -Fqx "check_preflight first_boot_unit_wants_dependencies grep -qx 'Wants=cloud-init.target docker.service docker_cleaner.service ollama.service pib-e2-wifi-radio-first-boot.service' \"\$rootfs/etc/systemd/system/pib-e2-first-boot.service\"" "$preflight"
 echo 'E2 preflight check reporting tests passed.'

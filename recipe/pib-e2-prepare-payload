@@ -79,6 +79,16 @@ payload_manifest="$run_dir/payload.json"
 [[ "$(sha256sum "$assets_manifest" | awk '{print $1}')" == "${values[3]}" ]] || die 'asset manifest does not match the build lock'
 [[ "$(sha256sum "$ollama_manifest" | awk '{print $1}')" == "${values[4]}" ]] || die 'Ollama manifest does not match the build lock'
 
+ollama_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ollama",{}).get("status","required"))' "$lock_file")"
+python3 - "$ollama_manifest" "$ollama_status" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+if manifest.get("status", "required") != sys.argv[2]:
+    raise SystemExit("Ollama manifest status does not match the build lock")
+PY
+case "$ollama_status" in
+  retired) expected_ollama_version=retired; runtime_binary_sha='' ;;
+  required)
 mapfile -t runtime_values < <(python3 - "$ollama_manifest" <<'PY'
 import json
 import sys
@@ -101,6 +111,10 @@ expected_ollama_version="${runtime_values[1]#v}"
 [[ -x "$ollama_runtime/bin/ollama" && -d "$ollama_runtime/lib/ollama" ]] || die 'pinned Ollama runtime binary or library directory is missing'
 ollama_runtime_report="$("$ollama_runtime/bin/ollama" --version 2>&1)" || die 'pinned Ollama runtime cannot execute on the ARM64 builder'
 grep -Fq "version is $expected_ollama_version" <<<"$ollama_runtime_report" || die "pinned Ollama runtime version mismatch: $ollama_runtime_report"
+
+  ;;
+  *) die "unknown Ollama status: $ollama_status" ;;
+esac
 
 current_stage='validate_asset_manifest'
 python3 - "$payload_root" "$assets_manifest" <<'PY'
@@ -127,6 +141,7 @@ for item in files:
 print(f"ASSET_MANIFEST_RECHECK=PASS files={len(files)}")
 PY
 
+if [[ "$ollama_status" == required ]]; then
 current_stage='validate_ollama_model_store'
 python3 - "$payload_root" "$ollama_manifest" <<'PY'
 import hashlib
@@ -214,6 +229,11 @@ else
   echo "OLLAMA_RUNTIME=STAGED version=$expected_ollama_version"
 fi
 runtime_binary_sha="$(sha256sum "$runtime_binary" | awk '{print $1}')"
+
+else
+  [[ ! -e "$payload_root/usr/local/bin/ollama" && ! -e "$payload_root/usr/local/lib/ollama" ]] || die 'retired Ollama runtime found in payload'
+  echo 'OLLAMA_RUNTIME=RETIRED'
+fi
 
 if [[ -f "$payload_manifest" && ! -L "$payload_manifest" && -s "$archive" && ! -L "$archive" ]]; then
   current_stage='verify_existing_payload'
