@@ -123,3 +123,19 @@ Do not start repeated builds while the mount is missing.
 On the current Debian/systemd 257 host, setting `TimeoutStartSec=0` on a transient `Type=exec` build unit caused an immediate startup timeout in a reproduced user-unit probe. The wrapper leaves the startup timeout at the systemd default and sets `--expand-environment=no` so Bash receives its own variable expressions unchanged. The separate `RuntimeMaxSec` still bounds the worker. After changing the wrapper, update the installed root helper and run the privilege-wrapper tests before retrying with a fresh fork of the prepared inputs.
 
 The wrapper separates the worker invocation from exit-code capture with a shell command separator. A regression test executes the generated shell command with success, failure and lock-busy stubs, checking the recorded status and retry marker. This covers argument quoting and exit handling before any image work starts.
+
+### Recover publication access for a completed image
+
+The root build worker gives the candidate directory group `pib` with mode
+`0750` and the compressed image mode `0640`. The LAN service and manifest
+generator run as `pib` and need to read these files. If an older completed run
+has root-only image access, refresh the installed CI helper first, then run:
+
+```bash
+sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged repair-publication "$RUN_ID" "$VARIANT"
+```
+
+The helper holds the shared build lock, checks the matching PASS status and
+provenance, and verifies the full image SHA-256 before changing access on the
+verified files. It does not rebuild or modify the image content. Retry the
+workflow with the same prepared run ID and variant to resume publication.

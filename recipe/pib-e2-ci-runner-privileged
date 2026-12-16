@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 usage() {
-  echo 'Usage: pib-e2-ci-runner-privileged check | verify-prepared RUN_ID | cleanup-raw RUN_ID | start RUN_ID VARIANT_OR_ALL [RUNTIME_SECONDS] | status RUN_ID VARIANT_OR_ALL | tail RUN_ID | cancel RUN_ID' >&2
+  echo 'Usage: pib-e2-ci-runner-privileged check | verify-prepared RUN_ID | cleanup-raw RUN_ID | start RUN_ID VARIANT_OR_ALL [RUNTIME_SECONDS] | status RUN_ID VARIANT_OR_ALL | repair-publication RUN_ID VARIANT | tail RUN_ID | cancel RUN_ID' >&2
   exit 2
 }
 die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
@@ -41,6 +41,12 @@ case "$action" in
       esac
     fi
     ;;
+  repair-publication)
+    [[ $# == 3 && $2 =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    run_id=$2
+    repair_variant=$3
+    case "$repair_variant" in pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) usage ;; esac
+    ;;
   check)
     [[ $# == 1 ]] || usage
     ;;
@@ -58,6 +64,86 @@ esac
 root_partuuid="$(lsblk -nro PARTUUID /dev/nvme0n1p2 | head -n 1)"
 [[ -s /etc/pib-image-builder/root-partuuid ]] || die 'recorded runner PARTUUID is missing'
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$root_partuuid" ]] || die 'root PARTUUID does not match the recorded runner'
+
+if [[ "$action" == repair-publication ]]; then
+  lock=/run/lock/pib-build-e2-image.lock
+  [[ -f "$lock" && ! -L "$lock" && "$(stat -c '%U:%G:%a' "$lock")" == root:pib:660 ]] || die 'unsafe build lock'
+  exec 9<>"$lock"
+  flock -w 600 9 || die 'build lock is busy'
+  python3 - "$run_id" "$repair_variant" <<'PYACCESS'
+import grp
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+run_id, variant = sys.argv[1:]
+version = run_id.split("-")[1]
+directory = Path("/var/lib/pib-image-build/e2/candidate") / run_id
+status_path = Path("/var/lib/pib-image-build/e2/logs") / run_id / f"build-{variant}.status"
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"Publication access repair refused: {message}")
+
+def safe_file(fd, directory=False):
+    st = os.fstat(fd)
+    require(st.st_uid == 0 and not st.st_mode & 0o022, "unsafe ownership or permissions")
+    require(stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode), "unexpected file type")
+    if not directory:
+        require(st.st_nlink == 1, "unexpected hard links")
+    return st
+
+def read_json_at(dir_fd, name):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        safe_file(stream.fileno())
+        return json.load(stream)
+
+status_fd = os.open(status_path, os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(status_fd, "r", encoding="utf-8") as stream:
+    safe_file(stream.fileno())
+    status = dict(line.rstrip("\n").split("=", 1) for line in stream if "=" in line)
+require(all(status.get(k) == v for k, v in {
+    "result": "PASS", "preflight": "PASS", "run_id": run_id, "variant": variant
+}.items()), "build status is not a matching PASS")
+image = Path(status.get("image", ""))
+names = {f"pib-{version}-{profile}-{variant}.img.zst" for profile in ("smart-chats", "direct-llm")}
+require(image.parent == directory and image.name in names, "unexpected image path")
+dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    safe_file(dir_fd, directory=True)
+    manifest = read_json_at(dir_fd, image.name + ".manifest.json")
+    artifact = manifest.get("artifact", {})
+    require(manifest.get("run_id") == run_id and manifest.get("variant") == variant
+            and manifest.get("preflight") == "PASS" and artifact.get("path") == image.name
+            and artifact.get("sha256") == status.get("image_sha256")
+            and re.fullmatch(r"[0-9a-f]{64}", status.get("image_sha256", "")), "invalid provenance")
+    fd = os.open(image.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        st = safe_file(fd)
+        require(st.st_size == artifact.get("size_bytes"), "image size mismatch")
+        digest = hashlib.sha256()
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
+        require(digest.hexdigest() == status["image_sha256"], "image checksum mismatch")
+        gid = grp.getgrnam("pib").gr_gid
+        os.fchown(fd, 0, gid)
+        os.fchmod(fd, 0o640)
+        os.fchown(dir_fd, 0, gid)
+        os.fchmod(dir_fd, 0o750)
+    finally:
+        os.close(fd)
+finally:
+    os.close(dir_fd)
+print(f"PIB_PUBLICATION_ACCESS_REPAIRED=PASS run_id={run_id} variant={variant}")
+PYACCESS
+  exit 0
+fi
 
 if [[ "$action" == prepare-start ]]; then
   for tool in systemd-run systemctl flock; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done

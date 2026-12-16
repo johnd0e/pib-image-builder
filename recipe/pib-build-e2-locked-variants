@@ -372,6 +372,10 @@ build_one() {
   run_stage zstd_compress /usr/bin/zstd -T0 -3 -o "$compressed_tmp" "$raw" || return $?
   [[ -s "$compressed_tmp" ]] || { echo 'Compression completed without creating an artifact.' >&2; return 47; }
   mv -- "$compressed_tmp" "$image" || return $?
+  # The root build worker produces the image for the pib-owned HTTP and manifest consumers.
+  chgrp pib -- "$candidate_root" "$image" || return $?
+  chmod 0750 -- "$candidate_root" || return $?
+  chmod 0640 -- "$image" || return $?
 
   local lock_sha image_sha image_bytes raw_bytes raw_sha pifile_sha manifest_sha base_sha plan_sha recipe_sha
   lock_sha="$(awk '{print $1}' "$lock_file.sha256")" || return $?
