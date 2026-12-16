@@ -114,5 +114,38 @@ if grep -Fq -- '--property=TimeoutStartSec=0' "$wrapper"; then
   echo 'Zero startup timeout immediately terminates transient units on the build host.' >&2
   exit 1
 fi
+# Execute the actual generated worker command with a disposable stub.
+temporary="$(mktemp -d)"
+trap 'rm -rf -- "$temporary"' EXIT
+sed -n '/^    printf -v worker_command /,/^    worker_script=/p' "$wrapper" >"$temporary/assemble.sh"
+[[ -s "$temporary/assemble.sh" ]]
+cat >"$temporary/worker" <<'WORKER'
+#!/usr/bin/env bash
+[[ "$#" == 3 && "$2" == --variant && "$3" == pib5edu ]] || exit 99
+exit "$TEST_WORKER_RC"
+WORKER
+for expected_rc in 0 7 75; do
+  (
+    export TEST_WORKER_RC="$expected_rc"
+    worker="$temporary/worker"
+    lock_file="$temporary/build-lock.json"
+    selection=(--variant pib5edu)
+    status_file="$temporary/$expected_rc.exit"
+    started_file="$temporary/$expected_rc.started"
+    retryable_file="$temporary/$expected_rc.retryable"
+    retryable_tmp="$retryable_file.tmp"
+    runtime_limit_seconds=21600
+    touch "$started_file"
+    # shellcheck source=/dev/null
+    source "$temporary/assemble.sh"
+    if bash -c "$worker_script" >"$temporary/output" 2>&1; then actual_rc=0; else actual_rc=$?; fi
+    if [[ "$expected_rc" == 75 ]]; then
+      [[ "$actual_rc" == 0 && "$(cat "$retryable_file")" == LOCK_BUSY && ! -e "$started_file" ]]
+    else
+      [[ "$actual_rc" == "$expected_rc" && "$(cat "$status_file")" == "$expected_rc" ]]
+    fi
+  )
+done
+
 echo 'E2 CI privilege wrapper checks passed.'
 
