@@ -51,11 +51,14 @@ PY
 )"
 install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/pib-eyes-animated.gif" \
   /home/pib/Desktop/pib-eyes-animated.gif
-cat >/home/pib/Desktop/Cerebra.html <<'HTML'
-<!doctype html>
-<html><head><meta http-equiv="refresh" content="0;url=http://localhost"></head>
-<body><a href="http://localhost">Open Cerebra</a></body></html>
-HTML
+cat >/home/pib/Desktop/Cerebra.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Cerebra
+Comment=Open Cerebra in a Chromium app window
+Exec=/home/pib/.local/bin/pib-cerebra-launch
+Terminal=false
+DESKTOP
 cat >/home/pib/Desktop/pib_data.html <<'HTML'
 <!doctype html>
 <html><head><meta http-equiv="refresh" content="0;url=http://localhost:8000"></head>
@@ -83,14 +86,14 @@ Comment=Open Cerebra after desktop login
 Exec=/home/pib/.local/bin/pib-cerebra-launch
 X-GNOME-Autostart-enabled=true
 AUTOSTART
-chown "pib:$pib_group" /home/pib/Desktop/Cerebra.html /home/pib/Desktop/pib_data.html \
+chown "pib:$pib_group" /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/bin/pib-cerebra-launch \
   /home/pib/.local/share/applications/x-www-browser.desktop \
   /home/pib/.config/autostart/pib-cerebra.desktop
-chmod 0644 /home/pib/Desktop/Cerebra.html /home/pib/Desktop/pib_data.html \
+chmod 0644 /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop \
   /home/pib/.config/autostart/pib-cerebra.desktop
-chmod 0755 /home/pib/.local/bin/pib-cerebra-launch
+chmod 0755 /home/pib/.local/bin/pib-cerebra-launch /home/pib/Desktop/Cerebra.desktop
 printf 'TRYB_URL_PREFIX=https://platform.tryb.ai\n' >"$backend/password.env"
 chown "pib:$pib_group" "$backend/password.env"
 chmod 0640 "$backend/password.env"

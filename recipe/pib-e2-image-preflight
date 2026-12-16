@@ -241,8 +241,13 @@ grep -qx 'Exec=x-www-browser --password-store=basic %U' "$browser_launcher"
 grep -q -- '--password-store=basic' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch' \
   "$rootfs/home/pib/.config/autostart/pib-cerebra.desktop"
-[[ -s "$rootfs/home/pib/Desktop/Cerebra.html" ]]
-grep -q 'http://localhost' "$rootfs/home/pib/Desktop/Cerebra.html"
+[[ -x "$rootfs/home/pib/Desktop/Cerebra.desktop" ]]
+grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch' "$rootfs/home/pib/Desktop/Cerebra.desktop"
+grep -Fq -- '--app="$url"' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
+if grep -q -- '--kiosk' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"; then
+  echo 'Cerebra must use Chromium app mode.' >&2
+  exit 1
+fi
 [[ -s "$rootfs/home/pib/Desktop/pib_data.html" ]]
 grep -q 'http://localhost:8000' "$rootfs/home/pib/Desktop/pib_data.html"
 [[ -s "$rootfs/home/pib/Desktop/pib-eyes-animated.gif" ]]
