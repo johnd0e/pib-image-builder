@@ -40,7 +40,7 @@ grep -Fq 'RETRYABLE:LOCK_BUSY' "$wrapper"
 grep -Fq 'worker_deadline="$(( $(date +%s) + runtime_limit_seconds ))"' "$wrapper"
 grep -Fq 'systemd_unit="pib-e2-build-$systemd_run_id.service"' "$wrapper"
 grep -Fq 'systemd_run_id="${run_id//./_}"' "$wrapper"
-grep -Fq 'systemd-run --quiet --collect --unit="$systemd_unit"' "$wrapper"
+grep -Fq 'systemd-run --quiet --collect --expand-environment=no --unit="$systemd_unit"' "$wrapper"
 grep -Fq -- '--property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s' "$wrapper"
 grep -Fq 'runtime_limit_seconds=${4:-21600}' "$wrapper"
 grep -Fq 'worker_runtime_seconds=${3:-21600}' "$ci_build"
@@ -69,7 +69,7 @@ grep -Fq 'E2_LOCK_WAIT name=%s' "$prepare_run" "$fork_worker" "$recipe_dir/pib-e
 grep -Fq '[[ "$legacy_run" == "$run_id" ]]' "$wrapper"
 grep -Fq '[[ -f /run/lock/pib-build-e2-image.lock && ! -L /run/lock/pib-build-e2-image.lock ]]' "$wrapper"
 started_line="$(grep -nF 'mv -- "$started_file.tmp" "$started_file"' "$wrapper" | cut -d: -f1)"
-systemd_run_line="$(grep -nF 'systemd-run --quiet --collect --unit="$systemd_unit"' "$wrapper" | cut -d: -f1)"
+systemd_run_line="$(grep -nF 'systemd-run --quiet --collect --expand-environment=no --unit="$systemd_unit"' "$wrapper" | cut -d: -f1)"
 [[ "$started_line" -lt "$systemd_run_line" ]] || {
   echo 'CI runner must persist the run marker before starting its transient systemd unit.' >&2
   exit 1
@@ -110,5 +110,9 @@ grep -Fq 'cleanup-raw)' "$wrapper"
 grep -Fq "readonly checker='/usr/local/sbin/pib-e2-check-runner'" "$wrapper"
 grep -Fq 'exec "$checker"' "$wrapper"
 
+if grep -Fq -- '--property=TimeoutStartSec=0' "$wrapper"; then
+  echo 'Zero startup timeout immediately terminates transient units on the build host.' >&2
+  exit 1
+fi
 echo 'E2 CI privilege wrapper checks passed.'
 
