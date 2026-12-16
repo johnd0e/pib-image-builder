@@ -37,10 +37,8 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 # Mirror the installer's desktop links and assets.
-# Temporary image-side workaround: launch Cerebra after login and wait for readiness.
-# The standard build script is expected to provide this soon; remove the duplicate after verification.
-install -d -o pib -g "$pib_group" -m 0755 /home/pib/Desktop /home/pib/.local/bin \
-  /home/pib/.config/autostart
+# Open Cerebra when the desktop shortcut is selected.
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/Desktop /home/pib/.local/bin
 smart_chats="$(python3 - /opt/pib-e2/build-lock.json <<'PY'
 import json, sys
 value = json.load(open(sys.argv[1], encoding='utf-8')).get('smart_chats')
@@ -78,21 +76,11 @@ done
 logger -t pib-cerebra-launch 'Cerebra did not become ready within 15 minutes.'
 exit 1
 LAUNCHER
-cat >/home/pib/.config/autostart/pib-cerebra.desktop <<'AUTOSTART'
-[Desktop Entry]
-Type=Application
-Name=PIB Cerebra
-Comment=Open Cerebra after desktop login
-Exec=/home/pib/.local/bin/pib-cerebra-launch
-X-GNOME-Autostart-enabled=true
-AUTOSTART
 chown "pib:$pib_group" /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/bin/pib-cerebra-launch \
-  /home/pib/.local/share/applications/x-www-browser.desktop \
-  /home/pib/.config/autostart/pib-cerebra.desktop
+  /home/pib/.local/share/applications/x-www-browser.desktop
 chmod 0644 /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
-  /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop \
-  /home/pib/.config/autostart/pib-cerebra.desktop
+  /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop
 chmod 0755 /home/pib/.local/bin/pib-cerebra-launch /home/pib/Desktop/Cerebra.desktop
 printf 'TRYB_URL_PREFIX=https://platform.tryb.ai\n' >"$backend/password.env"
 chown "pib:$pib_group" "$backend/password.env"

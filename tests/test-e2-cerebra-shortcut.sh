@@ -13,4 +13,8 @@ if grep -Fq -- '--kiosk' "$finalize"; then
 fi
 grep -Fq 'chmod 0755 /home/pib/.local/bin/pib-cerebra-launch /home/pib/Desktop/Cerebra.desktop' "$finalize"
 grep -Fq 'Cerebra.desktop' "$preflight"
+if grep -Fq '/home/pib/.config/autostart/pib-cerebra.desktop' "$finalize"; then
+  echo 'Cerebra must not be added to desktop autostart.' >&2
+  exit 1
+fi
 echo 'Cerebra app shortcut checks passed.'

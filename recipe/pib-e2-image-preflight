@@ -239,8 +239,6 @@ browser_launcher="$rootfs/home/pib/.local/share/applications/x-www-browser.deskt
 grep -qx 'Exec=x-www-browser --password-store=basic %U' "$browser_launcher"
 [[ -x "$rootfs/home/pib/.local/bin/pib-cerebra-launch" ]]
 grep -q -- '--password-store=basic' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
-grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch' \
-  "$rootfs/home/pib/.config/autostart/pib-cerebra.desktop"
 [[ -x "$rootfs/home/pib/Desktop/Cerebra.desktop" ]]
 grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch' "$rootfs/home/pib/Desktop/Cerebra.desktop"
 grep -Fq -- '--app="$url"' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
