@@ -1,5 +1,16 @@
 # Build host setup
 
+## Read-only SD inspection
+
+The host must be booted from NVMe. Identify the intended card's 32-character
+CID before using `recipe/pib-e2-inspect-sd-firstboot`. The helper checks the
+root device and CID, refuses an already mounted root partition, and mounts the
+card read-only with journal replay disabled. It unmounts on exit and deletes
+its own script. Copy it to a unique temporary path on the host before running
+it. Never execute it from the repository checkout. Run it with the expected
+CID and enter the host's sudo password only at the terminal prompt. Inspect
+the output and exit status. This inspection does not prove a successful boot.
+
 ## Supported scope
 
 The registration scripts support Linux x86-64 and ARM64. That does not mean every such machine can build a PIB image. The current PIB recipe is tested against a dedicated ARM64 Raspberry Pi OS/Debian host with the required NVMe capacity and root-level loop, mount, QEMU/binfmt, Docker and image-shrink tooling.

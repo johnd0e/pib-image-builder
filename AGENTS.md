@@ -1,5 +1,21 @@
 # Agent instructions
 
+## Source of truth and validation
+
+- Use [recipe maintenance](docs/maintaining-image-recipe.md) to compare the
+  pinned installer with the image recipe. See [installer parity](docs/installer-parity.md)
+  for intentional differences and [architecture](docs/architecture-image-build.md)
+  for the build-route decision. Historical experiments do not establish current acceptance.
+- Keep Bash scripts LF-only with a final LF. Check stored bytes and run `bash -n`
+  after editing through Windows or a text API. Run the workflow's local checks
+  before publishing: `for check in tests/test-e2-*.sh; do bash "$check"; done`,
+  `bash tests/test-workflow-dispatch.sh`, and `python3 tests/test-ghcr-docker-load.py`.
+- Inspect physical SD cards read-only through the guarded inspection helper.
+  Verify the device identity and NVMe root first. Do not write, reboot, or run
+  physical acceptance without operator authorization. See [host setup](docs/host-setup.md).
+- Preserve unrelated changes. Record actual test results and distinguish static
+  checks from physical acceptance.
+
 ## GitHub Actions workflow operations
 
 - Prefer GitHub's API or `gh` CLI over browser interaction for workflow dispatch, run status, job details, logs, artifacts, and release assets. Use the connected GitHub API integration first when it supports the operation; otherwise use `gh` with the user's authenticated session. Use the browser only when the API/CLI does not expose the needed operation or an interactive GitHub control is required.

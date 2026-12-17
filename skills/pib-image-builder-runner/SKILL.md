@@ -22,7 +22,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 
 ## Build and release verification
 
-- Release builds are triggered by a published stable `vX.Y.Z` release. The current release selection builds `pib5edu`; manual dispatch may select any prepared variant or `all`.
+- Release builds are triggered by pushing a stable `vX.Y.Z` tag. The current release selection builds `pib5edu`; manual dispatch may select any prepared variant or `all`.
 - Confirm the immutable prepared run version matches the release tag. The self-hosted job must run only on a trusted tag/release or an authorized manual dispatch; never route untrusted pull requests to this host.
 - To prepare inputs manually in advance on the compatible build host, run `bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib5edu` as user `pib`; use its `resume`, `fork`, and `build` commands for the corresponding immutable-run operations. If the release workflow should reuse that prebuilt run, mark it with `pib-e2-mark-release-ready RUN_ID` before publishing the GitHub Release. When the workflow prepares and builds the release itself, it writes the marker automatically after a successful build.
 - Verify the build/preflight pass, the manifest's direct LAN download URL, filename/size/SHA-256 and source commits, and the uploaded release asset.

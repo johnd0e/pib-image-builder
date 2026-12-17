@@ -56,11 +56,11 @@ A runner inspection reports Pi state at its recorded time; it does not prove tha
 
 ## Release-triggered build
 
-A published non-prerelease GitHub Release with a stable `vX.Y.Z` tag triggers the automatic `pib5edu` path. Confirm the resulting Actions run is a `release` event on the tag, that it builds that version, and that it uploads exactly the generated Imager manifest asset. Verify the release title and body remain unchanged. The manifest's direct image URL is served by the always-on build-host LAN service; it is not a public GitHub-hosted image download.
+Pushing a stable `vX.Y.Z` tag triggers the automatic `pib5edu` path. Confirm the Actions run is a `push` event on that tag, that it builds that version, and that it uploads the generated Imager manifest asset. The workflow creates the release if needed. Verify any existing release title and body remain unchanged. The manifest's direct image URL is served by the always-on build-host LAN service; it is not a public GitHub-hosted image download.
 
 ## Authentication and safety
 
 - Use the already authenticated `gh` session; never accept or pass a GitHub token as a script parameter, command argument, saved file, or chat message.
 - Prefer API/CLI for dispatch and run inspection. Use GitHub's web UI only when the API/CLI cannot perform the required operation.
-- Do not dispatch workflows from PR branches. The workflow build job is restricted to the default branch, trusted stable release events, and manual dispatches on `main`.
+- Do not dispatch workflows from PR branches. The workflow build job is restricted to trusted version-tag pushes and manual dispatches on the default branch. Pull requests run validation only.
 - Do not run untrusted pull-request code on the self-hosted build host.

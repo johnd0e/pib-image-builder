@@ -1,5 +1,8 @@
 # Maintaining the image recipe from the PIB installer
 
+The [architecture decision](architecture-image-build.md) explains the chosen
+build route and the evidence needed to reconsider it.
+
 ## Current process
 
 The selected `pib-backend` release is the reference for installation behavior. The matching Cerebra release supplies the frontend. The image recipe is maintained in this repository; no tool currently translates `setup-pib.sh` into a Pifile automatically.
@@ -12,6 +15,9 @@ The selected `pib-backend` release is the reference for installation behavior. T
 The current build plan records the recipe and selected policies. A general declarative dependency resolver remains [backlog work](backlog.md).
 
 ## Steps added or adapted for an image
+
+See [installer parity and reasons for differences](installer-parity.md) for
+the decision record and acceptance boundaries.
 
 The ordinary installer configures a running Pi. The image builder also owns the disk image lifecycle and prepares an offline first boot. The following table records the current mapping.
 
