@@ -6,8 +6,10 @@ die() { printf 'Release run recovery failed: %s\n' "$*" >&2; exit 1; }
 tag=$1
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'release tag must have the form vX.Y.Z'
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-releases_dir=${2:-/home/pib/e2-stage/releases}
-runs_dir=${3:-/home/pib/e2-stage/runs}
+stage_root=""
+if (($# < 3)); then stage_root="$(python3 "$repo_root/scripts/host-settings.py" get stage_root)"; fi
+releases_dir=${2:-$stage_root/releases}
+runs_dir=${3:-$stage_root/runs}
 
 ready_marker="$releases_dir/$tag.run"
 prepared_marker="$releases_dir/$tag.prepared.run"

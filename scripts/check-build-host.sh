@@ -44,14 +44,21 @@ if [[ -n "$cleanup_run_ids_csv" ]]; then
   printf 'HOST_PREFLIGHT_CLEANUP_IDS_VALIDATED count=%s\n' "${#cleanup_run_ids[@]}"
 fi
 
+host_user="$(python3 "$repo_root/scripts/host-settings.py" get user)"
+host_group="$(python3 "$repo_root/scripts/host-settings.py" get group)"
 check_copy() {
   local source="$1" installed="$2"
   [[ -f "$source" && ! -L "$source" ]] || { printf 'HOST_PREFLIGHT_FAIL missing checkout file: %s\n' "$source" >&2; exit 1; }
   [[ -f "$installed" && ! -L "$installed" ]] || { printf 'HOST_PREFLIGHT_FAIL missing or unsafe installed helper: %s\n' "$installed" >&2; exit 1; }
-  if ! cmp -s -- "$source" "$installed"; then
+  local rendered
+  rendered="$(mktemp)"
+  python3 "$repo_root/scripts/host-settings.py" render-file "$source" "$rendered" || { rm -f -- "$rendered"; exit 1; }
+  if ! cmp -s -- "$rendered" "$installed"; then
+    rm -f -- "$rendered";
     printf 'HOST_PREFLIGHT_FAIL installed helper is stale: %s; refresh host helpers before dispatch.\n' "$installed" >&2
     exit 1
   fi
+  rm -f -- "$rendered"
   printf 'HOST_HELPER_SYNC=PASS path=%s\n' "$installed"
 }
 
@@ -60,10 +67,11 @@ check_copy "$repo_root/recipe/pib-e2-validate-build-lock" /usr/local/sbin/pib-e2
 check_copy "$repo_root/recipe/pib-e2-check-runner" /usr/local/sbin/pib-e2-check-runner
 check_copy "$repo_root/recipe/pib-e2-build-lock.conf" /etc/tmpfiles.d/pib-e2-build-lock.conf
 check_copy "$repo_root/scripts/cleanup-failed-build-raw.sh" /usr/local/sbin/pib-e2-cleanup-failed-build-raw
+bash "$repo_root/scripts/check-trusted-recipe.sh"
 
 lock_file=/run/lock/pib-build-e2-image.lock
 [[ -f "$lock_file" && ! -L "$lock_file" ]] || { echo "HOST_PREFLIGHT_FAIL missing or unsafe shared lock: $lock_file" >&2; exit 1; }
-[[ "$(stat -c '%U:%G:%a' "$lock_file")" == root:pib:660 ]] || {
+[[ "$(stat -c '%U:%G:%a' "$lock_file")" == "root:$host_group:660" ]] || {
   printf 'HOST_PREFLIGHT_FAIL shared lock must be root:pib:660, got %s\n' "$(stat -c '%U:%G:%a' "$lock_file")" >&2
   exit 1
 }

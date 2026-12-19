@@ -140,7 +140,7 @@ echo "ROOT_DEVICE=$root_source ROOT_PARTUUID=$root_partuuid FREE_BYTES=$availabl
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl git gnupg python3 python3-yaml
+  ca-certificates curl git gnupg openssl python3 python3-yaml
 install -d -m 0755 /etc/apt/keyrings
 docker_key_tmp="$(mktemp /tmp/pib-docker-key.XXXXXX)"
 docker_list_tmp="$(mktemp /tmp/pib-docker-list.XXXXXX)"
@@ -166,7 +166,7 @@ apt-get install -y --no-install-recommends \
   containerd.io=2.4.2-4~debian.13~trixie \
   docker-buildx-plugin=0.39.1-1~debian.13~trixie \
   docker-compose-plugin=5.8.1-1~debian.13~trixie \
-  zstd xz-utils rsync tmux util-linux psmisc kpartx parted dosfstools e2fsprogs \
+  zstd xz-utils rsync tmux util-linux fdisk units psmisc kpartx parted dosfstools e2fsprogs \
   qemu-user-static binfmt-support qemu-user-binfmt sudo
 
 if [[ ! -e "$pimod_dir" ]]; then
@@ -185,7 +185,7 @@ if [[ ! -e "$pimod_dir" ]]; then
   trap - EXIT
 fi
 
-install -d -o pib -g pib -m 0750 /home/pib/e2-stage/tools
+install -d -o root -g root -m 0755 /usr/local/lib/pib-image-build
 if [[ ! -e "$pishrink_path" ]]; then
   pishrink_tmp="${pishrink_path}.tmp.$$"
   trap 'rm -f -- "$pishrink_tmp"' EXIT
@@ -194,7 +194,7 @@ if [[ ! -e "$pishrink_path" ]]; then
     -o "$pishrink_tmp"
   [[ "$(sha256sum "$pishrink_tmp" | awk '{print $1}')" == "$pishrink_sha" ]] || die 'PiShrink release script hash verification failed'
   grep -qx "version=\"$pishrink_version\"" "$pishrink_tmp" || die 'PiShrink script version marker does not match the pinned release'
-  install -o pib -g pib -m 0755 "$pishrink_tmp" "$pishrink_path"
+  install -o root -g root -m 0755 "$pishrink_tmp" "$pishrink_path"
   rm -f -- "$pishrink_tmp"
   trap - EXIT
 fi
@@ -260,6 +260,8 @@ PY
   mv -- "$data_root/runner-tools.json.tmp" "$data_root/runner-tools.json"
 fi
 
+visudo -c -f "$ci_sudoers_source"
+systemd-analyze verify "$http_service_source"
 install -o root -g root -m 0755 "$check_source" /usr/local/sbin/pib-e2-check-runner
 install -o root -g root -m 0755 "$ci_wrapper_source" "$ci_wrapper_path"
 install -o root -g root -m 0755 "$ci_validator_source" "$ci_validator_path"

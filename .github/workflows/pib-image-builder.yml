@@ -45,12 +45,13 @@ jobs:
       - name: Check shell and Python syntax
         run: |
           set -euo pipefail
-          bash -n scripts/recover-build-host-space.sh
+          bash -n scripts/recover-build-host-space.sh scripts/check-trusted-recipe.sh scripts/pib-cache.sh scripts/bootstrap-pib-e2-host-install.sh scripts/recover-build-host-space-install.sh scripts/update-pib-e2-host-helpers-install.sh
           bash -n scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/resolve-release-recovery.sh scripts/bootstrap-pib-e2-host.sh scripts/update-pib-e2-host-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh
-          python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py
+          python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py scripts/host-settings.py scripts/install-trusted-recipe.py recipe/pib_download_cache.py recipe/pib-e2-prefetch-models.py recipe/pib-e2-public-keys.py
       - name: Run E2 recipe checks
         run: |
           set -euo pipefail
+          python3 tests/test-portable-builder.py
           for check in tests/test-e2-*.sh; do bash "$check"; done
           bash tests/test-workflow-dispatch.sh
           python3 tests/test-ghcr-docker-load.py
@@ -97,7 +98,8 @@ jobs:
           set -euo pipefail
           # A rerun observing its own detached work must not wait for the
           # exclusive lock held by that work. Cleanup always requires preflight.
-          prepare_dir=/home/pib/e2-stage/ci-prepare
+          stage_root="$(python3 scripts/host-settings.py get stage_root)"
+          prepare_dir="$stage_root/ci-prepare"
           prepare_unit="pib-e2-prepare-gh-$GITHUB_RUN_ID.service"
           if [[ -z "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" ]] && {
             systemctl is-active --quiet "$prepare_unit" || [[ -s "$prepare_dir/$GITHUB_RUN_ID.exit" ]];
@@ -126,7 +128,6 @@ jobs:
       - name: Select existing run or prepare inputs
         id: select
         env:
-          PIB_E2_RECIPE_DIR: ${{ github.workspace }}/recipe
           PIB_RUN_ID: ${{ steps.request.outputs.run_id }}
           PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
           PIB_VERSION: ${{ steps.request.outputs.version }}
@@ -166,7 +167,7 @@ jobs:
             [[ "${#ready_lines[@]}" == 1 ]] || { echo 'Preparation did not report exactly one prepared run ID.' >&2; exit 1; }
             run_id="${ready_lines[0]#E2_INPUT_PREPARATION_PASS run_id=}"
             if [[ "$PIB_RELEASE_BUILD" == true ]]; then
-              bash "$PIB_E2_RECIPE_DIR/pib-e2-mark-release-prepared" "$run_id"
+              bash "$(python3 scripts/host-settings.py get stage_root)/recipe/pib-e2-mark-release-prepared" "$run_id"
             fi
           fi
           [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || { echo 'Resolved run ID is malformed.' >&2; exit 1; }
@@ -194,7 +195,6 @@ jobs:
       - name: Verify prepared run and build image
         id: image
         env:
-          PIB_E2_RECIPE_DIR: ${{ github.workspace }}/recipe
           PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}
           PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
           PIB_RELEASE_BUILD: ${{ needs.prepare.outputs.release }}
@@ -208,17 +208,17 @@ jobs:
           remaining_worker_seconds=$((PIB_E2_JOB_DEADLINE_EPOCH - $(date +%s)))
           (( remaining_worker_seconds > 60 && remaining_worker_seconds <= 21600 )) || { echo 'Insufficient or invalid remaining Actions job budget to start an image worker.' >&2; exit 1; }
           ./scripts/build-image.sh "$PIB_RUN_ID" "$PIB_VARIANT" "$remaining_worker_seconds"
-          if [[ "$PIB_RELEASE_BUILD" == true ]]; then bash "$PIB_E2_RECIPE_DIR/pib-e2-mark-release-ready" "$PIB_RUN_ID"; fi
+          if [[ "$PIB_RELEASE_BUILD" == true ]]; then bash "$(python3 scripts/host-settings.py get stage_root)/recipe/pib-e2-mark-release-ready" "$PIB_RUN_ID"; fi
           printf 'run_id=%s\n' "$PIB_RUN_ID" >>"$GITHUB_OUTPUT"
       - name: Publish verified image to the always-on Imager LAN catalog
         id: imager
         env:
-          PIB_E2_RECIPE_DIR: ${{ github.workspace }}/recipe
           PIB_RUN_ID: ${{ steps.image.outputs.run_id }}
           PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
         run: |
           set -euo pipefail
           curl --fail --silent --show-error http://127.0.0.1:8765/healthz
+          PIB_E2_RECIPE_DIR="$(python3 scripts/host-settings.py get stage_root)/recipe"
           python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"
       - name: Create the Raspberry Pi Imager manifest
         id: manifest

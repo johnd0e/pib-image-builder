@@ -33,7 +33,6 @@ on_exit() {
   local rc=$?
   [[ -z "$assembly" ]] || rm -rf -- "$assembly"
   [[ -z "$temporary_archive" ]] || rm -f -- "$temporary_archive"
-+
 
   if ((rc == 0)); then
     printf 'result=PASS\ncompleted_at=%s\n' "$(date -Is)" >"$status"

@@ -59,8 +59,8 @@ case "$action" in
 esac
 
 [[ "$EUID" -eq 0 ]] || die 'must be invoked through sudo'
-[[ "${SUDO_USER:-}" == pib ]] || die 'only the pib account may invoke this helper'
-[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'root is not the internal NVMe partition'
+[[ "${SUDO_USER:-}" == pib ]] || die 'only the configured build account may invoke this helper'
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'root device does not match the configured host'
 root_partuuid="$(lsblk -nro PARTUUID /dev/nvme0n1p2 | head -n 1)"
 [[ -s /etc/pib-image-builder/root-partuuid ]] || die 'recorded runner PARTUUID is missing'
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$root_partuuid" ]] || die 'root PARTUUID does not match the recorded runner'
@@ -267,7 +267,9 @@ case "$action" in
     fi
     [[ ! -e "$started_file" ]] || die 'this run already has a start marker; refusing to restart its worker'
     [[ ! -e "$status_file" ]] || die 'this run already has a worker exit marker; query status instead of restarting it'
-    worker="$run_dir/recipe/pib-build-e2-locked-variants"
+    trusted_dir="$(/usr/local/libexec/pib-e2-trusted-recipe select "$run_dir/recipe-manifest.json")" \
+      || die 'frozen recipe has no matching root-owned snapshot; refresh helpers and fork the run'
+    worker="$trusted_dir/pib-build-e2-locked-variants"
     printf '%s\n' "$run_id" >"$started_file.tmp"
     mv -- "$started_file.tmp" "$started_file"
     printf -v worker_command '%q ' /bin/bash "$worker" "$lock_file" "${selection[@]}"
@@ -278,7 +280,8 @@ case "$action" in
     printf -v retryable_tmp_q '%q' "$retryable_tmp"
     printf -v retryable_target_q '%q' "$retryable_file"
     printf -v started_file_q '%q' "$started_file"
-    worker_script="export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command; rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'E2_CI_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
+    printf -v trusted_dir_q '%q' "$trusted_dir"
+    worker_script="export PIB_E2_TRUSTED_RECIPE_DIR=$trusted_dir_q; export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command; rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'E2_CI_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
     systemd-run --quiet --collect --expand-environment=no --unit="$systemd_unit" \
       --property=Type=exec --property=Restart=no \
       --property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s \

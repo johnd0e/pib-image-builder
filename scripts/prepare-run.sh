@@ -19,21 +19,26 @@ EOF
 }
 die() { printf 'PIB run preparation refused: %s\n' "$*" >&2; exit 1; }
 
-[[ "$EUID" -ne 0 ]] || die 'run as pib, not root'
-[[ "$(id -un)" == pib ]] || die 'the current build recipe requires the pib account'
+settings_tool="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/host-settings.py"
+python3 "$settings_tool" check-storage
+host_user="$(python3 "$settings_tool" get user)"
+host_device="$(python3 "$settings_tool" get root_device)"
+stage_device="$(python3 "$settings_tool" get stage_device)"
+stage_root="$(python3 "$settings_tool" get stage_root)"
+[[ "$EUID" -ne 0 ]] || die 'run as the configured build account, not root'
+[[ "$(id -un)" == "$host_user" ]] || die "run as $host_user"
 [[ "$(uname -m)" == aarch64 ]] || die "expected ARM64 Linux, got $(uname -m)"
-[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'current recipe requires root on /dev/nvme0n1p2'
+[[ "$(findmnt -nro SOURCE /)" == "$host_device" ]] || die 'root device differs from the configured host'
 command -v tmux >/dev/null || die 'tmux is not installed'
 command -v flock >/dev/null || die 'flock is not installed'
 
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 recipe_source="$project_root/recipe"
-stage_root='/home/pib/e2-stage'
 recipe_target="$stage_root/recipe"
 runs_root="$stage_root/runs"
 [[ -d "$recipe_source" && -s "$recipe_source/pib-e2-prepare-inputs" ]] || die 'public recipe checkout is incomplete'
-[[ -d "$stage_root" && -d "$runs_root" ]] || die 'E2 NVMe staging tree is missing; bootstrap the host first'
-[[ "$(findmnt -nro SOURCE --target "$runs_root")" == /dev/nvme0n1p2 ]] || die 'E2 run storage is not on the required NVMe root'
+[[ -d "$stage_root" && -d "$runs_root" ]] || die 'E2 staging tree is missing; bootstrap the host first'
+[[ "$(findmnt -nro SOURCE --target "$runs_root")" == "$stage_device" ]] || die 'E2 run storage is on an unexpected filesystem'
 
 if (($# == 0)) || [[ "$1" == --help || "$1" == -h ]]; then usage; exit 0; fi
 operation=$1
@@ -135,8 +140,7 @@ cleanup() {
 trap cleanup EXIT
 
 temporary="$(mktemp -d "$stage_root/.recipe-stage.XXXXXX")"
-cp -a -- "$recipe_source/." "$temporary/"
-diff -qr -- "$recipe_source" "$temporary" >/dev/null || die 'staged recipe differs from the checked-out recipe'
+python3 "$settings_tool" render-tree "$recipe_source" "$temporary"
 if [[ -e "$recipe_target" || -L "$recipe_target" ]]; then
   [[ -d "$recipe_target" && ! -L "$recipe_target" ]] || die 'existing staged recipe is not a real directory'
   backup="$stage_root/.recipe-previous.$$"
@@ -166,8 +170,8 @@ trap '[[ -z "$cleanup_helper_tmp" ]] || rm -f -- "$cleanup_helper_tmp"' EXIT
 [[ -f "$cleanup_helper_source" && ! -L "$cleanup_helper_source" ]] || die 'failed-raw cleanup helper is missing or unsafe'
 bash -n "$cleanup_helper_source" || die 'failed-raw cleanup helper has invalid Bash syntax'
 cleanup_helper_tmp="$(mktemp "$stage_root/.pib-e2-cleanup-failed-build-raw.XXXXXX")"
-install -m 0644 "$cleanup_helper_source" "$cleanup_helper_tmp"
-cmp -s "$cleanup_helper_source" "$cleanup_helper_tmp" || die 'staged failed-raw cleanup helper differs from the checkout'
+python3 "$settings_tool" render-file "$cleanup_helper_source" "$cleanup_helper_tmp"
+bash -n "$cleanup_helper_tmp" || die 'rendered cleanup helper has invalid syntax'
 mv -f -- "$cleanup_helper_tmp" "$cleanup_helper_target"
 cleanup_helper_tmp=''
 printf 'FAILED_RAW_CLEANUP_HELPER_STAGE=PASS sha256=%s\n' \

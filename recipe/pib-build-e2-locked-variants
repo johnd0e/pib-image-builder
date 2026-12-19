@@ -21,7 +21,7 @@ die() {
 [[ "$#" -ge 1 ]] || { usage; exit 2; }
 lock_file="$(realpath -e -- "$1")" || die 'Build lock is missing.'
 lock_run_dir="$(dirname -- "$lock_file")"
-locked_recipe_dir="$lock_run_dir/recipe"
+locked_recipe_dir="${PIB_E2_TRUSTED_RECIPE_DIR:?root-owned recipe snapshot required}"
 shift
 case "$#" in
   0) selection=(--variant pib5edu) ;;
@@ -149,12 +149,14 @@ for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-lo
     install -m 0644 "$locked_recipe_dir/$helper" "$run_root/recipe/$helper"
   fi
 done
-install -m 0600 "$stage/pib-password-hash" "$root/input/pib-password-hash"
-install -m 0644 /home/pib/.ssh/authorized_keys "$root/input/authorized_keys"
+key_tmp="$(mktemp /run/pib-e2-public-keys.XXXXXX)"
 cleanup_sensitive() {
-  rm -f -- "$root/input/pib-password-hash"
+  rm -f -- "$root/input/pib-password-hash" "$key_tmp"
 }
 trap cleanup_sensitive EXIT
+python3 "$locked_recipe_dir/pib-e2-public-keys.py" /home/pib/.ssh/authorized_keys >"$key_tmp"
+install -m 0644 "$key_tmp" "$root/input/authorized_keys"
+install -m 0600 "$stage/pib-password-hash" "$root/input/pib-password-hash"
 
 export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 [[ -d /usr/local/lib/pib-image-build/pimod/.git ]] || die 'PIMOD Git checkout is missing.'
@@ -321,8 +323,8 @@ ensure_seed() {
   current_stage='capacity_check_seed'
   check_capacity "$seed_headroom" || { echo 'Less than 70 GiB is free for one PIMOD raw image.' >&2; return 44; }
   local seed_bytes seed_shrunk_bytes pifile_sha
-  run_stage pifile_render /bin/bash "$run_root/recipe/pib-e2-render-locked-pifile" \
-    "$run_root/recipe/pib-blockly-e2-locked.Pifile" "$lock_file" "$seed_raw" "$seed_variant" "$seed_variant_file" "$seed_pifile" || return $?
+  run_stage pifile_render /bin/bash "$locked_recipe_dir/pib-e2-render-locked-pifile" \
+    "$locked_recipe_dir/pib-blockly-e2-locked.Pifile" "$lock_file" "$seed_raw" "$seed_variant" "$seed_variant_file" "$seed_pifile" || return $?
   # PIMOD recursively binds /sys and recursively unmounts its chroot.
   # Keep those mounts private so teardown cannot propagate to the host.
   run_stage pimod_build unshare --mount --propagation private -- "$pimod" --trace "$seed_pifile" || return $?
@@ -330,7 +332,7 @@ ensure_seed() {
   seed_bytes="$(stat -c %s "$seed_raw")" || return $?
   run_stage pishrink_in_place /usr/bin/bash "$pishrink" -n -s -v "$seed_raw" || return $?
   [[ -s "$seed_raw" ]] || { echo 'PiShrink reported success but the common image is missing.' >&2; return 46; }
-  run_stage seed_image_preflight /bin/bash "$run_root/recipe/pib-e2-image-preflight" "$seed_raw" "$seed_variant" "$root/input/authorized_keys" || return $?
+  run_stage seed_image_preflight /bin/bash "$locked_recipe_dir/pib-e2-image-preflight" "$seed_raw" "$seed_variant" "$root/input/authorized_keys" || return $?
   seed_shrunk_bytes="$(stat -c %s "$seed_raw")" || return $?
   pifile_sha="$(sha256sum "$seed_pifile" | awk '{print $1}')" || return $?
   printf 'result=PASS\nrun_id=%s\nseed_variant=%s\nraw_bytes=%s\nshrunk_bytes=%s\npifile_sha256=%s\n' \
@@ -366,9 +368,9 @@ build_one() {
     current_stage='capacity_check_variant'
     check_capacity "$variant_headroom" || { echo 'Less than 30 GiB is free for one copied image and compression output.' >&2; return 42; }
     run_stage clone_common_image /bin/cp --reflink=auto --sparse=always -- "$seed_raw" "$raw" || return $?
-    run_stage set_variant /bin/bash "$run_root/recipe/pib-e2-set-image-variant" "$raw" "$variant" || return $?
+    run_stage set_variant /bin/bash "$locked_recipe_dir/pib-e2-set-image-variant" "$raw" "$variant" || return $?
   fi
-  run_stage image_preflight /bin/bash "$run_root/recipe/pib-e2-image-preflight" "$raw" "$variant" "$root/input/authorized_keys" || return $?
+  run_stage image_preflight /bin/bash "$locked_recipe_dir/pib-e2-image-preflight" "$raw" "$variant" "$root/input/authorized_keys" || return $?
   run_stage zstd_compress /usr/bin/zstd -T0 -3 -o "$compressed_tmp" "$raw" || return $?
   [[ -s "$compressed_tmp" ]] || { echo 'Compression completed without creating an artifact.' >&2; return 47; }
   mv -- "$compressed_tmp" "$image" || return $?

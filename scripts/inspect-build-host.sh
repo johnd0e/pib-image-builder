@@ -23,8 +23,14 @@ if [[ -n "$run_id" && ! "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+
   usage
 fi
 
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+stage_root="$(python3 "$repo_root/scripts/host-settings.py" get stage_root)"
+host_home="$(python3 "$repo_root/scripts/host-settings.py" get home)"
+data_root="$(python3 "$repo_root/scripts/host-settings.py" get data_root)"
 readonly wrapper='/usr/local/sbin/pib-e2-ci-runner-privileged'
-readonly expected_wrapper='recipe/pib-e2-ci-runner-privileged'
+expected_wrapper="$(mktemp)"
+trap 'rm -f -- "$expected_wrapper"' EXIT
+python3 "$repo_root/scripts/host-settings.py" render-file "$repo_root/recipe/pib-e2-ci-runner-privileged" "$expected_wrapper"
 
 echo '== build host identity =='
 date --iso-8601=seconds
@@ -39,10 +45,10 @@ df -B1 --output=avail,size,target /
 
 echo '== build and runner working-directory usage =='
 for path in \
-  /var/lib/pib-image-build/e2/work \
-  /var/lib/pib-image-build/e2/candidate \
-  /var/lib/pib-image-build/e2/logs \
-  /home/pib/e2-stage/runs; do
+  "$data_root/work" \
+  "$data_root/candidate" \
+  "$data_root/logs" \
+  "$stage_root/runs"; do
   if [[ -d "$path" ]]; then
     du -x -B1 --max-depth=1 "$path" 2>/dev/null | sort -n | tail -n 16 || printf 'DU_FAILED=%s\n' "$path"
   else
@@ -52,8 +58,8 @@ done
 while IFS= read -r runner_work; do
   [[ -n "$runner_work" ]] || continue
   du -x -B1 --max-depth=1 "$runner_work" 2>/dev/null | sort -n | tail -n 16 || printf 'DU_FAILED=%s\n' "$runner_work"
-done < <(find /home/pib -mindepth 1 -maxdepth 5 -type d -name _work -print 2>/dev/null || true)
-publication_index='/home/pib/.local/state/pib-e2-image-http/publications.json'
+done < <(find "$host_home" -mindepth 1 -maxdepth 5 -type d -name _work -print 2>/dev/null || true)
+publication_index="$host_home/.local/state/pib-e2-image-http/publications.json"
 if [[ -f "$publication_index" && ! -L "$publication_index" ]]; then
   python3 - "$publication_index" <<'PY'
 import json
@@ -79,7 +85,7 @@ if [[ -n "$run_id" ]]; then
   echo "== matching build processes: $run_id =="
   ps -eo pid,ppid,stat,etime,pcpu,pmem,comm,args --sort=-pcpu \
     | awk -v run_id="$run_id" 'NR == 1 { print; next } (index($0, run_id) || $0 ~ /pib-build-e2-locked-variants|pimod|apt-get|dpkg|qemu|pib-e2-first-boot/) && shown++ < 40 { print }'
-  raw="/var/lib/pib-image-build/e2/work/$run_id/$version-common.raw.img"
+  raw="$data_root/work/$run_id/$version-common.raw.img"
   if [[ -f "$raw" && ! -L "$raw" ]]; then
     echo '== active raw image allocation =='
     stat -c 'bytes=%s allocated_blocks=%b path=%n' "$raw"
@@ -121,7 +127,7 @@ if [[ -n "$run_id" ]]; then
   tail_exit=$?
   set -e
   printf 'BUILD_LOG_TAIL_EXIT=%s\n' "$tail_exit"
-  log="/var/lib/pib-image-build/e2/logs/$run_id/matrix.log"
+  log="$data_root/logs/$run_id/matrix.log"
   if [[ -f "$log" && ! -L "$log" ]]; then
     echo "== recent build log lines: $run_id =="
     tail -n 80 "$log"

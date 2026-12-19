@@ -40,7 +40,8 @@ def input_path(section, key):
         raise SystemExit(f"Path escapes the run directory: {section}.{key}")
     return resolved
 
-recipe_dir = Path('/var/lib/pib-image-build/e2/runs') / lock['run_id'] / 'recipe'
+import os
+recipe_dir = Path(os.environ.get('PIB_E2_TRUSTED_RECIPE_DIR', str(Path('/var/lib/pib-image-build/e2/runs') / lock['run_id'] / 'recipe')))
 values = {
     "@@BASE_IMAGE@@": str(input_path("base_os", "image_path")),
     "@@RAW_IMAGE@@": str(raw_image),

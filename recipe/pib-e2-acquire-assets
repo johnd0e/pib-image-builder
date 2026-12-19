@@ -91,91 +91,57 @@ on_exit() {
 }
 trap on_exit EXIT
 
-whisper_cache_root="$staging_root/cache/sha256"
-whisper_cache_file=''
-whisper_target=''
-whisper_sha=''
-whisper_size=''
-whisper_model_size=''
-whisper_pin_metadata="$(python3 - "$backend" <<'PY'
-import sys
-from pathlib import Path
-
-repo = Path(sys.argv[1])
-sys.path.insert(0, str(repo / "setup" / "installation_scripts"))
-import provision_whisper_model as whisper
-
-config = whisper.load_config(repo)
-files = whisper.pinned_files(config)
-entry = files.get("model.bin")
-if entry:
-    print(entry["sha256"], int(entry["size"]), str(config.get("model_size", "small")))
-PY
-)" || die 'could not read the selected release Whisper model pin'
-if [[ -n "$whisper_pin_metadata" ]]; then
-  read -r whisper_sha whisper_size whisper_model_size <<<"$whisper_pin_metadata"
-  [[ "$whisper_sha" =~ ^[0-9a-f]{64}$ && "$whisper_size" =~ ^[0-9]+$ && "$whisper_model_size" =~ ^[A-Za-z0-9._-]+$ ]] || die 'selected release has an invalid Whisper model pin'
-  whisper_cache_file="$whisper_cache_root/$whisper_sha"
-  whisper_target="$payload_root/home/pib/app/data/voice/models/whisper/$whisper_model_size/model.bin"
-  mkdir -p -m 0750 "$whisper_cache_root" "$(dirname -- "$whisper_target")"
-  exec 8>"$whisper_cache_root/$whisper_sha.lock"
-  flock -x 8
-  if [[ -e "$whisper_cache_file" ]]; then
-    [[ -f "$whisper_cache_file" && "$(stat -c %s -- "$whisper_cache_file")" == "$whisper_size" && "$(sha256sum "$whisper_cache_file" | awk '{print $1}')" == "$whisper_sha" ]] || die "content-addressed Whisper cache entry is invalid: $whisper_cache_file"
-    echo "WHISPER_CACHE_HIT sha256=$whisper_sha size=$whisper_size source=shared-cache"
-  else
-    while IFS= read -r candidate; do
-      [[ "$(stat -c %s -- "$candidate")" == "$whisper_size" ]] || continue
-      [[ "$(sha256sum "$candidate" | awk '{print $1}')" == "$whisper_sha" ]] || continue
-      cache_temporary="$whisper_cache_file.tmp.$run_id"
-      install -m 0644 -- "$candidate" "$cache_temporary"
-      [[ "$(stat -c %s -- "$cache_temporary")" == "$whisper_size" && "$(sha256sum "$cache_temporary" | awk '{print $1}')" == "$whisper_sha" ]] || die "failed to verify cached Whisper copy from $candidate"
-      mv -- "$cache_temporary" "$whisper_cache_file"
-      echo "WHISPER_CACHE_POPULATED sha256=$whisper_sha size=$whisper_size source=$candidate"
-      break
-    done < <(find "$runs_root" -type f -path '*/inputs/payload-root/home/pib/app/data/voice/models/whisper/*/model.bin' -size "${whisper_size}c" -print 2>/dev/null)
-  fi
-  if [[ -f "$whisper_cache_file" ]]; then
-    ln -- "$whisper_cache_file" "$whisper_target"
-    echo "WHISPER_CACHE_REUSED sha256=$whisper_sha size=$whisper_size target=$whisper_target"
-  else
-    echo "WHISPER_CACHE_MISS sha256=$whisper_sha size=$whisper_size; selected release helper will download it"
-  fi
-  flock -u 8
-  exec 8>&-
-fi
+cache_root="${PIB_E2_CACHE_ROOT:-$staging_root/cache/downloads}"
+python3 "$staging_root/recipe/pib-e2-prefetch-models.py" \
+  --cache-root "$cache_root" --backend "$backend" \
+  --destination "$payload_root/home/pib/app/data/voice/models" \
+  --legacy-whisper-cache "$staging_root/cache/sha256"
 
 current_stage='provision_models_from_selected_backend_release'
 printf 'STAGE_START name=%s time=%s version=%s backend_commit=%s\n' \
   "$current_stage" "$(date -Is)" "$version" "${lock_values[2]}"
-env \
-  HOME="$run_dir/home/pib" \
+# Recognize the upstream's pinned OAK release contract. Older installers
+# continue using their own verified tree cache.
+oak_pin="$(python3 - "$backend/setup/setup-pib.sh" <<'PY'
+import re, sys
+from pathlib import Path
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+if 'PIB_MODEL_ASSET_URL' in source:
+    names = ("TAG", "NAME", "SHA256")
+    values = []
+    for name in names:
+        match = re.search(r'^PIB_MODEL_ASSET_' + name + r'_DEFAULT="([A-Za-z0-9._-]+)"$', source, re.M)
+        if not match:
+            break
+        values.append(match.group(1))
+    if len(values) == 3 and re.fullmatch(r"[0-9a-f]{64}", values[2]):
+        print(*values)
+PY
+)" || die 'could not inspect the selected OAK asset pin'
+oak_source=()
+oak_identity="${lock_values[2]}"
+if [[ -n "$oak_pin" ]]; then
+  read -r oak_tag oak_name oak_sha <<<"$oak_pin"
+  oak_archive="$run_dir/cache/oak-models.tar.gz"
+  python3 "$staging_root/recipe/pib_download_cache.py" --root "$cache_root" fetch \
+    "https://github.com/pib-rocks/pib-backend/releases/download/$oak_tag/$oak_name" "$oak_sha" "$oak_archive"
+  oak_source=("PIB_MODEL_ASSET_URL=file://$oak_archive" "PIB_MODEL_ASSET_SHA256=$oak_sha")
+  oak_identity="$oak_sha"
+fi
+oak_key="$(printf 'oak:%s' "$oak_identity" | sha256sum | awk '{print $1}')"
+python3 "$staging_root/recipe/pib_download_cache.py" --root "$cache_root" tree-run "$oak_key" -- env \
+  "${oak_source[@]}" HOME="$run_dir/home/pib" \
   APP_DIR="$payload_root/home/pib/app" \
   BACKEND_DIR="$backend" \
   FRONTEND_DIR="$cerebra" \
   PIB_MODEL_STORE="$payload_root/home/pib/app/pib-models" \
-  PIB_MODEL_CACHE="$run_dir/cache/oak-models" \
   WHISPER_MODEL_PATH="$payload_root/home/pib/app/data/voice/models/whisper" \
   SUPERTONE_MODEL_PATH="$payload_root/home/pib/app/data/voice/models/supertone" \
   PIB_WHISPER_DOWNLOAD=1 \
   PIB_SUPERTONE_DOWNLOAD=1 \
   bash "$backend/setup/setup-pib.sh" --models
+[[ -z "${oak_archive:-}" ]] || rm -f -- "$oak_archive"
 
-if [[ -n "$whisper_cache_file" && ! -e "$whisper_cache_file" && -s "$whisper_target" ]]; then
-  if [[ "$(stat -c %s -- "$whisper_target")" == "$whisper_size" && "$(sha256sum "$whisper_target" | awk '{print $1}')" == "$whisper_sha" ]]; then
-    exec 8>"$whisper_cache_root/$whisper_sha.lock"
-    flock -x 8
-    if [[ ! -e "$whisper_cache_file" ]]; then
-      cache_temporary="$whisper_cache_file.tmp.$run_id"
-      install -m 0644 -- "$whisper_target" "$cache_temporary"
-      [[ "$(stat -c %s -- "$cache_temporary")" == "$whisper_size" && "$(sha256sum "$cache_temporary" | awk '{print $1}')" == "$whisper_sha" ]] || die 'failed to verify the downloaded Whisper cache entry'
-      mv -- "$cache_temporary" "$whisper_cache_file"
-      echo "WHISPER_CACHE_POPULATED sha256=$whisper_sha size=$whisper_size source=$whisper_target"
-    fi
-    flock -u 8
-    exec 8>&-
-  fi
-fi
 
 current_stage='provision_robot_model_from_selected_backend_release'
 printf 'STAGE_START name=%s time=%s version=%s\n' \
@@ -192,11 +158,49 @@ PY
 robot_model_root="$payload_root/home/pib/app/data/robot-model"
 robot_required=()
 robot_installer="$backend/setup/installation_scripts/install_robot_model.sh"
+# Newer releases pin native bundles separately from the legacy archive.
+robot_pin="$backend/robot_model_version.txt"
+robot_cache_enabled=0
+robot_native_variants=''
+if [[ -f "$robot_pin" ]] && grep -Fq 'PIB_ROBOT_MODEL_URL' "$robot_installer"; then
+  robot_tag="$(sed -n '1p' "$robot_pin" | tr -d '[:space:]')"
+  robot_legacy_sha="$(sed -n '2p' "$robot_pin" | tr -d '[:space:]')"
+  [[ "$robot_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ && "$robot_legacy_sha" =~ ^[0-9a-f]{64}$ ]] \
+    || die 'invalid robot model pin'
+  if grep -Fq 'NATIVE_VARIANTS=' "$robot_installer"; then
+    robot_native_variants="$(sed -n 's/^NATIVE_VARIANTS="\([a-z0-9 ]*\)".*/\1/p' "$robot_installer")"
+    [[ -n "$robot_native_variants" && "$robot_native_variants" != *$'\n'* ]] \
+      || die 'cannot resolve native robot model variants'
+  fi
+  robot_cache_enabled=1
+fi
+
+prepare_robot_source() {
+  local variant="$1" asset sha
+  robot_source=()
+  robot_archive=''
+  ((robot_cache_enabled)) || return 0
+  if [[ " $robot_native_variants " == *" $variant "* && -n "$variant" ]]; then
+    sha="$(awk -F= -v variant="$variant" '$1 == variant {gsub(/[[:space:]]/, "", $2); print $2}' "$robot_pin")"
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "missing or invalid robot model pin for $variant"
+    asset="robot-model-$robot_tag-$variant.zip"
+  else
+    sha="$robot_legacy_sha"
+    asset="robot-model-$robot_tag.zip"
+  fi
+  robot_archive="$run_dir/cache/$asset"
+  python3 "$staging_root/recipe/pib_download_cache.py" --root "$cache_root" fetch \
+    "https://github.com/pib-rocks/pib-3d/releases/download/$robot_tag/$asset" "$sha" "$robot_archive"
+  robot_source=("PIB_ROBOT_MODEL_URL=file://$robot_archive" "PIB_ROBOT_MODEL_SHA256=$sha")
+}
+
 if grep -Fq 'PIB_ROBOT_MODEL_SKIP_DB' "$robot_installer"; then
   for image_variant in "${image_variants[@]}"; do
+    prepare_robot_source "$image_variant"
     env HOME="$run_dir/home/pib" APP_DIR="$payload_root/home/pib/app" \
-      PIB_ROBOT_MODEL_DIR="$robot_model_root" PIB_ROBOT_MODEL_SKIP_DB=1 \
+      "${robot_source[@]}" PIB_ROBOT_MODEL_DIR="$robot_model_root" PIB_ROBOT_MODEL_SKIP_DB=1 \
       PIB_HARDWARE_VARIANT="$image_variant" bash "$robot_installer"
+    [[ -z "$robot_archive" ]] || rm -f -- "$robot_archive"
     if [[ -d "$robot_model_root/$image_variant" ]]; then
       robot_required+=("$robot_model_root/$image_variant/model.json" "$robot_model_root/$image_variant/version.json")
     else
@@ -205,8 +209,10 @@ if grep -Fq 'PIB_ROBOT_MODEL_SKIP_DB' "$robot_installer"; then
   done
 else
   # Older installers provide one shared bundle and have no database-only mode.
+  prepare_robot_source ''
   env HOME="$run_dir/home/pib" APP_DIR="$payload_root/home/pib/app" \
-    PIB_ROBOT_MODEL_DIR="$robot_model_root" bash "$robot_installer"
+    "${robot_source[@]}" PIB_ROBOT_MODEL_DIR="$robot_model_root" bash "$robot_installer"
+  [[ -z "$robot_archive" ]] || rm -f -- "$robot_archive"
   robot_required+=("$robot_model_root/model.json" "$robot_model_root/version.json")
 fi
 

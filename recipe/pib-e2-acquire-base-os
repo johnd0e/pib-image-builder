@@ -147,9 +147,20 @@ current_stage='download_and_verify_compressed_image'
 download_url="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$metadata")"
 expected_download_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("download_sha256") or "")' "$metadata")"
 expected_download_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("download_size_bytes") or 0)' "$metadata")"
+expected_image_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_sha256"])' "$metadata")"
 compressed="$run_dir/inputs/base-os.img.xz"
-curl -fL --retry 3 --retry-delay 2 "$download_url" -o "$compressed.tmp"
-mv -- "$compressed.tmp" "$compressed"
+cache_root="${PIB_E2_CACHE_ROOT:-$staging_root/cache/downloads}"
+if [[ "$expected_download_sha" =~ ^[0-9a-f]{64}$ ]]; then
+  size_args=()
+  if [[ "$expected_download_bytes" =~ ^[1-9][0-9]*$ ]]; then size_args=(--size "$expected_download_bytes"); fi
+  python3 "$staging_root/recipe/pib_download_cache.py" --root "$cache_root" fetch \
+    "$download_url" "$expected_download_sha" "$compressed" "${size_args[@]}"
+else
+  expected_image_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_size_bytes"])' "$metadata")"
+  python3 "$staging_root/recipe/pib_download_cache.py" --root "$cache_root" fetch-image \
+    "$download_url" "$expected_image_sha" "$expected_image_bytes" "$compressed" \
+    --archive-size "$expected_download_bytes"
+fi
 actual_download_sha="$(sha256sum "$compressed" | awk '{print $1}')"
 if [[ -n "$expected_download_sha" ]]; then
   [[ "$actual_download_sha" == "$expected_download_sha" ]] || die 'compressed base image SHA-256 does not match official Imager metadata'
@@ -162,12 +173,12 @@ fi
 
 current_stage='extract_and_verify_base_image'
 image="$run_dir/inputs/base-os.img"
-expected_image_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_sha256"])' "$metadata")"
 expected_image_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_size_bytes"])' "$metadata")"
 xz -T0 -dc "$compressed" >"$image.tmp"
 [[ "$(stat -c %s "$image.tmp")" == "$expected_image_bytes" ]] || die 'extracted base image size does not match official Imager metadata'
 [[ "$(sha256sum "$image.tmp" | awk '{print $1}')" == "$expected_image_sha" ]] || die 'extracted base image SHA-256 does not match official Imager metadata'
 mv -- "$image.tmp" "$image"
+
 
 current_stage='write_base_os_manifest'
 os_list_sha="$os_list_sha" \

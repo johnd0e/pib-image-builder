@@ -1,114 +1,61 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-
-usage() {
-  cat >&2 <<'EOF'
-Usage: sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID [--lock-only]
-
-Refreshes the root-owned PIB CI wrapper, lock validator and health checker,
-then installs the persistent shared-lock rule. It does not modify prepared
-runs, build artifacts, or runner config.
-With --lock-only, repair the shared lock and its persistent rule without
-replacing installed helpers.
-EOF
-}
-die() { printf 'PIB host-helper update refused: %s\n' "$*" >&2; exit 1; }
-
-expected_partuuid=''
-lock_only=false
+[[ "$EUID" -eq 0 ]] || { echo 'Run through sudo.' >&2; exit 1; }
+project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+usage() { echo 'Usage: sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid ID [--lock-only]' >&2; }
+expected='' lock_only=false
 while (($#)); do
   case "$1" in
     --expected-root-partuuid)
       (($# >= 2)) || { usage; exit 2; }
-      expected_partuuid=$2
-      shift 2
-      ;;
+      expected=$2; shift 2 ;;
     --lock-only) lock_only=true; shift ;;
     --help|-h) usage; exit 0 ;;
-    *) usage; die "unknown argument: $1" ;;
+    *) usage; exit 2 ;;
   esac
 done
-
-[[ "$EUID" -eq 0 ]] || die 'run through sudo on the target Linux host'
-[[ "$expected_partuuid" =~ ^[[:xdigit:]]{4,}-[[:xdigit:]-]+$ ]] || { usage; exit 2; }
-[[ "$(uname -m)" == aarch64 ]] || die "expected ARM64 Linux, got $(uname -m)"
-root_source="$(findmnt -nro SOURCE /)"
-[[ "$root_source" == /dev/nvme0n1p2 ]] || die "root is $root_source, expected /dev/nvme0n1p2"
-actual_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
-[[ "$actual_partuuid" == "$expected_partuuid" ]] || die "root PARTUUID is $actual_partuuid, expected $expected_partuuid"
-[[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$actual_partuuid" ]] \
-  || die 'recorded runner PARTUUID does not match the current NVMe root'
-readonly build_lock_file='/run/lock/pib-build-e2-image.lock'
-[[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] \
-  || die 'shared image-build lock is missing; bootstrap the host before refreshing helpers'
-exec 8>"$build_lock_file"
-lock_wait_deadline="$(( $(date +%s) + 600 ))"
-while ! flock -n 8; do
-  now="$(date +%s)"
-  (( now < lock_wait_deadline )) || die 'timed out waiting for the active build before refreshing host helpers'
-  printf 'HOST_HELPER_UPDATE_WAIT active_build=YES remaining_seconds=%s\n' "$((lock_wait_deadline-now))"
-  sleep 15
-done
-lock_identity="$(stat -Lc '%d:%i' /proc/$$/fd/8)"
-[[ "$(stat -c '%d:%i' "$build_lock_file")" == "$lock_identity" ]] \
-  || die 'shared image-build lock inode changed while acquiring it'
-
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-declare -A helpers=(
-  [pib-e2-ci-runner-privileged]="$repo_root/recipe/pib-e2-ci-runner-privileged"
-  [pib-e2-validate-build-lock]="$repo_root/recipe/pib-e2-validate-build-lock"
-  [pib-e2-check-runner]="$repo_root/recipe/pib-e2-check-runner"
-  [pib-e2-cleanup-failed-build-raw]="$repo_root/scripts/cleanup-failed-build-raw.sh"
-)
-readonly lock_rule_source="$repo_root/recipe/pib-e2-build-lock.conf"
-readonly lock_rule_target='/etc/tmpfiles.d/pib-e2-build-lock.conf'
-getent group pib >/dev/null || die 'pib group required for shared E2 lock access does not exist'
-temporary=''
-cleanup_temporary() {
-  [[ -z "$temporary" ]] || rm -f -- "$temporary"
+[[ "$expected" =~ ^[[:xdigit:]]{4,}-[[:xdigit:]-]+$ ]] || { usage; exit 2; }
+settings="$project/scripts/host-settings.py"
+device="$(python3 "$settings" get root_device)"
+recorded="$(python3 "$settings" get root_partuuid)"
+[[ "$(findmnt -nro SOURCE /)" == "$device" && "$expected" == "$recorded" ]] \
+  || { echo 'Host identity does not match the requested update.' >&2; exit 1; }
+[[ "$(lsblk -nro PARTUUID "$device" | head -n 1)" == "$expected" ]] \
+  || { echo 'Root PARTUUID does not match.' >&2; exit 1; }
+python3 "$settings" check-storage
+temporary="$(mktemp -d)"
+selector_tmp=''
+cleanup() {
+  [[ -z "$selector_tmp" ]] || rm -f -- "$selector_tmp"
+  rm -rf -- "$temporary"
 }
-trap cleanup_temporary EXIT
+trap cleanup EXIT
+mkdir -p "$temporary/tree/scripts" "$temporary/tree/recipe"
+python3 "$project/scripts/host-settings.py" render-tree "$project/recipe" "$temporary/tree/recipe"
+python3 "$project/scripts/host-settings.py" render-file \
+  "$project/scripts/update-pib-e2-host-helpers-install.sh" "$temporary/tree/scripts/update-pib-e2-host-helpers.sh"
+python3 "$project/scripts/host-settings.py" render-file \
+  "$project/scripts/cleanup-failed-build-raw.sh" "$temporary/tree/scripts/cleanup-failed-build-raw.sh"
 if [[ "$lock_only" != true ]]; then
-for name in "${!helpers[@]}"; do
-  source=${helpers[$name]}
-  destination="/usr/local/sbin/$name"
-  [[ -f "$source" && ! -L "$source" && -r "$source" ]] || die "source helper is missing or unsafe: $source"
-  bash -n "$source" || die "shell syntax check failed: $source"
-  if [[ -e "$destination" ]]; then
-    [[ -f "$destination" && ! -L "$destination" ]] || die "installed helper is not a regular file: $destination"
-    [[ "$(stat -c '%U:%G:%a' "$destination")" == root:root:755 ]] || die "installed helper ownership or mode is unsafe: $destination"
+  selector=/usr/local/libexec/pib-e2-trusted-recipe
+  source="$project/scripts/install-trusted-recipe.py"
+  [[ -f "$source" && ! -L "$source" ]] || { echo 'Unsafe selector source.' >&2; exit 1; }
+  [[ -d /usr/local/libexec && ! -L /usr/local/libexec && "$(stat -c '%U:%G:%a' /usr/local/libexec)" == root:root:755 ]] \
+    || { echo 'Unsafe selector installation directory.' >&2; exit 1; }
+  if [[ -e "$selector" || -L "$selector" ]]; then
+    [[ -f "$selector" && ! -L "$selector" && "$(stat -c '%U:%G:%a' "$selector")" == root:root:755 ]] \
+      || { echo 'Unsafe installed selector.' >&2; exit 1; }
   fi
-done
+  python3 -c 'import sys; p=sys.argv[1]; compile(open(p, encoding="utf-8").read(), p, "exec")' "$source"
+  selector_tmp="$(mktemp /usr/local/libexec/.pib-e2-trusted-recipe.XXXXXX)"
+  install -o root -g root -m 0755 "$source" "$selector_tmp"
+  cmp -s -- "$source" "$selector_tmp" || { echo 'Selector copy changed.' >&2; exit 1; }
+  mv -fT -- "$selector_tmp" "$selector"
+  selector_tmp=''
+  "$selector" install "$temporary/tree/recipe" >/dev/null
 fi
-[[ -f "$lock_rule_source" && ! -L "$lock_rule_source" && -r "$lock_rule_source" ]] \
-  || die "shared build-lock tmpfiles rule is missing or unsafe: $lock_rule_source"
-if [[ -e "$lock_rule_target" || -L "$lock_rule_target" ]]; then
-  [[ -f "$lock_rule_target" && ! -L "$lock_rule_target" ]] || die "installed tmpfiles rule is not a regular file: $lock_rule_target"
+if [[ "$lock_only" == true ]]; then
+  bash "$temporary/tree/scripts/update-pib-e2-host-helpers.sh" --expected-root-partuuid "$expected" --lock-only
+else
+  bash "$temporary/tree/scripts/update-pib-e2-host-helpers.sh" --expected-root-partuuid "$expected"
 fi
-if [[ "$lock_only" != true ]]; then
-for name in "${!helpers[@]}"; do
-  source=${helpers[$name]}
-  destination="/usr/local/sbin/$name"
-  temporary="$(mktemp "/usr/local/sbin/.${name}.XXXXXX")"
-  install -o root -g root -m 0755 "$source" "$temporary"
-  if ! cmp -s "$source" "$temporary"; then die "staged helper does not match source: $name"; fi
-  bash -n "$temporary"
-  mv -f -- "$temporary" "$destination"
-  temporary=''
-  printf 'HOST_HELPER_UPDATED name=%s sha256=%s\n' "$name" "$(sha256sum "$destination" | awk '{print $1}')"
-done
-fi
-temporary="$(mktemp '/etc/tmpfiles.d/.pib-e2-build-lock.XXXXXX')"
-install -o root -g root -m 0644 "$lock_rule_source" "$temporary"
-cmp -s "$lock_rule_source" "$temporary" || die 'staged lock rule does not match source'
-mv -f -- "$temporary" "$lock_rule_target"
-temporary=''
-systemd-tmpfiles --create "$lock_rule_target"
-[[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] || die 'systemd-tmpfiles did not create the shared E2 lock'
-[[ "$(stat -c '%d:%i' "$build_lock_file")" == "$lock_identity" ]] \
-  || die 'shared image-build lock inode changed during update'
-chown root:pib "$build_lock_file"
-chmod 0660 "$build_lock_file"
-[[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == root:pib:660 ]] || die 'shared E2 lock has unexpected ownership or mode'
-printf 'HOST_HELPER_UPDATED name=pib-e2-build-lock.conf sha256=%s\n' "$(sha256sum "$lock_rule_target" | awk '{print $1}')"
-printf 'PIB_HOST_HELPERS_UPDATE=PASS root=%s partuuid=%s\n' "$root_source" "$actual_partuuid"

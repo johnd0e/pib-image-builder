@@ -3,7 +3,9 @@ set -Eeuo pipefail
 [[ $# == 3 && $1 =~ ^[0-9]+$ && $2 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || exit 2
 id=$1 version=$2 variant=$3
 case "$variant" in all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) exit 2 ;; esac
-directory=/home/pib/e2-stage/ci-prepare
+script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+stage_root="${PIB_E2_STAGE_ROOT:-$(python3 "$script_dir/host-settings.py" get stage_root)}"
+directory="$stage_root/ci-prepare"
 log="$directory/$id.log"
 status="$directory/$id.exit"
 unit="pib-e2-prepare-gh-$id.service"

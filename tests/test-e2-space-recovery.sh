@@ -2,7 +2,8 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-planner="$repo_root/scripts/recover-build-host-space.sh"
+launcher="$repo_root/scripts/recover-build-host-space.sh"
+planner="$repo_root/scripts/recover-build-host-space-install.sh"
 cleanup="$repo_root/scripts/cleanup-failed-build-raw.sh"
 [[ -s "$planner" && -s "$cleanup" ]] || { echo 'Missing E2 space-recovery scripts.' >&2; exit 1; }
 
@@ -26,7 +27,8 @@ if grep -Eq '(/var/lib/pib-image-build/e1|/var/lib/docker|/var/lib/containerd)' 
   exit 1
 fi
 
-help_output="$(bash "$planner" --help)"
+grep -Fq 'render-file' "$launcher"
+help_output="$(bash "$launcher" --help)"
 grep -Fq -- '--target-free-bytes BYTES' <<<"$help_output"
 grep -Fq -- '--delete-legacy-e2-images' <<<"$help_output"
 

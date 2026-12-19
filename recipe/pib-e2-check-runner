@@ -60,7 +60,7 @@ else
   check 'PiShrink v26.03.16' FAIL
 fi
 
-for tool in git curl python3 docker tmux systemctl systemd-run flock losetup fuser kpartx parted e2fsck resize2fs zstd rsync; do
+for tool in git curl python3 docker tmux systemctl systemd-run flock losetup sfdisk units fuser kpartx parted e2fsck resize2fs zstd rsync; do
   if command -v "$tool" >/dev/null 2>&1; then check "Tool $tool" PASS; else check "Tool $tool" FAIL; fi
 done
 if docker info >/dev/null 2>&1; then check 'Docker daemon access' PASS; else check 'Docker daemon access' FAIL; fi
