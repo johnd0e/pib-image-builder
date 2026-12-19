@@ -1,0 +1,103 @@
+# Portable builder and shared download cache
+
+## Goal
+
+Remove dependencies on a predefined host account and reuse verified downloads across builds. Preserve the target image's PIB account and existing immutable run contracts.
+
+## 1. Discover and resolve host settings
+
+- Inventory host-specific assumptions in bootstrap, recipe scripts, privilege wrappers, systemd, sudoers, workflows, skills and tests. Separate host paths from paths inside the target image.
+- Infer the build account from the user invoking bootstrap through sudo, and resolve its primary group and home through the system account database. Support an explicit account override for root or service-driven bootstrap. Validate that the selected account exists and is non-root.
+- Choose sensible defaults for the staging and cache directories, and allow overrides for storage mounted elsewhere. Discover the backing filesystem and validate capacity and required filesystem capabilities. Keep explicit identity checks for destructive operations.
+- Persist only resolved settings needed by subsequent services and privileged commands. Use a root-owned, non-user-writable location for privileged settings, validate paths and reject unsafe ownership or symlinks. Do not execute user-controlled configuration as root.
+- Make the target image's SSH public key an explicit input when required. Never copy private keys or silently import the host operator's authorized keys.
+
+## 2. Port provisioning and runtime
+
+- Add a read-only host preflight with actionable capability and storage checks.
+- Pass resolved host settings through preparation, build, inspection, publication, recovery and cleanup. Generate systemd units, sudoers and tmpfiles rules for the selected account and paths, retaining narrow privilege boundaries.
+- Replace fixed device names and partition UUIDs with validated host identity where appropriate. Retain ARM64 and other build capability requirements until additional platforms are proven. Evaluate x86-64 emulation separately.
+- Document migration of the existing host, including preservation of runs, publication state and lock semantics. Keep lock acquisition order consistent.
+- Update both builder skills, operator guides and workflow assumptions. Verify that no target-image path is accidentally rewritten.
+
+## 3. Shared download cache
+
+- Add a host-wide cache outside immutable run directories. Use content-addressed SHA-256 objects, metadata, per-object locks and partial downloads. Allow the cache root to be selected during host setup.
+- Implement lookup, verification, resumable transfer where supported, atomic publication and explicit last-used timestamps. Serialize concurrent downloads of the same object.
+- Start with the base OS archive and GHCR blobs, then integrate pinned model assets and other downloads. Existing Whisper caching is a migration starting point.
+- Use upstream hashes or OCI digests when available. For mutable URLs or missing hashes, record provenance and observed hashes and apply an explicit freshness policy. Do not assume a URL is immutable.
+- Keep immutable runs self-contained using verified copies or safe hard links. Avoid modifying linked cache objects. Preserve frozen locks and the ability to resume or fork after cache eviction.
+- Record cache hits, misses, transferred bytes and verification failures. Preserve offline use of prepared inputs.
+
+## 4. Cache cleanup
+
+- Provide inspection and a simple clear operation for eligible cache entries, with a dry run by default and explicit application.
+- Add age-based pruning, a maximum cache size and a target free-space policy. Evict least recently used eligible entries first. Handle stale partial downloads separately.
+- Coordinate eviction with downloads and active readers using locks or leases. Never delete run directories, published images, release markers or logs. Reject symlinks and paths outside the cache root.
+- Report selected entries, skipped entries and estimated versus actual reclaimed space. Account for hard links and filesystem allocation.
+- Keep automatic cleanup opt-in with configurable limits. Run it before downloads only when safe, and report when the target cannot be reached.
+
+## 5. Verification
+
+- Test bootstrap with a non-pib account, non-default paths, invalid settings and unsafe permissions. Confirm target-image account paths remain unchanged.
+- Test cache hits, corruption, interrupted downloads, concurrent requests, freshness policy and offline prepared-run reuse.
+- Test dry-run and applied pruning by age, size and free space, including active readers, hard links and attempts to escape the cache root.
+- Run the canonical repository checks and record results. Validate provisioning on a disposable compatible Linux host, then compare cold and warm builds. Physical boot acceptance remains a separate operator-authorized test.
+
+## Delivery order
+
+1. Inventory and host-settings contract.
+2. Portable bootstrap and runtime integration.
+3. Shared cache with base OS and OCI integration.
+4. Remaining asset integrations and cleanup policies.
+5. Documentation, skills, migration checks and clean-host acceptance.
+
+## Acceptance criteria
+
+- Provisioning succeeds without a pre-existing host account named pib.
+- Host settings are discovered by default and can be overridden when necessary.
+- Repeated builds reuse verified downloads; concurrent builds do not fetch the same object twice.
+- Cleanup preserves active operations, immutable runs and published artifacts.
+- Existing hosts have a documented migration path and all applicable checks pass.
+
+## Implementation details
+
+### Host settings contract
+
+Proposed bootstrap interface: `bootstrap-pib-e2-host.sh --expected-root-partuuid ID [--user NAME] [--stage-root PATH] [--cache-root PATH] [--authorized-keys FILE]`. Resolve the account with `getent passwd` and `id`; prefer an explicit user, then the validated sudo caller. Fail with an actionable message for direct root invocation without a selected account. Derive defaults from the resolved home, keeping the existing stage location for an existing pib installation.
+
+Store a versioned, root-owned settings document under /etc/pib-image-builder. Use a strict parser with an allowlist of keys and absolute paths; never source it as shell code. Validate parent ownership and permissions before privileged use. Treat the build account as trusted to submit builds, but never execute its writable files as root. Audit existing wrapper execution of staged recipes before allowing configurable paths; move privileged executable code into root-owned installation paths or drop privileges before executing user-owned code.
+
+Update scripts/bootstrap-pib-e2-host.sh, recipe/pib-e2-bootstrap-runner, scripts/update-pib-e2-host-helpers.sh, recipe/pib-e2-ci-runner-privileged, the sudoers template, tmpfiles rules and the HTTP service together. Render and validate units and sudoers with systemd-analyze verify and visudo -c before installing. Preserve the existing wrapper allowlist and shared lock ownership semantics.
+
+### Runtime and workflow
+
+Replace host-only paths in prepare-run.sh, ci-prepare.sh, build-image.sh, inspect-build-host.sh, cleanup-failed-build-raw.sh and recover-build-host-space.sh. Audit recipe acquisition, run/fork/build helpers, build-lock validation, publication and manifest generation. Keep /home/pib paths that describe the target image unchanged. Separate the image authorized_keys input from host identity.
+
+Replace hardcoded workflow paths with a host-side unprivileged discovery command or an allowlisted wrapper response. Do not expose arbitrary environment overrides to the privileged wrapper. Preserve recipe-stage then build-lock ordering, systemd worker status and immutable run IDs. Update both skills and host setup documentation with examples for a non-pib account.
+
+### Cache API and lifecycle
+
+Introduce a single cache helper with fetch, inspect and prune operations. Proposed commands are `pib-cache inspect`, `pib-cache prune --older-than 30d --dry-run`, `pib-cache prune --max-size 50G --apply`, and `pib-cache clear --dry-run`. These limits are examples; automatic pruning is disabled until configured.
+
+Use objects/sha256 for immutable content, metadata for provenance and last use, and separate locks and partial files. Use per-key exclusive locks for download and publication; readers hold a compatible lock until the object has been linked or copied. Pruning must acquire the same lock without waiting and recheck eligibility after acquisition. Never unlink lock files while they may be in use. Publish by atomic rename on the same filesystem. Verify content before reuse and reject unsafe file types.
+
+Integrate recipe/pib-e2-acquire-base-os first. If upstream omits a compressed digest, validate extracted identity against official metadata and record the observed compressed digest with its provenance; define revalidation before reuse. Adapt recipe/pib-e2-fetch-ghcr-image.py and acquire-containers to retain verified blobs across successful imports. Reuse the existing Whisper content-addressed entries through a guarded migration. Audit upstream model installers before redirecting their caches; unsupported installers remain isolated until their integrity contract is understood.
+
+Prune by explicit last-use metadata rather than filesystem atime. Select eligible oldest entries until the requested limit is met. Distinguish logical bytes from blocks actually reclaimed, especially for hard-linked run inputs. Skip unknown files and active partial transfers. Restrict deletion to validated cache descendants, without following symlinks. Report unmet space targets without deleting runs.
+
+### Migration and rollback
+
+1. Inspect the existing host and record account, filesystem identity, run roots, published catalog, installed helper hashes and active locks.
+2. Generate settings in preview mode. Install root-owned helpers and service definitions only after validating their paths and policy.
+3. Leave existing run contents and publication references in place by default. Import verified cache objects without modifying source files.
+4. Stop or drain active workers before switching paths or lock identities. Verify the health check and read-only inspection, then resume scheduling.
+5. Keep the prior helper versions and settings for rollback. Roll back configuration and services only after confirming no active workers reference the new paths.
+
+### Test matrix and release gates
+
+- Add fixtures for account discovery, explicit override, missing sudo caller, root account rejection, paths with spaces, unsafe permissions and symlink substitution.
+- Extend privilege-wrapper, self-healing host, publication, workflow dispatch and space recovery tests. Verify the wrapper cannot be redirected by environment variables.
+- Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, missing digest freshness and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
+- Exercise a non-default host account on a disposable compatible ARM64 Linux host. Compare cold and warm runs with identical pinned inputs and verify manifests and offline reuse after cache eviction.
+- Run all tests/test-e2-*.sh, tests/test-workflow-dispatch.sh and tests/test-ghcr-docker-load.py. Record exact outcomes and separate static checks from physical boot acceptance.

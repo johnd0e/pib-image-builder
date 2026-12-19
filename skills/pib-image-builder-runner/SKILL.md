@@ -9,7 +9,8 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 
 1. Identify the target repository, machine, runner account, current registration, runner directory, service unit, architecture and build-storage root.
 2. Distinguish **adding a second runner** from **moving an existing runner**. For a second runner, use `scripts/register-runner.sh` in a new directory. Do not stop or replace the existing service. For a move, use `scripts/transfer-runner.sh` only after the operator has confirmed the exact old and new repository/name.
-3. Confirm the host meets [`docs/host-setup.md`](../../docs/host-setup.md). A runner binary can register successfully on a machine that cannot build images.
+3. Read the root-owned `/etc/pib-image-builder/host.json` through `scripts/host-settings.py show` and verify the configured account and storage. Use [portable host setup](../../docs/portable-builder.md) for bootstrap and migration. Supply image public keys explicitly.
+4. Confirm the host meets [`docs/host-setup.md`](../../docs/host-setup.md). A runner binary can register successfully on a machine that cannot build images.
 
 ## Interactive operation
 
@@ -24,7 +25,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 
 - Release builds are triggered by pushing a stable `vX.Y.Z` tag. The current release selection builds `pib5edu`; manual dispatch may select any prepared variant or `all`.
 - Confirm the immutable prepared run version matches the release tag. The self-hosted job must run only on a trusted tag/release or an authorized manual dispatch; never route untrusted pull requests to this host.
-- To prepare inputs manually in advance on the compatible build host, run `bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib5edu` as user `pib`; use its `resume`, `fork`, and `build` commands for the corresponding immutable-run operations. If the release workflow should reuse that prebuilt run, mark it with `pib-e2-mark-release-ready RUN_ID` before publishing the GitHub Release. When the workflow prepares and builds the release itself, it writes the marker automatically after a successful build.
+- To prepare inputs manually in advance on the compatible build host, run `bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib5edu` as the configured build account; use its `resume`, `fork`, and `build` commands for the corresponding immutable-run operations. If the release workflow should reuse that prebuilt run, mark it with `pib-e2-mark-release-ready RUN_ID` before publishing the GitHub Release. When the workflow prepares and builds the release itself, it writes the marker automatically after a successful build.
 - Verify the build/preflight pass, the manifest's direct LAN download URL, filename/size/SHA-256 and source commits, and the uploaded release asset.
 - For older candidate provenance without extracted-image SHA-256/size fields, manifest creation streams the compressed image through `zstd` and calculates those fields; verify its `RAW_IDENTITY_RECONSTRUCT_PASS` log line.
 - The workflow uploads one `.rpi-imager-manifest` asset (JSON content) and never patches the release title or body. Confirm the existing release description is unchanged.
@@ -38,3 +39,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 ## Failure handling
 
 On failure, read the preserved terminal/log and systemd journal before retrying. Do not start a duplicate build or create a duplicate runner registration while the prior operation is active. For a broken service, diagnose systemd first; do not remove the GitHub registration as a generic repair.
+
+## Shared cache
+
+Inspect with `bash scripts/pib-cache.sh inspect`. Preview eviction with `bash scripts/pib-cache.sh prune --older-than-days 30` and add `--apply` after reviewing. Cache cleanup preserves immutable runs and published images. Automatic limits are opt-in during bootstrap.
