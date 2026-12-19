@@ -4,6 +4,7 @@
 import hashlib
 import http.client
 import json
+import os
 import re
 import socket
 import subprocess
@@ -14,6 +15,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pib_download_cache import Cache
 
 ACCEPT = ", ".join((
     "application/vnd.oci.image.index.v1+json",
@@ -59,17 +63,20 @@ def file_digest(path):
     return "sha256:" + digest.hexdigest()
 
 
-def fetch_blob(base, descriptor, headers, cache):
+def fetch_blob(base, descriptor, headers, cache, partial_path=None):
     digest = checked_digest(descriptor["digest"])
     size = descriptor["size"]
     if not isinstance(size, int) or size <= 0:
         raise ValueError("invalid blob size")
     path = cache / digest.split(":")[1]
     if path.exists() and path.stat().st_size == size and file_digest(path) == digest:
+        print(f"OCI_BLOB_CACHE_HIT digest={digest} transferred_bytes=0", file=sys.stderr, flush=True)
         return path
+    print(f"OCI_BLOB_CACHE_MISS digest={digest}", file=sys.stderr, flush=True)
+    transferred = 0
     if path.exists() and path.stat().st_size >= size:
         path.unlink()
-    partial = path.with_suffix(".partial")
+    partial = partial_path or path.with_suffix(".partial")
     for attempt in range(1, 7):
         try:
             offset = partial.stat().st_size if partial.exists() else 0
@@ -93,6 +100,7 @@ def fetch_blob(base, descriptor, headers, cache):
                 with partial.open("ab" if offset else "wb") as stream:
                     while chunk := response.read(1024 * 1024):
                         stream.write(chunk)
+                        transferred += len(chunk)
                         if stream.tell() > size:
                             raise ValueError("blob exceeds declared size")
             if partial.stat().st_size != size:
@@ -101,7 +109,7 @@ def fetch_blob(base, descriptor, headers, cache):
                 partial.unlink(missing_ok=True)
                 raise ValueError("blob SHA-256 mismatch")
             partial.replace(path)
-            print(f"OCI_BLOB_VERIFIED digest={digest} bytes={size}", file=sys.stderr, flush=True)
+            print(f"OCI_BLOB_VERIFIED digest={digest} bytes={size} transferred_bytes={transferred}", file=sys.stderr, flush=True)
             return path
         except (OSError, ValueError, http.client.HTTPException, urllib.error.URLError) as error:
             print(f"OCI_BLOB_RETRY digest={digest} attempt={attempt} error={type(error).__name__}", file=sys.stderr, flush=True)
@@ -167,7 +175,31 @@ def main():
         manifest_bytes, image = index_bytes, index
     config = image["config"]
     blobs = [config, *image["layers"]]
-    paths = [(checked_digest(item["digest"]), fetch_blob(base, item, authenticated_headers, cache)) for item in blobs]
+    shared_root = os.environ.get("PIB_E2_CACHE_ROOT")
+    paths = []
+    for item in blobs:
+        digest = checked_digest(item["digest"])
+        if shared_root:
+            shared = Cache(shared_root)
+            key = digest.split(":")[1]
+            # Materialize a run-local link while holding the same lock used by pruning.
+            with shared.lock(key):
+                path = fetch_blob(base, item, authenticated_headers, shared.objects, shared.partial / key)
+                shared.record(key, base, path.stat().st_size)
+                local = cache / key
+                if local.exists():
+                    local.unlink()
+                try:
+                    os.link(path, local)
+                except OSError as error:
+                    import errno
+                    import shutil
+                    if error.errno != errno.EXDEV:
+                        raise
+                    shutil.copyfile(path, local)
+        else:
+            local = fetch_blob(base, item, authenticated_headers, cache)
+        paths.append((digest, local))
     configuration = json.loads(paths[0][1].read_bytes())
     if (configuration.get("os"), configuration.get("architecture")) != ("linux", "arm64"):
         raise ValueError("image config is not linux/arm64")

@@ -63,6 +63,49 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), data)
             self.assertFalse(partial.exists())
 
+    @unittest.skipUnless(__import__("os").name == "posix", "shared cache requires flock")
+    def test_shared_blobs_survive_import(self):
+        import os
+        config = json.dumps({"os": "linux", "architecture": "arm64"}).encode()
+        layer = b"shared-layer"
+        descriptor = lambda data: {"digest": ghcr.digest_bytes(data), "size": len(data)}
+        manifest = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                               "config": descriptor(config), "layers": [descriptor(layer)]}).encode()
+        index = json.dumps({"schemaVersion": 2, "manifests": [
+            dict(descriptor(manifest), platform={"os": "linux", "architecture": "arm64"})
+        ]}).encode()
+        downloads = []
+
+        def request(url, headers=None):
+            if "/token?" in url:
+                return Response(b'{"token":"fixture"}')
+            if url.endswith("/manifests/v1"):
+                return Response(index)
+            if url.endswith("/manifests/" + ghcr.digest_bytes(manifest)):
+                return Response(manifest)
+            for data in (config, layer):
+                if url.endswith("/blobs/" + ghcr.digest_bytes(data)):
+                    downloads.append(data)
+                    return Response(data)
+            raise AssertionError(url)
+
+        original_dns = socket.getaddrinfo
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            try:
+                with patch.dict(os.environ, {"PIB_E2_CACHE_ROOT": str(root / "shared")}), \
+                     patch.object(ghcr, "open_url", side_effect=request), \
+                     patch.object(ghcr.subprocess, "Popen", side_effect=lambda *a, **k: FakeDocker()), \
+                     patch.object(sys, "argv", ["helper", "ghcr.io/test/image:v1", str(root / "run")]):
+                    ghcr.main()
+                    ghcr.main()
+                self.assertEqual(downloads, [config, layer])
+                for data in (config, layer):
+                    key = ghcr.digest_bytes(data).split(":")[1]
+                    self.assertEqual((root / "shared/objects/sha256" / key).read_bytes(), data)
+            finally:
+                socket.getaddrinfo = original_dns
+
     def test_oci_stream_contains_verified_arm64_image(self):
         config = json.dumps({"os": "linux", "architecture": "arm64"}).encode()
         layer = b"compressed-layer"
