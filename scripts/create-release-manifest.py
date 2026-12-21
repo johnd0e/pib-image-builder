@@ -116,10 +116,6 @@ def main() -> None:
     if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc:
         fail("PIB_E2_IMAGER_BASE_URL must be an absolute HTTP(S) URL")
 
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    run_url = (os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
-               + "/" + repository + "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", ""))
-    source_commits = {name: source.get("commit", "unknown") for name, source in lock.get("sources", {}).items()}
     items = []
     device_definitions = {}
     for variant in variants:
@@ -169,16 +165,11 @@ def main() -> None:
         except (ValueError, KeyError) as error:
             fail(f"build provenance has no valid completion date for {variant}: {error}")
         download_url = f"{imager_base_url}/v/{run_id}/{quote(image.name, safe='')}"
-        description = (
-            f"Prepared PIB system for {model_name}. Raspberry Pi Imager 2.x can apply supported first-boot settings "
-            "such as network, hostname, SSH and locale. Leave Imager username and password blank to keep the existing pib account. "
-            f"Build: {run_id}; workflow: {run_url}; preflight: PASS; source commits: "
-            + ", ".join(f"{name}={commit}" for name, commit in sorted(source_commits.items()))
-            + f"; compressed image SHA-256: {actual_sha}."
-        )
+        description = "Configure network and SSH in Imager. Leave username and password blank."
         items.append({
             "name": f"PIB — {model_name} — {version}",
             "description": description,
+            "pib_preflight": "PASS",
             "icon": icon,
             "url": download_url,
             "extract_size": raw_size,
@@ -199,7 +190,8 @@ def main() -> None:
             "architecture": "armv8",
         })
 
-    output = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"pib-images-{run_id}.rpi-imager-manifest"
+    prefix = variants[0] if len(variants) == 1 else "pib-multi"
+    output = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"{prefix}-{version}.rpi-imager-manifest"
     document = {
         "imager": {
             "url": "https://www.raspberrypi.com/software/",
@@ -213,6 +205,7 @@ def main() -> None:
         try:
             with Path(github_output).open("a", encoding="utf-8") as stream:
                 stream.write(f"software_version={version}\n")
+                stream.write(f"manifest_path={output}\n")
         except OSError as error:
             fail(f"could not write workflow output: {error}")
     print(f"PIB_RELEASE_MANIFEST={output}")

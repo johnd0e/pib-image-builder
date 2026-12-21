@@ -14,3 +14,16 @@ Acceptance criteria
 - Unsupported component policies are rejected until an explicit adapter is required.
 - Missing or conflicting discovery evidence fails before expensive downloads.
 - Tests cover supported and unknown states, including the final image preflight.
+
+## Reuse the first-boot progress display
+
+When another long-running operation needs on-device feedback, reuse the
+first-boot display mechanism for updates, recovery or container imports.
+Give each operation its own log and readiness/failure status. Keep the
+display closed during normal startup and close it after successful completion.
+
+Acceptance criteria
+
+- The selected operation opens the display and reports its actual progress.
+- Failures remain visible until acknowledged.
+- First-boot behavior continues to work.

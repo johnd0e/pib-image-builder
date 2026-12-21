@@ -23,9 +23,10 @@ Verify both local services and GitHub's repository runner list. A green local se
 
 ## CI input preparation and recovery
 
-The preparation worker runs as `pib` in a bounded systemd transient unit
+The preparation worker runs as the configured build account in a bounded systemd transient unit
 named `pib-e2-prepare-gh-<GitHub run ID>.service`. Its log and exit marker
-are stored under `/home/pib/e2-stage/ci-prepare/`. The Actions job follows
+are stored under `ci-prepare/` in the configured stage directory. Locate that
+stage with `python3 scripts/host-settings.py get stage_root` from the checkout. The Actions job follows
 the log and checks the exit marker. The worker can continue if the Actions
 connection is lost. After GitHub marks the job abandoned, rerun the failed
 jobs of the **same** workflow run to attach to that worker or read its result.
@@ -37,3 +38,24 @@ runtime limit. If the worker failed or its exit marker is missing after the
 unit stopped, inspect the log and resolve the cause before starting a new
 dispatch. Do not remove active worker files. Preparation logs are retained
 for diagnosis and can be reviewed during host storage maintenance.
+
+
+## Direct worker progress and recovery
+
+Use `bash scripts/build-image.sh RUN_ID VARIANT` as the build account to
+start or follow the systemd worker. For a read-only check, use:
+
+```bash
+runner=/usr/local/sbin/pib-e2-ci-runner-privileged
+sudo -n "$runner" status RUN_ID VARIANT
+sudo -n "$runner" tail RUN_ID
+```
+
+The matrix log is under `data_root/logs/RUN_ID/matrix.log`. Check the matrix
+and variant statuses for `result=PASS` and the variant for `preflight=PASS`.
+The worker logs `E2_RESOURCE_USAGE` for capacity diagnostics. If a build
+fails, read the first error in the log and resolve the cause. An interrupted
+preparation can be resumed with `bash scripts/prepare-run.sh resume RUN_ID`.
+After a recipe fix, have an administrator install its trusted snapshot and
+run `bash scripts/prepare-run.sh fork RUN_ID` as the build account. Build the
+new run ID. The fork reuses locked inputs and freezes the current recipe.

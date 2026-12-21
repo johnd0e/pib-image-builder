@@ -70,7 +70,8 @@ def main() -> None:
         or item["extract_size"] <= 0
         or not isinstance(item.get("name"), str)
         or not isinstance(item.get("description"), str)
-        or "preflight: PASS" not in item["description"]
+        or not item["description"].strip()
+        or item.get("pib_preflight") != "PASS"
         for item in images
     ):
         fail("manifest has no verified Raspberry Pi Imager image entries")
@@ -101,9 +102,10 @@ def main() -> None:
     if release.get("tag_name") != tag or not release.get("upload_url"):
         fail("GitHub release response does not match the requested tag or lacks an asset upload URL")
 
-    run_id = os.environ.get("GITHUB_RUN_ID", "unknown")
-    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
-    name = f"pib-images-{tag}-run-{run_id}-attempt-{attempt}.rpi-imager-manifest"
+    prefixes = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum", "pib-multi"}
+    if path.name not in {f"{prefix}-{tag}.rpi-imager-manifest" for prefix in prefixes}:
+        fail("manifest filename must contain the variant and release version")
+    name = path.name
     upload_base = release["upload_url"].split("{", 1)[0]
     upload_url = f"{upload_base}?{urllib.parse.urlencode({'name': name})}"
     status, asset = request("POST", upload_url, token, data=content, content_type="application/octet-stream")

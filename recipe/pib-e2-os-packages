@@ -13,7 +13,7 @@ apt_diag=/usr/local/sbin/pib-e2-apt-diagnostics
 "$apt_diag" run os-base-packages apt-get install -y --no-install-recommends ca-certificates curl gnupg git openssh-server \
   python3 python3-pip python3-venv python3-yaml locales raspi-config tzdata userconf-pi \
   sudo openssl \
-  chromium zstd xz-utils unzip sqlitebrowser nftables udev jq avahi-daemon
+  chromium xdg-utils lxterminal zstd xz-utils unzip sqlitebrowser nftables udev jq avahi-daemon
 
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc

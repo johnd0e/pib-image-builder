@@ -67,3 +67,35 @@ Both compressed image and manifest checksums were verified:
 
 See [disposable host acceptance](portable-builder-acceptance.md) for the procedure.
 No production runner registration or published image was changed.
+
+
+## Dedicated direct ARM64 host validation
+
+The dedicated ARM64 host had 8 GiB RAM and 122 GiB free before migration.
+The guarded migration backed up the installed helpers and installed the pinned
+root-owned PiShrink. The first direct build stopped because `mimeapps.list` was
+missing. The first retry stopped because the image home was not searchable by
+the build-time `pib` process. The recipe now sets home permissions early and
+writes the XDG handler as root with the correct owner. The guarded cleanup
+helper also accepts a failed PIMOD raw when the terminal log proves failure
+and no candidate or active loop exists.
+
+The corrected ADVANCED v0.7.23 build
+`20261221T152624Z-v0.7.23-126331` passed the locked matrix and preflight.
+The independent warm build `20261221T154813Z-v0.7.23-142655` also passed.
+Both compressed images and provenance manifests passed SHA-256 verification.
+The cold image SHA-256 was
+`099b98f5f44ed76316e407a644c9de5912b0e1ca15ec4d74c071f6273b9d9fc8`.
+The warm image SHA-256 was
+`de6828e243dde4c42b92025bb42438dae329535717c780a9b200ee5a76d494b1`.
+
+Cold preparation recorded 45 cache hits, 215 misses and 5,249,024,365
+transferred bytes. Warm preparation recorded 260 hits, zero misses and zero
+transferred bytes. These figures cover the shared download cache; other network
+traffic during image construction is excluded. Source, base OS, OCI manifest,
+recipe and asset file identities matched. Run-specific metadata and compressed
+image hashes differ.
+
+The minimum sampled host `MemAvailable` during the warm build was 6,002,320 KiB
+across 110 samples. The worker's cgroup memory peak was unavailable. Physical
+robot boot acceptance remains pending.

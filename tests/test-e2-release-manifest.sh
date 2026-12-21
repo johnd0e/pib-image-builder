@@ -83,7 +83,7 @@ python3 "$repo_root/scripts/create-release-manifest.py" "$run_id" "$variant"
 grep -Fxq 'software_version=v0.7.20' "$output_dir/github-output" \
   || { echo 'Manifest generator must expose the locked software version as a workflow output.' >&2; exit 1; }
 
-manifest="$output_dir/pib-images-$run_id.rpi-imager-manifest"
+manifest="$output_dir/pib5edu-v0.7.20.rpi-imager-manifest"
 python3 - "$manifest" "$run_id" "$image_name" "$image_sha" "$raw_sha" <<'PY'
 import json, sys
 from pathlib import Path
@@ -99,8 +99,24 @@ assert image["image_download_sha256"] == compressed_sha
 assert image["extract_sha256"] == raw_sha
 assert image["init_format"] == "cloudinit-rpi"
 assert image["devices"] == ["pi5-64bit"]
-assert "Leave Imager username and password blank" in image["description"]
-assert "preflight: PASS" in image["description"]
+assert image["description"] == "Configure network and SSH in Imager. Leave username and password blank."
+assert image["pib_preflight"] == "PASS"
+PY
+
+PIB_E2_RUNS_ROOT="$temporary/runs" \
+PIB_E2_LOGS_ROOT="$temporary/logs" \
+PIB_E2_CANDIDATE_ROOT="$temporary/candidates" \
+PIB_E2_IMAGER_BASE_URL='http://192.168.1.78:8765' \
+RUNNER_TEMP="$output_dir" \
+GITHUB_REPOSITORY='' GITHUB_RUN_ID='' GITHUB_OUTPUT='' \
+python3 "$repo_root/scripts/create-release-manifest.py" "$run_id" "$variant"
+
+python3 - "$manifest" <<'PY'
+import json, sys
+from pathlib import Path
+image, = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["os_list"]
+assert image["description"] == "Configure network and SSH in Imager. Leave username and password blank."
+assert image["pib_preflight"] == "PASS"
 PY
 
 python3 - "$temporary/manifest-without-links.rpi-imager-manifest" <<'PY'
@@ -117,7 +133,7 @@ if GITHUB_REPOSITORY='johnd0e/pib-image-builder' GITHUB_TOKEN='test-token' \
   exit 1
 fi
 
-python3 - "$repo_root/scripts/publish-release-manifest.py" "$temporary/publisher-manifest.rpi-imager-manifest" <<'PY'
+python3 - "$repo_root/scripts/publish-release-manifest.py" "$temporary/pib5edu-v0.7.20.rpi-imager-manifest" <<'PY'
 import json
 import subprocess
 import sys
@@ -131,7 +147,8 @@ manifest = {
     "imager": {"devices": [{"tags": ["pi5-64bit"]}]},
     "os_list": [{
         "name": "PIB — Raspberry Pi 5 Edu — v0.7.20",
-        "description": "preflight: PASS",
+        "description": "Configure network and SSH in Imager. Leave username and password blank.",
+        "pib_preflight": "PASS",
         "init_format": "cloudinit-rpi",
         "url": "http://192.168.1.78:8765/v/run/image.img.zst",
         "image_download_size": 100,
@@ -175,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         requests.append(("POST", self.path))
         query = parse_qs(urlsplit(self.path).query)
         payload = self.rfile.read(int(self.headers["Content-Length"]))
-        assert query["name"] == ["pib-images-v0.7.20-run-987654321-attempt-1.rpi-imager-manifest"]
+        assert query["name"] == ["pib5edu-v0.7.20.rpi-imager-manifest"]
         assert json.loads(payload) == manifest
         self.send_json(201, {"state": "uploaded", "size": len(payload), "id": 20, "browser_download_url": "https://github.com/asset"})
 
@@ -205,7 +222,7 @@ try:
     assert "PIB_RELEASE_MANIFEST_UPLOAD=PASS" in result.stdout
     assert requests == [
         ("GET", "/repos/johnd0e/pib-image-builder/releases/tags/v0.7.20"),
-        ("POST", "/uploads/123/assets?name=pib-images-v0.7.20-run-987654321-attempt-1.rpi-imager-manifest"),
+        ("POST", "/uploads/123/assets?name=pib5edu-v0.7.20.rpi-imager-manifest"),
     ], requests
 finally:
     server.shutdown()

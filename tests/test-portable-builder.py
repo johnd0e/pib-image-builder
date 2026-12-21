@@ -38,6 +38,32 @@ class HostTests(unittest.TestCase):
     def render(self, name):
         return host.render((ROOT / "recipe" / name).read_text(encoding="utf-8"), name, self.config)
 
+    def test_preflight_separates_hard_requirements_from_bootstrap_tools(self):
+        import contextlib
+        import io
+        import platform
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        output = io.StringIO()
+        with patch.object(platform, "machine", return_value="aarch64"), \
+             patch.object(platform, "freedesktop_os_release",
+                          return_value={"ID": "debian", "VERSION_CODENAME": "trixie"}), \
+             patch.object(host, "command", return_value="ext4"), \
+             patch.object(host.os, "statvfs", create=True,
+                          return_value=SimpleNamespace(f_bavail=200 * 1024**3, f_frsize=1)), \
+             patch.object(Path, "is_dir", return_value=True), \
+             patch.object(Path, "is_char_device", return_value=False), \
+             patch.object(host.shutil, "which", side_effect=lambda name: None if name == "docker" else name), \
+             contextlib.redirect_stdout(output):
+            host.preflight(self.config)
+            with patch.object(host.shutil, "which", return_value=None):
+                with self.assertRaisesRegex(ValueError, "apt-get must be available"):
+                    host.preflight(self.config)
+        self.assertIn("HOST_TOOL name=docker status=installed-by-bootstrap", output.getvalue())
+        self.assertIn("HOST_KERNEL loop_control=missing", output.getvalue())
+        self.assertIn("HOST_PREFLIGHT=PASS", output.getvalue())
+
     def test_pimod_host_dependencies(self):
         bootstrap = (ROOT / 'recipe/pib-e2-bootstrap-runner').read_text(encoding='utf-8')
         check = (ROOT / 'recipe/pib-e2-check-runner').read_text(encoding='utf-8')

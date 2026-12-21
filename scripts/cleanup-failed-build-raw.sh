@@ -192,8 +192,17 @@ case "$failed_stage" in
       || die 'seed status exists; preserve the raw for diagnosis'
     ;;
   pimod_build)
-    [[ -s "$logs_dir/seed.status" ]] && grep -qx 'result=PASS' "$logs_dir/seed.status" \
-      || die 'PIMOD failure is missing a passing seed status; preserve the raw for diagnosis'
+    if [[ -e "$logs_dir/seed.status" || -L "$logs_dir/seed.status" ]]; then
+      [[ -f "$logs_dir/seed.status" && ! -L "$logs_dir/seed.status" ]] \
+        && grep -qx 'result=PASS' "$logs_dir/seed.status" \
+        || die 'existing seed status is unsafe or not passing'
+    else
+      # An initial PIMOD failure cannot have a passing seed status. Require
+      # explicit failure evidence before considering its partial raw.
+      [[ -f "$logs_dir/seed.log" && ! -L "$logs_dir/seed.log" ]] \
+        && grep -Eq '^STAGE_END .* name=pimod_build command_exit=[1-9][0-9]* .*stage_exit=[1-9][0-9]*' "$logs_dir/seed.log" \
+        || die 'PIMOD failure has no verified terminal stage evidence'
+    fi
     ;;
   *) die "failed stage $failed_stage is not eligible for raw cleanup" ;;
 esac

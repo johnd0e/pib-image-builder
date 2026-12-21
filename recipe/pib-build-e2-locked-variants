@@ -43,7 +43,7 @@ done
 for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \
   pib-blockly-e2-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
   pib-e2-read-variant pib-e2-build-apps pib-e2-install-parity-services pib-e2-audio-defaults pib-e2-audio-defaults.service pib-e2-finalize pib-e2-first-boot \
-  pib-e2-first-boot.service pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
+  pib-e2-first-boot.service pib-e2-firstboot-display pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
   pib-e2-ollama.service pib-voice-hermes-view.service \
   99-pib-e2-update-ip docker-compose.offline.yaml; do
   [[ -s "$locked_recipe_dir/$helper" ]] || die "Frozen build recipe is missing: $helper"
@@ -139,7 +139,7 @@ mkdir -p "$root/input" "$run_root/recipe" "$work_root" "$candidate_root" "$logs_
 for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \
   pib-blockly-e2-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
   pib-e2-read-variant pib-e2-build-apps pib-e2-install-parity-services pib-e2-audio-defaults pib-e2-audio-defaults.service pib-e2-finalize pib-e2-first-boot \
-  pib-e2-first-boot.service pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
+  pib-e2-first-boot.service pib-e2-firstboot-display pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
   pib-e2-ollama.service pib-voice-hermes-view.service \
   99-pib-e2-update-ip docker-compose.offline.yaml; do
   if [[ -e "$run_root/recipe/$helper" ]]; then
@@ -150,8 +150,22 @@ for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-lo
   fi
 done
 key_tmp="$(mktemp /run/pib-e2-public-keys.XXXXXX)"
+report_resources() {
+  local cgroup peak=unavailable cpu=unavailable free=unavailable docker=unavailable
+  cgroup="$(awk -F: '$1 == "0" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)"
+  if [[ -n "$cgroup" && -r "/sys/fs/cgroup$cgroup/memory.peak" ]]; then
+    peak="$(cat "/sys/fs/cgroup$cgroup/memory.peak" 2>/dev/null || echo unavailable)"
+  fi
+  if [[ -n "$cgroup" && -r "/sys/fs/cgroup$cgroup/cpu.stat" ]]; then
+    cpu="$(awk '$1 == "usage_usec" {print $2; exit}' "/sys/fs/cgroup$cgroup/cpu.stat" 2>/dev/null || echo unavailable)"
+  fi
+  free="$(df -B1 --output=avail "$root" 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)"
+  docker="$(systemctl show docker.service -p MemoryCurrent --value 2>/dev/null || echo unavailable)"
+  printf 'E2_RESOURCE_USAGE memory_peak_bytes=%s cpu_usage_usec=%s docker_memory_current_bytes=%s disk_free_bytes=%s\n' "${peak:-unavailable}" "${cpu:-unavailable}" "${docker:-unavailable}" "${free:-unavailable}"
+}
 cleanup_sensitive() {
   rm -f -- "$root/input/pib-password-hash" "$key_tmp"
+  report_resources || true
 }
 trap cleanup_sensitive EXIT
 python3 "$locked_recipe_dir/pib-e2-public-keys.py" /home/pib/.ssh/authorized_keys >"$key_tmp"

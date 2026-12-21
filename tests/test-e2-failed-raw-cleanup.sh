@@ -7,6 +7,7 @@ cleanup="$repo_root/scripts/cleanup-failed-build-raw.sh"
 
 grep -Fq 'seed_image_preflight)' "$cleanup"
 grep -Fq 'pimod_build)' "$cleanup"
+grep -Fq 'PIMOD failure has no verified terminal stage evidence' "$cleanup"
 grep -Fq '[[ -z "$loop_users" ]]' "$cleanup"
 grep -Fq 'fuser -s "$raw"' "$cleanup"
 grep -Fq '[[ -z "$(find "$candidate_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]' "$cleanup"

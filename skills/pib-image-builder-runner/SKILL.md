@@ -9,7 +9,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 
 1. Identify the target repository, machine, runner account, current registration, runner directory, service unit, architecture and build-storage root.
 2. Distinguish **adding a second runner** from **moving an existing runner**. For a second runner, use `scripts/register-runner.sh` in a new directory. Do not stop or replace the existing service. For a move, use `scripts/transfer-runner.sh` only after the operator has confirmed the exact old and new repository/name.
-3. Read the root-owned `/etc/pib-image-builder/host.json` through `scripts/host-settings.py show` and verify the configured account and storage. Use [portable host setup](../../docs/portable-builder.md) for bootstrap and migration. Supply image public keys explicitly.
+3. On a clean host, follow the [first deployment guide](../../docs/deploy-builder.md) from preflight through the first verified manifest. Confirm the preflight output before bootstrap and check `PIB_PORTABLE_BOOTSTRAP=PASS` before continuing. Use the visible terminal for the image password and runner token prompts. On a configured host, read the root-owned `/etc/pib-image-builder/host.json` through `scripts/host-settings.py show` and verify the configured account and storage. Use [portable host setup](../../docs/portable-builder.md) for bootstrap and migration. Supply image public keys explicitly.
 4. Confirm the host meets [`docs/host-setup.md`](../../docs/host-setup.md). A runner binary can register successfully on a machine that cannot build images.
 
 ## Interactive operation

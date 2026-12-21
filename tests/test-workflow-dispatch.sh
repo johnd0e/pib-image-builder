@@ -20,7 +20,13 @@ set -Eeuo pipefail
   printf '%s\n' "$@"
 } >>"$GH_CALLS_FILE"
 case "$1" in
-  repo) printf 'johnd0e/pib-image-builder\n' ;;
+  repo)
+    case "${*: -1}" in
+      .nameWithOwner) printf 'johnd0e/pib-image-builder\n' ;;
+      .defaultBranchRef.name) printf 'stable/builds\n' ;;
+      *) exit 99 ;;
+    esac
+    ;;
   *) : ;;
 esac
 FAKE_GH
@@ -88,13 +94,13 @@ if [[ -e "$calls" ]]; then
 fi
 
 "$script" --version v0.7.19 --variant pib5edu >"$tmp/output"
-grep -Fq 'WORKFLOW_DISPATCH=ACCEPTED repository=johnd0e/pib-image-builder ref=main' "$tmp/output"
+grep -Fq 'WORKFLOW_DISPATCH=ACCEPTED repository=johnd0e/pib-image-builder ref=stable/builds' "$tmp/output"
 grep -Fqx 'workflow' "$calls"
 grep -Fqx '.github/workflows/pib-image-builder.yml' "$calls"
 grep -Fqx -- '--repo' "$calls"
 grep -Fqx 'johnd0e/pib-image-builder' "$calls"
 grep -Fqx -- '--ref' "$calls"
-grep -Fqx 'main' "$calls"
+grep -Fqx 'stable/builds' "$calls"
 grep -Fqx 'variant=pib5edu' "$calls"
 grep -Fqx 'publish_manifest=false' "$calls"
 grep -Fqx 'version=v0.7.19' "$calls"

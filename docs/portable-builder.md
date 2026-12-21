@@ -53,10 +53,11 @@ sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
 bash scripts/check-build-host.sh
 ```
 
-The host preflight also checks the root-owned recipe snapshot. After changing
-recipe files, drain active workers and run
+Routine version builds use the installed wrapper through `sudo -n`. The host
+preflight checks the root-owned recipe snapshot. After changing any
+recipe file, drain active workers and run
 `sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID`
-from the trusted checkout before scheduling builds. CI cannot install privileged
+from the trusted checkout before preparing or forking a run with the new recipe. CI cannot install privileged
 code from a writable checkout.
 
 Set the image account password interactively as the build account before the
@@ -104,12 +105,27 @@ Automatic cleanup is disabled by default. At initial bootstrap, optional
 integer limits. Cleanup runs before preparation downloads. Changing installed
 settings requires a drained host and the migration procedure below.
 
+For a dedicated 8 GiB host, the initial operating policy is one build at a time,
+20 GiB of cache, 30 days of retention, and 7 days for partial transfers. Set
+`--cache-max-age-days 30 --cache-max-size-bytes 21474836480`
+and `--cache-target-free-bytes 118111600640 --cache-partial-age-days 7` at
+bootstrap. The free-space target is 110 GiB and applies to the cache filesystem.
+The build still enforces its own space checks. Cleanup skips locked entries and
+never removes runs or published images.
+
+Build workers enable systemd CPU and memory accounting. Their exit log includes
+`E2_RESOURCE_USAGE` with the worker cgroup peak, CPU usage, Docker memory at exit,
+and filesystem free space. Docker memory is a point-in-time measurement. Measure
+its service cgroup separately when assessing peak host memory. Leave hard memory
+limits unset until cold and warm runs establish a safe limit.
 ## Existing hosts and rollback
 
 1. Stop scheduling new jobs and drain active workers. Record the current
    account, root PARTUUID, stage and data paths, publication index, release
    markers and lock inode. Back up the existing root-owned helpers, sudoers,
    systemd unit, tmpfiles rule and settings to a root-owned backup directory.
+For legacy hosts using the default paths, `scripts/migrate-legacy-build-host.sh` can perform the guarded migration from a trusted root-owned copy. It requires the root PARTUUID, build user and image public-key file. It backs up installed helpers and installs the pinned PiShrink before updating the helpers.
+
 2. Keep the existing stage and data paths when migrating. Preserve runs and
    publication files. Install the new settings and helpers from a trusted
    checkout during the maintenance window. The bootstrap refuses to replace

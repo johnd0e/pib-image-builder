@@ -19,7 +19,7 @@ Options:
   -h, --help           Show this help
 
 Exactly one of --version, --run-id, or --fork-run-id is required. The workflow
-always runs from the repository's default branch (main). GitHub authentication
+always runs from the repository's default branch. GitHub authentication
 is taken from the existing `gh` login; this script never accepts a token.
 EOF
 }
@@ -80,6 +80,11 @@ fi
 
 gh auth status --hostname github.com >/dev/null || die 'gh is not authenticated for github.com'
 
+default_branch="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)" \
+  || die 'could not resolve the target repository default branch'
+[[ -n "$default_branch" ]] && git check-ref-format "refs/heads/$default_branch" \
+  || die 'target repository returned an invalid default branch'
+
 workflow='.github/workflows/pib-image-builder.yml'
 fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest")
 [[ -z "$run_id" ]] || fields+=(--field "run_id=$run_id")
@@ -87,13 +92,13 @@ fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest")
 [[ -z "$version" ]] || fields+=(--field "version=$version")
 [[ -z "$cleanup_run_ids_csv" ]] || fields+=(--field "cleanup_failed_raw_run_ids=$cleanup_run_ids_csv")
 
-printf 'Dispatching %s on main: variant=%s' "$workflow" "$variant"
+printf 'Dispatching %s on %s: variant=%s' "$workflow" "$default_branch" "$variant"
 [[ -z "$run_id" ]] || printf ' run_id=%s' "$run_id"
 [[ -z "$fork_run_id" ]] || printf ' fork_run_id=%s' "$fork_run_id"
 [[ -z "$version" ]] || printf ' version=%s' "$version"
 [[ -z "$cleanup_run_ids_csv" ]] || printf ' cleanup_failed_raw_run_ids=%s' "$cleanup_run_ids_csv"
 printf ' publish_manifest=%s\n' "$publish_manifest"
 
-gh workflow run "$workflow" --repo "$repo" --ref main "${fields[@]}"
-printf 'WORKFLOW_DISPATCH=ACCEPTED repository=%s ref=main\n' "$repo"
-printf 'Latest run status: gh run list --repo %s --workflow %s --event workflow_dispatch --branch main --limit 5\n' "$repo" "$workflow"
+gh workflow run "$workflow" --repo "$repo" --ref "$default_branch" "${fields[@]}"
+printf 'WORKFLOW_DISPATCH=ACCEPTED repository=%s ref=%s\n' "$repo" "$default_branch"
+printf 'Latest run status: gh run list --repo %s --workflow %s --event workflow_dispatch --branch %q --limit 5\n' "$repo" "$workflow" "$default_branch"

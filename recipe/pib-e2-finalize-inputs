@@ -62,6 +62,7 @@ files=(
   pib-e2-audio-defaults.service
   pib-e2-finalize
   pib-e2-first-boot
+  pib-e2-firstboot-display
   pib-e2-first-boot.service
   pib-e2-enable-wifi-radio-first-boot
   pib-e2-wifi-radio-first-boot.service

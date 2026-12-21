@@ -233,12 +233,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/create-release-manifest.py "$PIB_RUN_ID" "$PIB_VARIANT"
-          printf 'path=%s\n' "$RUNNER_TEMP/pib-images-$PIB_RUN_ID.rpi-imager-manifest" >>"$GITHUB_OUTPUT"
       - name: Upload manifest to the existing release without editing its description
         if: github.event_name == 'push' || inputs.publish_manifest
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          MANIFEST_PATH: ${{ steps.manifest.outputs.path }}
+          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
           PIB_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
           PIB_ENSURE_RELEASE: ${{ github.event_name == 'push' && 'true' || 'false' }}
           PIB_MANIFEST_VERSION: ${{ steps.manifest.outputs.software_version }}

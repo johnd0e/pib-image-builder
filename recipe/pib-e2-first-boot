@@ -189,6 +189,7 @@ if (( need_load )); then
     echo "Removing unusable local image registration before archive import: $image_ref"
     docker image rm "$image_ref" >/dev/null || fail "Could not remove unusable image registration for $image_ref"
   done
+  echo 'Stage: importing local Docker images.'
   echo 'Importing the pinned local OCI archive; Docker pull is disabled for this boot.'
   docker load --input "$archive"
 fi
@@ -219,6 +220,7 @@ backend_compose=(docker compose --project-directory "$backend" --project-name pi
 if [[ "$smart_chats" == enabled ]]; then backend_compose+=(--profile hermes); fi
 cerebra_compose=(docker compose --project-directory "$cerebra" --project-name cerebra -f "$cerebra/docker-compose.yaml")
 
+echo 'Stage: starting PIB and Cerebra services.'
 echo 'Starting pinned PIB and Cerebra containers with --no-build --pull never.'
 "${backend_compose[@]}" up -d --no-build --pull never
 "${cerebra_compose[@]}" up -d --no-build --pull never
@@ -238,6 +240,7 @@ done
 
 # Match the installer acceptance check after bringing up Docker. The pinned
 # helper itself reports and skips the missing voice container in direct-LLM mode.
+echo 'Stage: checking application readiness.'
 echo 'Running the pinned installer voice health check.'
 bash "$backend/setup/installation_scripts/voice_healthcheck.sh"
 

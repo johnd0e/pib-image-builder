@@ -9,6 +9,28 @@ v0.7.18 comparison is evidence of earlier differences, not proof of current
 runtime parity. Inspect the built candidate and perform physical acceptance
 separately.
 
+## Cloud-init warning on Trixie
+
+On the first physical boot of v0.7.23 pib5edu, cloud-init reported
+`Could not find module named cc_netplan_nm_patch` and `degraded done`.
+The base image listed `netplan_nm_patch` in `cloud_final_modules` without
+providing the module. Wi-Fi and SSH worked on the inspected robot.
+Raspberry Pi tracks the same issue in
+https://github.com/raspberrypi/trixie-feedback/issues/45.
+
+The base configuration step removes this entry from the final-module list.
+Image preflight checks the parsed list. Other cloud-init modules and the
+Raspberry Pi NoCloud configuration remain in place. Imager network
+customization still requires physical verification on a newly built image.
+
+## First-boot display
+
+The desktop autostarts an LXTerminal window while first boot is incomplete.
+It follows `/var/log/pib-e2-firstboot.log`, reports the number of loaded
+images and displays readiness or failure. The window closes eight seconds
+after readiness. On failure it waits for Enter. The display requires the
+PIB desktop session; headless boots continue logging normally.
+
 ## Deliberate differences and adaptations
 
 | Area | Image behavior and reason | Source / verification |

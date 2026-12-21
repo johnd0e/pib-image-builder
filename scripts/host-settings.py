@@ -60,6 +60,20 @@ def preflight(config):
         print(f"HOST_STORAGE name={name} device={config[name + '_device']} filesystem={fs} free_bytes={free}")
         if name == "data" and free < 107374182400:
             raise ValueError("build data filesystem requires at least 100 GiB free")
+    for tool in ("apt-get", "bash", "findmnt", "lsblk", "systemctl", "systemd-run", "systemd-analyze", "systemd-tmpfiles"):
+        if shutil.which(tool) is None:
+            raise ValueError(f"{tool} must be available before bootstrap")
+    if not Path("/run/systemd/system").is_dir():
+        raise ValueError("the host must be booted with systemd")
+    for tool in ("docker", "kpartx", "sfdisk", "units", "qemu-aarch64-static", "zstd", "tmux"):
+        status = "present" if shutil.which(tool) else "installed-by-bootstrap"
+        print(f"HOST_TOOL name={tool} status={status}")
+    loop = Path("/dev/loop-control")
+    if loop.is_char_device():
+        print("HOST_KERNEL loop_control=present")
+    else:
+        print("HOST_KERNEL loop_control=missing; verify kernel loop support before building")
+    print("HOST_KERNEL mount_and_loop_operations=checked_after_bootstrap")
     print("HOST_PREFLIGHT=PASS")
 
 
@@ -81,7 +95,10 @@ def resolve(user, stage, cache, keys, partuuid, data, policy=None):
     user = user or os.environ.get("SUDO_USER", "")
     if not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", user) or user == "root":
         raise ValueError("select a non-root account with --user or invoke through sudo")
-    account = pwd.getpwnam(user)
+    try:
+        account = pwd.getpwnam(user)
+    except KeyError:
+        raise ValueError(f"build account does not exist: {user}") from None
     if account.pw_uid == 0:
         raise ValueError("build account must be non-root")
     group = grp.getgrgid(account.pw_gid).gr_name
@@ -104,7 +121,8 @@ def resolve(user, stage, cache, keys, partuuid, data, policy=None):
     device = command("findmnt", "-nro", "SOURCE", "/")
     if not re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", device):
         raise ValueError("root must be a directly identifiable block device")
-    if command("lsblk", "-nro", "PARTUUID", device).splitlines()[0] != partuuid:
+    actual_partuuid = command("lsblk", "-dnro", "PARTUUID", device)
+    if not actual_partuuid or actual_partuuid != partuuid:
         raise ValueError("root PARTUUID does not match the requested identity")
     if not Path(keys).is_file() or Path(keys).is_symlink():
         raise ValueError("authorized keys input must be a regular file")

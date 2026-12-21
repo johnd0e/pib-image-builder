@@ -102,7 +102,7 @@ required_recipe = {
     "pib-build-e2-locked-variants", "pib-blockly-e2-locked.Pifile", "pib-e2-image-preflight",
     "pib-e2-apt-diagnostics", "pib-e2-os-packages", "pib-e2-configure-base", "pib-e2-read-variant", "pib-e2-build-apps",
     "pib-e2-install-parity-services", "pib-e2-audio-defaults", "pib-e2-audio-defaults.service",
-    "pib-e2-finalize", "pib-e2-first-boot", "pib-e2-first-boot.service",
+    "pib-e2-finalize", "pib-e2-first-boot", "pib-e2-firstboot-display", "pib-e2-first-boot.service",
     "pib-e2-enable-wifi-radio-first-boot", "pib-e2-wifi-radio-first-boot.service", "pib-e2-ollama.service",
     "pib-voice-hermes-view.service", "99-pib-e2-update-ip", "docker-compose.offline.yaml",
 }

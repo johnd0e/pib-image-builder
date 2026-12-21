@@ -5,7 +5,7 @@ Wants=cloud-init.target docker.service docker_cleaner.service pib-e2-wifi-radio-
 ConditionPathExists=!/var/lib/pib-e2-image/firstboot-complete
 
 [Service]
-Type=oneshot
+Type=exec
 ExecStart=/usr/local/sbin/pib-e2-first-boot
 RemainAfterExit=yes
 TimeoutStartSec=0

@@ -10,8 +10,8 @@ Use this skill when an operator or agent needs to start an image build, inspect 
 ## Manual dispatch
 
 1. Confirm no equivalent build is already active. The build job uses one self-hosted runner and a shared concurrency group; do not dispatch a duplicate while it is occupied.
-2. Before spending a build slot, run the read-only **Inspect PIB image build host** workflow from `main` and verify the host is on the configured root device and storage filesystems, its free space meets the selected run's capacity gate, `RUNNER_CHECK=PASS`, and the installed wrapper hash matches the default-branch revision. The runner being online and idle proves only that it can accept a job. If capacity is short, inspect the failed runs and use only the guarded cleanup path in [host setup](../../docs/host-setup.md#recover-space-from-failed-build-runs); then inspect again. If the wrapper is stale, follow [host setup](../../docs/host-setup.md#refresh-the-installed-ci-helpers) and inspect again. Do not dispatch a build as a diagnostic when a known preflight gate will reject it.
-3. From a checkout of `pib-image-builder`, use [`scripts/dispatch-build.sh`](../../scripts/dispatch-build.sh). The helper calls GitHub through the authenticated `gh` CLI/API and fixes the ref to the default branch `main`.
+2. Before spending a build slot, run the read-only **Inspect PIB image build host** workflow from the selected repository's default branch and verify the host is on the configured root device and storage filesystems, its free space meets the selected run's capacity gate, `RUNNER_CHECK=PASS`, and the installed wrapper hash matches the default-branch revision. The runner being online and idle proves only that it can accept a job. If capacity is short, inspect the failed runs and use only the guarded cleanup path in [host setup](../../docs/host-setup.md#recover-space-from-failed-build-runs); then inspect again. If the wrapper is stale, follow [host setup](../../docs/host-setup.md#refresh-the-installed-ci-helpers) and inspect again. Do not dispatch a build as a diagnostic when a known preflight gate will reject it.
+3. From a checkout of `pib-image-builder`, use [`scripts/dispatch-build.sh`](../../scripts/dispatch-build.sh). The helper calls GitHub through the authenticated `gh` CLI/API and resolves the selected repository's default branch.
 4. Supply exactly one input source:
    - `--version vX.Y.Z` to prepare immutable inputs from matching backend and Cerebra tags, then build;
    - `--run-id RUN_ID` to build an existing prepared run;
@@ -35,9 +35,11 @@ The fourth example requires an existing release tagged `v0.7.19`. Never create a
 Prefer the GitHub API integration for read-only inspection. If it does not expose a required operation, use `gh` rather than the browser:
 
 ```bash
-gh run list --workflow .github/workflows/pib-image-builder.yml --event workflow_dispatch --branch main --limit 5
-gh run view RUN_ID --json databaseId,displayTitle,event,status,conclusion,headSha,jobs,url
-gh run view RUN_ID --log
+repo=OWNER/REPOSITORY
+default_branch="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)"
+gh run list --repo "$repo" --workflow .github/workflows/pib-image-builder.yml --event workflow_dispatch --branch "$default_branch" --limit 5
+gh run view RUN_ID --repo "$repo" --json databaseId,displayTitle,event,status,conclusion,headSha,jobs,url
+gh run view RUN_ID --repo "$repo" --log
 ```
 
 Check the selected run's commit and inputs, confirm `validate` passed, then follow `build` through immutable-run fork/preparation, image preflight and hash verification, Imager LAN publication, manifest generation, and optional release upload. A dispatch accepted or queued is not a successful build. Report the terminal conclusion and the furthest completed stage. Do not retry until the prior run is terminal and any host-side session has been checked.
@@ -47,9 +49,11 @@ If the dedicated runner is online but direct SSH to the Pi is unavailable, use t
 Prefer the GitHub API integration to dispatch this inspection when available. Otherwise, `gh` can run it without the browser. Use the web UI only when neither API route can perform the operation:
 
 ```bash
-gh workflow run .github/workflows/inspect-build-host.yml --repo johnd0e/pib-image-builder --ref main --field run_id=RUN_ID
-gh run list --repo johnd0e/pib-image-builder --workflow .github/workflows/inspect-build-host.yml --event workflow_dispatch --branch main --limit 5
-gh run view RUN_ID --repo johnd0e/pib-image-builder --log
+repo=OWNER/REPOSITORY
+default_branch="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)"
+gh workflow run .github/workflows/inspect-build-host.yml --repo "$repo" --ref "$default_branch" --field run_id=RUN_ID
+gh run list --repo "$repo" --workflow .github/workflows/inspect-build-host.yml --event workflow_dispatch --branch "$default_branch" --limit 5
+gh run view RUN_ID --repo "$repo" --log
 ```
 
 A runner inspection reports Pi state at its recorded time; it does not prove that the workstation can connect over SSH. Keep those conclusions separate when reporting status. The inspection workflow is gated to the default branch and must not be dispatched from a pull-request ref.

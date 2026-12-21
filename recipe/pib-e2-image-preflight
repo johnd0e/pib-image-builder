@@ -72,6 +72,19 @@ rpi_cloud_config="$rootfs/etc/cloud/cloud.cfg.d/99_raspberry-pi.cfg"
 grep -Eq '^[[:space:]]*datasource_list:.*NoCloud([,[:space:]]|$)' "$rpi_cloud_config" || { echo 'Raspberry Pi cloud-init does not enable the NoCloud datasource.' >&2; exit 32; }
 grep -Eq '^[[:space:]]+NoCloud:[[:space:]]*$' "$rpi_cloud_config" || { echo 'Raspberry Pi cloud-init NoCloud configuration is missing.' >&2; exit 32; }
 grep -Eq '^[[:space:]]+seedfrom:[[:space:]]*file:///boot/firmware([[:space:]]|$)' "$rpi_cloud_config" || { echo 'Raspberry Pi NoCloud seed path is not /boot/firmware.' >&2; exit 32; }
+python3 - "$rootfs/etc/cloud/cloud.cfg" <<'PYTHON'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding='utf-8') as config:
+    modules = yaml.safe_load(config).get('cloud_final_modules')
+if not isinstance(modules, list) or 'netplan_nm_patch' in modules:
+    raise SystemExit('Cloud-init final modules must omit netplan_nm_patch.')
+PYTHON
+[[ -x "$rootfs/usr/local/bin/pib-e2-firstboot-display" ]] || { echo 'First-boot display helper is missing.' >&2; exit 32; }
+[[ -x "$rootfs/usr/bin/lxterminal" ]] || { echo 'First-boot terminal is missing.' >&2; exit 32; }
+grep -Fqx 'Exec=/usr/local/bin/pib-e2-firstboot-display --launch' "$rootfs/home/pib/.config/autostart/pib-firstboot-progress.desktop"
+grep -Fqx 'Type=exec' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
 echo 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware'
 [[ "$(stat -c %a "$rootfs")" == 755 ]] || { echo 'Image root directory must be mode 0755 for unprivileged services.' >&2; exit 32; }
 grep -qx 'Storage=persistent' "$rootfs/etc/systemd/journald.conf.d/99-pib-persistent.conf"
@@ -239,8 +252,12 @@ browser_launcher="$rootfs/home/pib/.local/share/applications/x-www-browser.deskt
 grep -qx 'Exec=x-www-browser --password-store=basic %U' "$browser_launcher"
 [[ -x "$rootfs/home/pib/.local/bin/pib-cerebra-launch" ]]
 grep -q -- '--password-store=basic' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
-[[ -x "$rootfs/home/pib/Desktop/Cerebra.desktop" ]]
-grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch' "$rootfs/home/pib/Desktop/Cerebra.desktop"
+grep -q -- '--start-maximized' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
+[[ -f "$rootfs/home/pib/Desktop/Cerebra.desktop" && ! -x "$rootfs/home/pib/Desktop/Cerebra.desktop" ]]
+grep -qx 'Type=Link' "$rootfs/home/pib/Desktop/Cerebra.desktop"
+grep -qx 'URL=pib-cerebra://open' "$rootfs/home/pib/Desktop/Cerebra.desktop"
+grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch %u' "$rootfs/usr/share/applications/pib-cerebra.desktop"
+grep -Fq 'x-scheme-handler/pib-cerebra=pib-cerebra.desktop' "$rootfs/home/pib/.config/mimeapps.list"
 grep -Fq -- '--app="$url"' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 if grep -q -- '--kiosk' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"; then
   echo 'Cerebra must use Chromium app mode.' >&2

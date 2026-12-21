@@ -13,6 +13,10 @@ GitHub Releases cannot host the full multi-gigabyte image used here. Download th
 
 The Imager manifest includes compressed and extracted image sizes and SHA-256 values. If an older candidate's provenance lacks the extracted-image identity, manifest creation streams the image through `zstd` to calculate it; it does not load the full image into memory. The compressed image is independently checked against its build status and checksum sidecar.
 
+## Deploy a builder
+
+Start with the [first deployment guide](docs/deploy-builder.md) to prepare a new ARM64 host, run the preflight, and produce an image locally or through GitHub Actions.
+
 ## Host requirements
 
 The Actions runner registration scripts support Linux x86-64 and ARM64. The **PIB image build** currently requires the prepared ARM64 Linux build environment and the PIB E2 recipe: Docker, QEMU/binfmt, loop devices, `kpartx`, PIMOD, PiShrink, the immutable run inputs and the guarded privilege wrapper. The build workflow uses the non-root account selected during host bootstrap. The current recipe requires ARM64 Debian or Raspberry Pi OS trixie and supported local storage. See [the host guide](docs/host-setup.md).

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Display the first-boot log in a desktop terminal."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+STATE = Path("/var/lib/pib-e2-image/firstboot-complete")
+LOG = Path("/var/log/pib-e2-firstboot.log")
+MANIFEST = Path("/opt/pib-e2/oci/oci-manifest.tsv")
+
+
+def main():
+    if STATE.exists():
+        return
+    if sys.argv[1:] == ["--launch"]:
+        os.execvp("lxterminal", [
+            "lxterminal", "--title=PIB first startup",
+            "--command=/usr/local/bin/pib-e2-firstboot-display",
+        ])
+    print("\033[2J\033[HPIB | First startup", flush=True)
+    print("Keep the robot powered on. Waiting for the startup log...", flush=True)
+    try:
+        total = len(MANIFEST.read_text().splitlines())
+    except OSError:
+        total = 0
+    imported = 0
+    stream = None
+    while True:
+        if stream is None:
+            try:
+                stream = LOG.open(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                pass
+        if stream:
+            for line in stream:
+                print(line.rstrip(), flush=True)
+                if line.startswith("Loaded image:"):
+                    imported += 1
+                    print(f"Imported {imported} of {total} images", flush=True)
+            if STATE.exists():
+                print("\nPIB ready.", flush=True)
+                time.sleep(8)
+                return
+        status = subprocess.run(
+            ["systemctl", "is-failed", "--quiet", "pib-e2-first-boot.service"],
+            check=False,
+        )
+        if status.returncode == 0:
+            print("\nFirst startup failed. See /var/log/pib-e2-firstboot.log", flush=True)
+            try:
+                input("Press Enter to close. ")
+            except EOFError:
+                pass
+            return
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

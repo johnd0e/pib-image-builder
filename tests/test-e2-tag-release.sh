@@ -66,9 +66,9 @@ thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
 try:
     with tempfile.TemporaryDirectory() as temp:
-        path = Path(temp) / "manifest"
+        path = Path(temp) / "pib5edu-v1.2.3.rpi-imager-manifest"
         path.write_text(json.dumps({"imager": {"devices": [{"tags": ["pi5-64bit"]}]},
-            "os_list": [{"name": "PIB — v1.2.3", "description": "preflight: PASS",
+            "os_list": [{"name": "PIB — v1.2.3", "description": "Configure network and SSH in Imager. Leave username and password blank.", "pib_preflight": "PASS",
             "init_format": "cloudinit-rpi", "url": "http://192.168.1.78:8765/image",
             "image_download_sha256": "a" * 64, "extract_sha256": "b" * 64,
             "image_download_size": 100, "extract_size": 200}]}), encoding="utf-8")

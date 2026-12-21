@@ -36,6 +36,7 @@ INSTALL 755 @@RECIPE_DIR@@/pib-e2-first-boot /usr/local/sbin/pib-e2-first-boot
 INSTALL 755 @@RECIPE_DIR@@/pib-e2-enable-wifi-radio-first-boot /usr/local/sbin/pib-e2-enable-wifi-radio-first-boot
 INSTALL 755 @@RECIPE_DIR@@/pib-e2-audio-defaults /usr/local/bin/pib-e2-audio-defaults
 INSTALL 755 @@RECIPE_DIR@@/99-pib-e2-update-ip /etc/NetworkManager/dispatcher.d/99-pib-e2-update-ip
+INSTALL 755 @@RECIPE_DIR@@/pib-e2-firstboot-display /usr/local/bin/pib-e2-firstboot-display
 INSTALL 644 @@RECIPE_DIR@@/pib-e2-first-boot.service /etc/systemd/system/pib-e2-first-boot.service
 INSTALL 644 @@RECIPE_DIR@@/pib-e2-wifi-radio-first-boot.service /etc/systemd/system/pib-e2-wifi-radio-first-boot.service
 INSTALL 644 @@RECIPE_DIR@@/pib-voice-hermes-view.service /etc/systemd/system/pib-voice-hermes-view.service

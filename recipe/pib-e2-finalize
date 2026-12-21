@@ -36,6 +36,18 @@ if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /home/pib/.local/share/applications
 fi
 
+# Show first-boot progress once the desktop session is available.
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/.config/autostart
+cat >/home/pib/.config/autostart/pib-firstboot-progress.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=PIB first startup
+Exec=/usr/local/bin/pib-e2-firstboot-display --launch
+Terminal=false
+DESKTOP
+chown "pib:$pib_group" /home/pib/.config/autostart/pib-firstboot-progress.desktop
+chmod 0644 /home/pib/.config/autostart/pib-firstboot-progress.desktop
+
 # Mirror the installer's desktop links and assets.
 # Open Cerebra when the desktop shortcut is selected.
 install -d -o pib -g "$pib_group" -m 0755 /home/pib/Desktop /home/pib/.local/bin
@@ -49,13 +61,25 @@ PY
 )"
 install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/pib-eyes-animated.gif" \
   /home/pib/Desktop/pib-eyes-animated.gif
-cat >/home/pib/Desktop/Cerebra.desktop <<'DESKTOP'
+# PCManFM prompts before launching application entries from the desktop.
+# A URI link delegates to the registered application handler without that prompt.
+cat >/usr/share/applications/pib-cerebra.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Cerebra
-Comment=Open Cerebra in a Chromium app window
-Exec=/home/pib/.local/bin/pib-cerebra-launch
+Exec=/home/pib/.local/bin/pib-cerebra-launch %u
 Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/pib-cerebra;
+DESKTOP
+chmod 0644 /usr/share/applications/pib-cerebra.desktop
+cat >/home/pib/Desktop/Cerebra.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Link
+Name=Cerebra
+Comment=Open Cerebra in a Chromium app window
+URL=pib-cerebra://open
+Icon=web-browser
 DESKTOP
 cat >/home/pib/Desktop/pib_data.html <<'HTML'
 <!doctype html>
@@ -68,7 +92,7 @@ set -euo pipefail
 url=http://127.0.0.1/
 for _ in $(seq 1 900); do
   if /usr/bin/curl --silent --fail --output /dev/null "$url"; then
-    exec /usr/bin/chromium --password-store=basic --no-first-run --no-default-browser-check \
+    exec /usr/bin/chromium --password-store=basic --start-maximized --no-first-run --no-default-browser-check \
       --user-data-dir="$HOME/.config/chromium-cerebra" --app="$url"
   fi
   sleep 1
@@ -81,7 +105,46 @@ chown "pib:$pib_group" /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_d
   /home/pib/.local/share/applications/x-www-browser.desktop
 chmod 0644 /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop
-chmod 0755 /home/pib/.local/bin/pib-cerebra-launch /home/pib/Desktop/Cerebra.desktop
+chmod 0755 /home/pib/.local/bin/pib-cerebra-launch
+chmod 0644 /home/pib/Desktop/Cerebra.desktop
+# PIMOD can create /home and the image user's home as root-only directories.
+# Make them searchable before installing the desktop configuration.
+chmod 0755 /home
+chown "pib:$pib_group" /home/pib
+chmod 0755 /home/pib
+install -d -o pib -g "$pib_group" -m 0755 /home/pib/.config
+# Write the portable XDG default directly in the offline image. xdg-mime may
+# return success without creating the generic file in a chroot.
+python3 - /home/pib/.config/mimeapps.list <<'PY_MIME'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+if path.is_symlink():
+    raise SystemExit('Refusing a symlinked MIME configuration')
+lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else []
+section = '[Default Applications]'
+key = 'x-scheme-handler/pib-cerebra'
+result = []
+in_defaults = found_section = written = False
+for line in lines:
+    if line.startswith('[') and line.endswith(']'):
+        in_defaults = line == section
+        found_section |= in_defaults
+    if in_defaults and line.partition('=')[0].strip() == key:
+        if not written:
+            result.append(f'{key}=pib-cerebra.desktop')
+            written = True
+    else:
+        result.append(line)
+if not written:
+    if found_section:
+        result.insert(result.index(section) + 1, f'{key}=pib-cerebra.desktop')
+    else:
+        result.extend([section, f'{key}=pib-cerebra.desktop'])
+path.write_text('\n'.join(result) + '\n', encoding='utf-8')
+PY_MIME
+chown "pib:$pib_group" /home/pib/.config/mimeapps.list
 printf 'TRYB_URL_PREFIX=https://platform.tryb.ai\n' >"$backend/password.env"
 chown "pib:$pib_group" "$backend/password.env"
 chmod 0640 "$backend/password.env"
