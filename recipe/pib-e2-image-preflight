@@ -297,6 +297,8 @@ groups = [line.split(':') for line in group_path.read_text(encoding='utf-8').spl
 pib = next((entry for entry in passwd if entry[0] == 'pib'), None)
 if pib is None:
     raise SystemExit('deployment recovery unit requires the pib account')
+if 'WantedBy=cloud-init.target' not in unit:
+    raise SystemExit('deployment recovery must be installed under cloud-init.target')
 settings = {}
 for line in unit:
     if '=' in line and not line.startswith('#'):
@@ -361,8 +363,11 @@ check_preflight wifi_radio_helper_executable test -x "$rootfs/usr/local/sbin/pib
 check_preflight wifi_radio_unit_present test -s "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
 check_preflight wifi_radio_unit_execstart grep -qx 'ExecStart=/usr/local/sbin/pib-e2-enable-wifi-radio-first-boot' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
 check_preflight wifi_radio_unit_order grep -qx 'Before=pib-e2-first-boot.service graphical.target' "$rootfs/etc/systemd/system/pib-e2-wifi-radio-first-boot.service"
-check_preflight first_boot_unit_after_dependencies grep -Fqx "After=local-fs.target cloud-init.target docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
-check_preflight first_boot_unit_wants_dependencies grep -Fqx "Wants=cloud-init.target docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+check_preflight first_boot_unit_after_dependencies grep -Fqx "After=local-fs.target cloud-final.service docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+check_preflight first_boot_unit_wants_dependencies grep -Fqx "Wants=docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+check_preflight first_boot_unit_install_target grep -Fqx 'WantedBy=cloud-init.target' "$rootfs/etc/systemd/system/pib-e2-first-boot.service"
+check_preflight first_boot_unit_enabled test -L "$rootfs/etc/systemd/system/cloud-init.target.wants/pib-e2-first-boot.service"
+check_preflight first_boot_unit_not_in_multi_user test ! -L "$rootfs/etc/systemd/system/multi-user.target.wants/pib-e2-first-boot.service"
 check_preflight wifi_radio_unit_enabled bash -c 'systemctl --root="$1" is-enabled pib-e2-wifi-radio-first-boot.service >/dev/null' _ "$rootfs"
 check_preflight first_boot_precreates_oci_containers grep -q 'docker create --pull=never --entrypoint /bin/true' "$rootfs/usr/local/sbin/pib-e2-first-boot"
 check_preflight docker_snapshotter_setting grep -q 'containerd-snapshotter' "$rootfs/etc/docker/daemon.json"

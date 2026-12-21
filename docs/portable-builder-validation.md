@@ -99,3 +99,18 @@ image hashes differ.
 The minimum sampled host `MemAvailable` during the warm build was 6,002,320 KiB
 across 110 samples. The worker's cgroup memory peak was unavailable. Physical
 robot boot acceptance remains pending.
+
+## Physical ADVANCED first boot, 2026-12-21
+
+On Raspberry Pi 5 at 192.168.1.28, the published v0.7.23 image did not start
+pib-e2-first-boot.service. The boot journal recorded an ordering cycle and
+systemd deleted its start job. The display waited for a log that was never
+created. Cloud-init also reported an earlier APT signature-time error while
+the clock was unset; the clock was synchronized when inspected.
+
+The recipe now installs the first-boot service under cloud-init.target and
+orders it after cloud-final.service. The deployment-recovery unit uses the
+same target after first boot. Image preflight checks the installation link and
+ordering. A systemd transaction fixture verifies the new ordering and detects
+the old cycle. The published image remains unchanged and needs a new build for
+this fix. Physical acceptance of a rebuilt image is pending.

@@ -98,6 +98,7 @@ for path in \
   usr/lib/systemd/system/ollama.service \
   lib/systemd/system/ollama.service \
   etc/systemd/system/pib-e2-first-boot.service \
+  etc/systemd/system/cloud-init.target.wants/pib-e2-first-boot.service \
   etc/systemd/system/multi-user.target.wants/pib-e2-first-boot.service; do
   if [[ -e "$mount_dir/$path" || -L "$mount_dir/$path" ]]; then
     echo "--- $path"

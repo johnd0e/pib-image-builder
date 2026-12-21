@@ -15,7 +15,7 @@ grep -Fq 'init_format": "cloudinit-rpi"' "$repo_root/recipe/pib-e2-ci-image-http
   || { echo 'LAN catalog must advertise Raspberry Pi Trixie cloud-init customisation.' >&2; exit 1; }
 grep -Fq 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware' "$repo_root/recipe/pib-e2-image-preflight" \
   || { echo 'Image preflight must verify the cloudinit-rpi prerequisites.' >&2; exit 1; }
-grep -Fq 'After=local-fs.target cloud-init.target' "$repo_root/recipe/pib-e2-first-boot.service" \
+grep -Fq 'After=local-fs.target cloud-final.service' "$repo_root/recipe/pib-e2-first-boot.service" \
   || { echo 'PIB first boot must wait for Imager cloud-init customisation.' >&2; exit 1; }
 if grep -Fq 'bash "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish' "$workflow"; then
   echo 'Workflow must not invoke the Python Imager publisher with Bash.' >&2
