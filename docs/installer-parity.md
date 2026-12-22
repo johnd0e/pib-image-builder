@@ -124,3 +124,123 @@ still vary; see the dependency lifecycle policy for reproducibility limits.
 3. Run focused tests and image preflight. Record physical acceptance separately.
    Use [the recipe maintenance guide](maintaining-image-recipe.md) for the full
    change procedure.
+
+## Source audit: default Docker setup at v0.7.24
+
+Compared [setup-pib.sh](https://github.com/pib-rocks/pib-backend/blob/e1e3e241f07d4b47c78c7fa77fcef66e74341435/setup/setup-pib.sh),
+[docker_install.sh](https://github.com/pib-rocks/pib-backend/blob/e1e3e241f07d4b47c78c7fa77fcef66e74341435/setup/installation_scripts/docker_install.sh)
+and their invoked helpers with the locked Pifile, recipe helpers and first-boot
+script. This is a source review of the default Docker path, including the
+Smart Chats and direct-LLM branches. The lock remains authoritative for other
+releases. Hardware acceptance is still required.
+
+### Intentional adaptations
+
+| Area | Comparison and reason |
+| --- | --- |
+| Desktop | `move_setup_files` writes Cerebra.html and PIB data links. `pib-e2-finalize` supplies the data link and a Cerebra URI shortcut using a registered Chromium app handler. It starts maximized with window borders and opens System / Hardware IDs once after readiness. The link avoids PCManFM's application-launch prompt. |
+| Account | The installer units specify `Group=pib`. `pib-e2-configure-base` creates and assigns that group after the base image's account is renamed. This prevents inherited `pi` group names from breaking the units. |
+| Package updates | The default Docker path installs required packages after refreshing APT metadata. The recipe no longer runs a general `apt-get upgrade`; the legacy local path has its own upgrade. |
+| Offline startup | The installer pulls or builds Compose images on the device. The recipe stages ARM64 images and source, then imports and verifies them at first boot with pulls and builds disabled. The archive is removed after readiness. |
+| Host settings | The recipe sources the pinned `set_system_settings.sh` definitions for persistent settings and defers route-dependent APT settings to first boot. It avoids live interface and service operations inside the image. Power-warning suppression and forced turbo remain omitted as described above. |
+| Service recovery | The image installs the pinned units, adapts deployment recovery to wait for first-boot completion, and records the resolved Compose configuration after readiness. The live installer starts services on the running host. |
+| Hardware and audio | The build freezes the variant, stages model assets and installs Tinkerforge and udev rules. WirePlumber files are staged in the user's home; live audio application requires a user session and hardware. |
+| Smart Chats | Both paths support direct LLM mode. The image installs Hermes only for the enabled profile and defers provider credentials to the operator. |
+
+### Follow-up findings
+
+| Finding | Evidence and disposition |
+| --- | --- |
+| Missing operator command link | The installer `move_setup_files` creates `/usr/local/bin/update-pib` pointing to the pinned `setup/update-pib.sh`. No corresponding creation was found in the image helpers. The update service is installed separately. Verify whether the command is required and restore the link if so. |
+| Database permission evidence | `docker_install.sh:open_database_permissions` checks the configured SQLite file in the running Flask container. The image waits for Flask readiness. These checks are not equivalent; verify actual write permissions in a disposable deployment. |
+| Browser default | `setup-pib.sh:ensure_chromium_default_browser` sets the Debian alternative and XDG handler. The recipe installs Chromium and a password-store desktop override. Verify the effective default browser and XDG associations on the target; the Cerebra shortcut explicitly invokes Chromium. |
+| Host Node.js | `setup-pib.sh:install_system_packages` installs Node.js when missing for frontend builds and tests. The image uses prebuilt containers and does not explicitly provision the same host Node.js toolchain. Decide whether host-side development and test commands are part of the image contract. |
+| Vendored Blockly | `docker_install.sh:verify_vendored_blockly` checks the source. Compare the prepared payload with the pinned source and establish equivalent evidence before treating this as verified. |
+| Hermes version selection | Both paths fetch the upstream installer. The image records its script hash but does not pin the installer or resulting CLI to an immutable release. The dependency policy remains open; assess runtime identity and compatibility separately. |
+
+Static review does not establish a successful boot, service recovery, browser
+association or peripheral operation. Verify those on a disposable device using
+the same release and hardware profile as the standard installation.
+
+## Step coverage at v0.7.24
+
+The following maps the active Raspberry Pi OS Trixie/ARM64 Docker path at
+backend e1e3e241 to the image. Step names refer to setup/setup-pib.sh and
+setup/installation_scripts/docker_install.sh at the linked revision above.
+“Mapped” describes source-level coverage. It does not imply hardware acceptance.
+
+| Installer step | Image stage and assessment |
+| --- | --- |
+| Generate locale en_US.UTF-8 | configure-base generates the locale and sets LANG; check LC_ALL at runtime if required. |
+| Configure host network resilience | build-apps applies persistent Wi-Fi power-save and IPv4 precedence settings and APT retry/timeouts. First boot resolves the target IPv6 route for APT. The live helper also reloads NetworkManager and changes the active Wi-Fi interface when available. |
+| Remove unused default software | Ubuntu Noble only; not applicable to Pi OS. |
+| Disable power notifications | Pi only. build-apps calls the pinned display settings; the image deliberately omits avoid_warnings=2 and force_turbo=1. The installer also disables an existing watchdog daemon; no equivalent explicit action was found. Check the base image for an enabled watchdog. |
+| Install system packages | os-packages installs Git, curl, GPG, SSH and YAML. The installer also installs host Node.js when absent. The image does not explicitly install the NodeSource toolchain. This affects host development and tests, not prebuilt container startup. No general apt-get upgrade in the Docker path. |
+| Install Chromium | os-packages installs Chromium; finalize writes the password-store desktop override. Installer also selects the x-www-browser alternative when registered and sets HTML/HTTP/HTTPS defaults only for an empty or browser-choice default. No equivalent explicit selection was found in the recipe. Verify effective defaults on a fresh Pi. The Cerebra handler is separate. |
+| Clone repositories | prepare-payload stages the locked backend and Cerebra checkouts, including Git metadata. The installer resolves paired tags and records installed revision facts after cloning. The recipe records image provenance and a deployment record, but no writer for the API revision files was found. The installer writes .update/pib-backend.revision.json and .update/cerebra.revision.json in record_installed_revisions. Verify the fresh-image API and supply the same revision facts if absent. |
+| Provision curated OAK models | acquire-assets runs the pinned setup --models with a verified release asset when supported and stages the model store. Provisioning is common to variants. |
+| Provision whisper model | acquire-assets invokes the same --models path with a local destination and downloads enabled at build time. The installer treats failure as nonfatal; image preparation requires its selected payload. |
+| Provision supertone model | The same acquisition stages the pinned model into the voice data tree. Installer aborts on failure. |
+| Install Ollama qwen-fast | The installer can skip by variant; current supported image locks require the retired dependency policy. Releases requiring Ollama are rejected. This is a scope restriction, not general installer parity. |
+| Install pib Python packages | build-apps installs the pinned SDK and editable capability/MCP/memory packages in system Python. Compare import behavior with the running services on hardware. |
+| Put ~/.local/bin on PATH | build-apps writes the profile.d entry. |
+| Install Hermes CLI | build-apps installs and configures Hermes only with Smart Chats enabled. Direct LLM skips it. The upstream installer URL remains mutable; the fetched script hash is recorded. |
+| Install Luxonis udev rules | install-parity-services writes the USB vendor rule. Attached-device access requires hardware verification. |
+| Seed minimal Home Assistant config | finalize installs the pinned configuration into the persistent homeassistant directory. |
+| Install ROS 2 Jazzy | build-apps sources ros_jazzy_install.sh as root on the Trixie/ARM64 image. It installs the Rospian key/repository and ROS base when absent, configures bashrc, installs individual colcon/ament packages and builds datatypes in the user's overlay. Existing ROS skips base installation but rebuilds datatypes. Other distributions/architectures are outside this image path. Verify bashrc ownership and sourcing in the target shell. |
+| Install setup files | finalize copies the eyes animation and data link and creates a Cerebra URI link and handler with a maximized Chromium app window retaining window borders. A separate desktop autostart opens System / Hardware IDs once after readiness. The installer creates Cerebra.html and links setup/update-pib.sh as /usr/local/bin/update-pib. Repository search found no creation of the latter in the recipe. This is a confirmed missing command link. |
+| Set up pib Marimo service | build-apps installs Marimo and creates notebooks; install-parity-services installs/enables the pinned unit; first-boot waits for its HTTP endpoint. Installer additionally tests import as pib. |
+| Install DB browser | os-packages installs sqlitebrowser. |
+| Install Tinkerforge | os-packages installs the signing key, repository, packages, brickd configuration and CPU/Nice override; finalize enables brickd. Installer restarts the running service. |
+| Set up IP dispatcher | finalize installs 99-pib-e2-update-ip and initializes both IP files to loopback. Dispatcher refreshes them on network events. The live installer immediately requires a routable IPv4 address. Confirm refresh after networking starts, including offline boot. |
+| Adjust system settings | build-apps sources the pinned helper and applies full KMS/display settings, Wi-Fi power-save configuration, IPv4 precedence and PipeWire OOM drop-ins. Live systemctl/nmcli/iw actions are omitted in the chroot. First boot resolves APT IPv4 preference using actual routes; finalize enables SSH. GNOME settings are Ubuntu-only. The installer's Chromium password-store override is staged in finalize. |
+| Install WirePlumber volume drop-in | build-apps copies the pinned file to the user's WirePlumber directory. |
+| Install WirePlumber ReSpeaker mic array drop-in | build-apps copies the second pinned file. |
+| Set default output volume | The user audio-defaults service applies volume and attempts the ReSpeaker profile when the desktop audio session is available. Actual sink and microphone behavior needs hardware verification. |
+| Install Cerebra locally | Legacy local path only; not applicable to the Docker image. |
+| Docker: Install Docker Engine | os-packages installs pinned Docker/Compose packages. configure-base selects the classic image store for offline import. The live installer skips installation when Docker exists. |
+| Docker: Add user pib to docker group | configure-base adds pib to docker and sets its primary group to pib. |
+| Docker: Verify vendored pib-blockly | The installer checks the vendored source. The image stages the locked source and prebuilt images; no equivalent invocation was found. Confirm whether acquisition validates the same contract. |
+| Docker: Set up Hermes view service | Smart Chats only. install-parity-services installs/enables the pinned service; the enabled unit is wanted by docker.service and runs before Docker. The installer also runs apply.sh check-view. An equivalent explicit check was not established. |
+| Docker: Build and start containers | acquire-containers resolves backend profile all and optional hermes plus Cerebra Compose images; first-boot imports and starts them with matching profiles, --no-build and --pull never. Hardware variant and Smart Chats are exported for startup. Registry failure/local-build fallback is intentionally unavailable offline. The image records resolved deployment configuration after readiness. |
+| Docker: Set up Docker cleaner service | install-parity-services installs/enables docker_cleaner.service; first boot orders it around startup. Live installer starts it immediately. |
+| Docker: Set up update watchdog helper | install-parity-services installs the helper and validates its scoped sudoers rule. |
+| Docker: Set up host-side update service | install-parity-services installs update service/path/check units, marker and optional recovery helper/unit. First boot records Compose configuration and enables recovery after readiness. |
+| Docker: Set up host-side display web service | install-parity-services installs/enables the display service/path. The live installer starts the path immediately. |
+| Docker: Open database permissions | The installer tests the configured database file's existence in the Flask container and reports stat; despite its name it does not chmod the file. Image first boot waits for Flask HTTP readiness. Neither check proves a write succeeds. Verify on a disposable deployment. |
+| Verify voice assistant | first-boot runs the pinned voice_healthcheck.sh, including its absent-service handling. |
+| Install robot model | acquire-assets runs the pinned robot model installer for the selected variants and stages verified model assets. |
+| Clean up | Live installer removes its temporary broad sudo rule; image never grants that rule. Offline first boot removes the OCI archive only after successful readiness. The legacy source deletion does not apply. |
+
+### Helper branches and limits
+
+The default installer selects pib5edu and enables Smart Chats. Its variant
+resolver also accepts pib4edu, pib4advanced, pib5advanced and pib5museum.
+The image selects a variant per output and sets /etc/pib_hardware_variant;
+Smart Chats is frozen in the build lock and /etc/pib_smart_chats.
+Both Compose configurations are resolved with the selected release. Verify
+hardware-specific behavior on each supported device. The image's direct-LLM
+profile omits the Hermes CLI, service and Compose profile.
+
+The system-settings helper enables SSH, reloads systemd, applies persistent
+network/audio settings, and conditionally handles Pi display, Trixie browser
+and Ubuntu GNOME settings. The image performs persistent operations offline
+and enables SSH for boot. Live reloads are unnecessary before the target boots.
+The helper preserves full KMS, repairs FKMS if found, or appends KMS if absent.
+The image intentionally keeps power warnings and avoids forced turbo.
+APT hardening only forces IPv4 when no default IPv6 route exists.
+
+The ROS helper skips unsupported OS/architecture, reuses an existing ROS base,
+and always builds the datatype overlay. The image invokes it during construction.
+System package availability and unpinned external installers can change.
+The standard installer's legacy mode, models-only/verify-only and display-repair
+commands are separate operator entry points, not default Docker installation
+steps. Image construction uses the models-only entry point for asset staging.
+
+The browser handler in finalize registers only the pib-cerebra URI scheme.
+It does not set the generic browser alternative or HTML/HTTP/HTTPS defaults.
+The x-www-browser desktop override passes the basic password-store option to
+whatever alternative is selected. Verify the alternative and XDG defaults on
+a fresh desktop session. The shortcut invokes Chromium explicitly.
+
+The revision-file writer is in [setup-pib.sh, lines 765–905](https://github.com/pib-rocks/pib-backend/blob/e1e3e241f07d4b47c78c7fa77fcef66e74341435/setup/setup-pib.sh#L765-L905). Its clone step calls the writer. The image's first-boot deployment record serves recovery and does not itself write those two API files.
