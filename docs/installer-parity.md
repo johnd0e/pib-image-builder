@@ -75,6 +75,33 @@ hardware boot provide different kinds of evidence.
 | OAK and Tinkerforge | Stage the upstream USB access rule and install Tinkerforge packages during image construction. Device access and audio/display behavior require attached hardware for acceptance. | `recipe/pib-e2-os-packages`, `recipe/pib-e2-image-preflight`; check the OAK udev rule. |
 | Desktop assets | Copy the animated eyes and PIB data link and provide a Cerebra shortcut. The recipe also opens System / Hardware IDs once after first-start readiness in the PIB desktop session. | `recipe/pib-e2-finalize`, `tests/test-e2-cerebra-shortcut.sh`; verify the desktop session on hardware. |
 
+## Source comparison and open gaps
+
+The comparison against backend `v0.7.24` covers the default Docker installation
+path and the current locked image recipe. The paired Cerebra release supplies
+the frontend. The standard installer is the reference for runtime behavior.
+The build lock identifies the actual commits used for each image.
+
+| Installer behavior | Current image recipe | Status and verification |
+| --- | --- | --- |
+| Wi-Fi power saving | The installer writes a NetworkManager drop-in with `wifi.powersave = 2` and attempts to apply it to the live interface. The recipe keeps Wi-Fi available but does not install this drop-in explicitly. | Open gap. Check the effective NetworkManager configuration on the target and decide whether to reuse the persistent setting. |
+| Host address selection | The installer appends IPv4 precedence to `/etc/gai.conf` when absent. The recipe does not explicitly apply this setting. | Open gap. Review the intended network policy before adopting it. |
+| APT network resilience | The installer writes retry and timeout settings and conditionally prefers IPv4 when no default IPv6 route exists. The recipe does not explicitly install this configuration. | Open gap. First boot is offline, but subsequent host package operations may be affected. A build chroot's routes do not establish the robot's network policy. |
+| Audio memory protection | The installer writes systemd drop-ins for the user manager and PipeWire/WirePlumber services to set OOM priorities. The recipe copies audio defaults but does not explicitly install these drop-ins. | Open gap. Compare effective unit settings on the robot and verify audio under memory pressure. |
+| Vendored Blockly | The installer checks for `custom-blocks.ts`. The recipe uses the pinned backend payload but has no matching explicit check identified in the recipe or tests. | Verification gap. Confirm the file in the built root filesystem and consider adding a preflight check. |
+| Database permissions | The installer checks the configured SQLite file inside the running Flask container. The recipe waits for the Flask HTTP endpoint after startup. | Partial coverage. Verify the database path and permissions on the running robot; HTTP readiness alone does not establish them. |
+
+The recipe sources the pinned ROS and display helpers, installs the matching
+service units, and starts the pinned Compose profiles after importing local
+images. It deliberately avoids live desktop and audio operations during the
+build. The table records actions found in source; a missing explicit action
+does not establish the effective setting inherited from the base OS.
+
+For physical acceptance, compare the effective settings and service behavior
+on a standard installation and an image of the same release and hardware
+variant. Record the image hash, source commits and any manual changes. Include
+network customization, audio, database access and Blockly in that comparison.
+
 ## Validation limits
 
 Static preflight establishes file and configuration contracts. It does not
