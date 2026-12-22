@@ -49,6 +49,9 @@ For each upstream change, identify whether it affects ordinary installation beha
 
 ## When the upstream installer changes
 
+Use the [PIB release parity skill](../skills/pib-release-parity/SKILL.md) when
+reviewing a new release and updating the recipe.
+
 1. Compare the old and new pinned backend tags and the corresponding Cerebra tags. Start with `setup/setup-pib.sh`, follow changed sourced or invoked helpers, then inspect Compose files, package lists, service units and variant-specific assets. For example, in a backend clone run `git diff OLD_TAG NEW_TAG -- setup docker-compose.yaml`.
 2. Map each relevant change to its owner in the image builder. Update acquisition for changed assets, the OS or app helper for installation changes, and first-boot logic for runtime changes. Preserve hardware-variant behavior and the offline first-boot contract.
 3. Classify dependencies as required, disabled or retired. Remove obsolete installation, data, service and readiness paths. Follow the [dependency lifecycle policy](dependency-lifecycle-policy.md). Add a focused adapter only for a demonstrated incompatibility. Record the upstream revision and evidence when a decision depends on them.
