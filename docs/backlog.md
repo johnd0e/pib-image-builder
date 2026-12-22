@@ -105,11 +105,16 @@ filesystems, including hard-linked inputs, partial downloads and retained
 runs. Provide a standard, auditable way to preview and remove old unused
 cache entries while preserving active and referenced data.
 
-Review preparation, variant builds and publication concurrency. The build
-lock currently serializes heavy work on one host, while separate Actions
-runs can queue or prepare independently. Evaluate enforcing one build at
-a time and how to keep queued work visible without cancelling useful work.
-Measure disk and memory pressure before changing the policy.
+Review preparation, variant builds and publication concurrency. Separate
+Actions runs can interleave preparation and build jobs on the same runner.
+A later run's preparation can occupy the runner while an earlier run's
+build waits. The host build lock serializes heavy work, while Actions
+schedules the jobs separately.
+
+Evaluate how this interleaving affects queue time, total time to a usable
+image, fairness, cache reuse, disk space and memory pressure. Compare
+per-job scheduling with serializing each complete workflow on the host.
+Keep queued work visible and avoid cancelling useful work.
 
 Verify cancellation of queued and running workflows through GitHub Actions
 and the CLI/API. Check how cancellation reaches detached systemd workers,
@@ -120,7 +125,8 @@ Acceptance criteria
 
 - Record retention limits, free-space behavior, preview/apply commands and
   safeguards for active or referenced data.
-- Record the concurrency decision and tests for simultaneous requests.
+- Record the concurrency decision and tests for simultaneous requests,
+  including interleaved preparation and build jobs and their queue delays.
 - Verify queued and running cancellation, worker shutdown, lock release and
   safe retry using a disposable environment.
 
