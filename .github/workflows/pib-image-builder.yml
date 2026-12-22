@@ -34,6 +34,11 @@ on:
         required: true
         type: boolean
         default: false
+      replace_manifest:
+        description: Replace an existing matching manifest after a successful build
+        required: false
+        type: boolean
+        default: false
       cleanup_failed_raw_run_ids:
         description: Optional failed seed_image_preflight or pimod_build raw run IDs to clean before capacity checks (requires version or fork_run_id)
         required: false
@@ -58,6 +63,7 @@ jobs:
           set -euo pipefail
           python3 tests/test-portable-builder.py
           python3 tests/test-export-published-manifests.py
+          python3 tests/test-publish-replacement.py
           for check in tests/test-e2-*.sh; do bash "$check"; done
           bash tests/test-workflow-dispatch.sh
           python3 tests/test-ghcr-docker-load.py
@@ -278,5 +284,6 @@ jobs:
           PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
           PIB_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
           PIB_ENSURE_RELEASE: ${{ github.event_name == 'push' && 'true' || 'false' }}
+          PIB_REPLACE_MANIFEST: ${{ github.event_name == 'workflow_dispatch' && inputs.replace_manifest && 'true' || 'false' }}
           MANIFEST_DIR: ${{ runner.temp }}/pib-release
         run: bash scripts/publish-workflow-manifest.sh

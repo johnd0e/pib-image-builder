@@ -14,6 +14,7 @@ Options:
   --min-free-gib N     Minimum free GiB before preparation (default: 100)
   --publish-manifest   Upload the generated manifest to an existing matching
                        stable GitHub Release
+  --replace-manifest   Replace the matching release asset after a successful build
   --cleanup-failed-raw-run-ids IDS
                        Clean exact failed seed_image_preflight or pimod_build raw runs before
                        capacity checks (requires --version or --fork-run-id)
@@ -33,6 +34,7 @@ run_id=''
 fork_run_id=''
 version=''
 publish_manifest='false'
+replace_manifest='false'
 min_free_gib=100
 cleanup_run_ids_csv=''
 
@@ -46,11 +48,13 @@ while (($#)); do
     --cleanup-failed-raw-run-ids) (($# >= 2)) || die '--cleanup-failed-raw-run-ids requires a value'; cleanup_run_ids_csv=$2; shift 2 ;;
     --min-free-gib) (($# >= 2)) || die '--min-free-gib requires a value'; min_free_gib=$2; shift 2 ;;
     --publish-manifest) publish_manifest='true'; shift ;;
+    --replace-manifest) replace_manifest='true'; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
   esac
 done
 
+[[ "$replace_manifest" != true || "$publish_manifest" == true ]] || die "--replace-manifest requires --publish-manifest"
 [[ "$variant" =~ ^(all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum)$ ]] || die "unsupported variant: $variant"
 source_count=0
 [[ -z "$run_id" ]] || ((source_count+=1))
@@ -90,7 +94,7 @@ default_branch="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBran
   || die 'target repository returned an invalid default branch'
 
 workflow='.github/workflows/pib-image-builder.yml'
-fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest" --field "min_free_gib=$min_free_gib")
+fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest" --field "replace_manifest=$replace_manifest" --field "min_free_gib=$min_free_gib")
 [[ -z "$run_id" ]] || fields+=(--field "run_id=$run_id")
 [[ -z "$fork_run_id" ]] || fields+=(--field "fork_run_id=$fork_run_id")
 [[ -z "$version" ]] || fields+=(--field "version=$version")

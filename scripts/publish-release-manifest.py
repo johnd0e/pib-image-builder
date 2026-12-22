@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import uuid
 import os
 import re
 import sys
@@ -108,9 +110,48 @@ def main() -> None:
     name = path.name
     upload_base = release["upload_url"].split("{", 1)[0]
     upload_url = f"{upload_base}?{urllib.parse.urlencode({'name': name})}"
-    status, asset = request("POST", upload_url, token, data=content, content_type="application/octet-stream")
-    if status not in (200, 201) or not isinstance(asset, dict) or asset.get("state") != "uploaded" or asset.get("size") != len(content):
-        fail(f"GitHub did not confirm a complete asset upload: HTTP {status} {asset}")
+    matches = [a for a in release.get("assets", []) if a.get("name") == name]
+    if len(matches) > 1:
+        fail("multiple matching release assets")
+    backup_url = None
+    if matches:
+        existing = matches[0]
+        if existing.get("digest") == "sha256:" + hashlib.sha256(content).hexdigest():
+            print(f"PIB_RELEASE_MANIFEST_UPLOAD=PASS tag={tag} name={name} bytes={len(content)} unchanged=true")
+            print("PIB_RELEASE_METADATA_EDITED=NO")
+            return
+        if os.environ.get("PIB_REPLACE_MANIFEST") != "true":
+            fail("matching asset already exists; explicit replacement is required")
+        asset_id = existing.get("id")
+        if type(asset_id) is not int or asset_id <= 0:
+            fail("existing asset has no valid ID")
+        backup_url = f"{api}/repos/{repo_path}/releases/assets/{asset_id}"
+        backup_name = name + ".backup-" + uuid.uuid4().hex
+        status, renamed = request("PATCH", backup_url, token,
+            data=json.dumps({"name": backup_name}).encode(), content_type="application/json")
+        if status != 200 or not isinstance(renamed, dict) or renamed.get("name") != backup_name:
+            fail(f"could not preserve existing asset: HTTP {status} {renamed}")
+    try:
+        status, asset = request("POST", upload_url, token, data=content, content_type="application/octet-stream")
+        if status not in (200, 201) or not isinstance(asset, dict) or asset.get("state") != "uploaded" or asset.get("size") != len(content):
+            raise RuntimeError(f"GitHub did not confirm a complete asset upload: HTTP {status} {asset}")
+    except Exception as error:
+        if backup_url:
+            try:
+                status, restored = request("PATCH", backup_url, token,
+                    data=json.dumps({"name": name}).encode(), content_type="application/json")
+                if status != 200 or not isinstance(restored, dict) or restored.get("name") != name:
+                    fail(f"upload failed ({error}); backup retained, restore failed: HTTP {status} {restored}")
+            except Exception as restore_error:
+                fail(f"upload failed ({error}); inspect backup {backup_url}: {restore_error}")
+        fail(str(error))
+    if backup_url:
+        try:
+            status, detail = request("DELETE", backup_url, token)
+            if status != 204:
+                print(f"PIB_RELEASE_BACKUP_RETAINED={backup_url} HTTP {status}")
+        except Exception as error:
+            print(f"PIB_RELEASE_BACKUP_RETAINED={backup_url} {error}")
     print(f"PIB_RELEASE_MANIFEST_UPLOAD=PASS tag={tag} name={name} bytes={len(content)} url={asset.get('browser_download_url', '')}")
     print("PIB_RELEASE_METADATA_EDITED=NO")
 
