@@ -146,6 +146,21 @@ Acceptance criteria
 - Verify queued and running cancellation, worker shutdown, lock release and
   safe retry using a disposable environment.
 
+## Assess building ARM64 images on an x86 host
+
+Evaluate the feasibility and cost of building the same ARM64 images on an x86
+host. Compare full-system emulation with available virtualization approaches.
+KVM normally accelerates guests of the host architecture, so evaluate where
+ARM64 emulation would still be required.
+
+Acceptance criteria
+
+- Identify the required host tools, privileges, storage and network access.
+- Estimate build time, memory use and operational complexity against the native
+  ARM64 worker, using a disposable trial if practical.
+- Record whether the resulting image can pass the existing validation and
+  offline first-boot checks, and recommend whether to pursue this route.
+
 ## Evaluate a simpler documentation structure
 
 Map the maintained documentation files and their links and dependencies.
