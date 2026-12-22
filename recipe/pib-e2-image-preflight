@@ -126,7 +126,9 @@ grep -qx 'PasswordAuthentication yes' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.c
 grep -qx 'PubkeyAuthentication yes' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
 grep -qx 'KbdInteractiveAuthentication no' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
 grep -qx 'PermitRootLogin no' "$rootfs/etc/ssh/sshd_config.d/00-pib-e2.conf"
-[[ "$(stat -c %u:%g "$rootfs/home/pib")" == 1000:1000 ]]
+[[ "$(stat -c %u:%g "$rootfs/home/pib")" == "1000:$pib_gid" ]] || {
+  echo "The pib home must be owned by UID 1000 and primary GID $pib_gid." >&2; exit 32;
+}
 [[ "$(stat -c %a "$rootfs/home/pib/.ssh")" == 700 ]]
 [[ "$(stat -c %a "$rootfs/home/pib/.ssh/authorized_keys")" == 600 ]]
 cmp -s "$authorized_keys" "$rootfs/home/pib/.ssh/authorized_keys"

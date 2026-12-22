@@ -40,4 +40,8 @@ for initial in pi pib empty; do
   source "$tmp/block"
   [[ "$(cat "$tmp/user")" == pib && "$(cat "$tmp/primary")" == pib && -e "$tmp/group" ]]
 done
+grep -Fq '== "1000:$pib_gid"' "$root/recipe/pib-e2-image-preflight"
+if grep -Fq '== 1000:1000' "$root/recipe/pib-e2-image-preflight"; then
+  echo 'Image preflight must use the resolved primary group.' >&2; exit 1
+fi
 echo 'E2 primary group configuration checks passed.'
