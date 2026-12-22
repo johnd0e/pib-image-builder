@@ -107,6 +107,13 @@ else
   echo 'CI_WRAPPER=ABSENT_OR_UNSAFE'
 fi
 
+echo '== trusted recipe snapshot =='
+set +e
+bash "$repo_root/scripts/check-trusted-recipe.sh"
+trusted_exit=$?
+set -e
+printf 'TRUSTED_RECIPE_CHECK_EXIT=%s\n' "$trusted_exit"
+
 echo '== guarded runner health check =='
 set +e
 sudo -n "$wrapper" check
