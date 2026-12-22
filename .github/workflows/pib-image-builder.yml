@@ -183,7 +183,7 @@ jobs:
     if: needs.prepare.result == 'success'
     needs: [validate, prepare]
     permissions:
-      contents: write
+      contents: read
     environment: pib-image-builder
     runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
     timeout-minutes: 360
@@ -198,6 +198,8 @@ jobs:
           # Keep five minutes for manifest and release publication after the build.
           printf 'epoch=%s\n' "$(( $(date +%s) + 360 * 60 - 300 ))" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify prepared run and build image
         id: image
         env:
@@ -239,17 +241,41 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/create-release-manifest.py "$PIB_RUN_ID" "$PIB_VARIANT"
-      - name: Upload manifest to release
+      - name: Transfer manifest for release publication
         if: github.event_name == 'push' || inputs.publish_manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: pib-imager-manifest
+          path: ${{ steps.manifest.outputs.manifest_path }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  publish:
+    if: needs.build.result == 'success' && (github.event_name == 'push' || inputs.publish_manifest)
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    environment: pib-release-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/publish-release-manifest.py
+            scripts/publish-workflow-manifest.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pib-imager-manifest
+          path: ${{ runner.temp }}/pib-release
+      - name: Publish manifest to matching release
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
+          GITHUB_TOKEN: ${{ secrets.PIB_RELEASE_TOKEN || github.token }}
+          PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}
+          PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
           PIB_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
           PIB_ENSURE_RELEASE: ${{ github.event_name == 'push' && 'true' || 'false' }}
-          PIB_MANIFEST_VERSION: ${{ steps.manifest.outputs.software_version }}
-        run: |
-          set -euo pipefail
-          tag="$PIB_RELEASE_TAG"
-          if [[ -z "$tag" ]]; then tag="$PIB_MANIFEST_VERSION"; fi
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Could not resolve a stable release tag for the manifest.' >&2; exit 1; }
-          python3 scripts/publish-release-manifest.py "$tag" "$MANIFEST_PATH"
+          MANIFEST_DIR: ${{ runner.temp }}/pib-release
+        run: bash scripts/publish-workflow-manifest.sh

@@ -7,10 +7,8 @@ grep -Fq 'python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB
   || { echo 'Workflow must invoke the Imager publisher with Python.' >&2; exit 1; }
 grep -Fq 'Create the Raspberry Pi Imager manifest' "$workflow" \
   || { echo 'Workflow must publish the Imager-compatible release manifest.' >&2; exit 1; }
-grep -Fq 'PIB_MANIFEST_VERSION: ${{ steps.manifest.outputs.software_version }}' "$workflow" \
-  || { echo 'Manual manifest uploads must use the version output from the verified manifest generator.' >&2; exit 1; }
-grep -Fq 'tag="$PIB_MANIFEST_VERSION"' "$workflow" \
-  || { echo 'Manual manifest uploads must select the matching release tag from the generator output.' >&2; exit 1; }
+grep -Fq 'PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}' "$workflow" \
+  || { echo 'Publication must use the prepared run identity.' >&2; exit 1; }
 grep -Fq 'init_format": "cloudinit-rpi"' "$repo_root/recipe/pib-e2-ci-image-http-server" \
   || { echo 'LAN catalog must advertise Raspberry Pi Trixie cloud-init customisation.' >&2; exit 1; }
 grep -Fq 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware' "$repo_root/recipe/pib-e2-image-preflight" \
