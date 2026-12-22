@@ -92,6 +92,7 @@ used for each image.
 | Installer behavior | Image handling |
 | --- | --- |
 | Wi-Fi power saving, IPv4 precedence and audio OOM protection | The build invokes the pinned installer's persistent settings functions. Live interface and systemd reload operations are deferred to normal boot. |
+| OS package updates | Refresh APT metadata and install required packages in `recipe/pib-e2-os-packages`, following the default Docker installer without a general OS upgrade. The legacy local installer has a separate upgrade step. |
 | APT network resilience | The build installs retries and timeouts without forcing IPv4. First boot invokes the pinned helper again using the target's actual IPv6 routes. |
 | Vendored Blockly | The installer checks `custom-blocks.ts`. Compare the pinned source and payload during recipe maintenance. |
 | Database permissions | The installer checks the configured SQLite file in the running Flask container. The image waits for Flask readiness. The two checks provide different evidence. |
