@@ -24,6 +24,11 @@ on:
         type: choice
         default: pib5edu
         options: [all, pib4advanced, pib4edu, pib5advanced, pib5edu, pib5museum]
+      min_free_gib:
+        description: Minimum free GiB before preparation (default 100)
+        required: false
+        type: string
+        default: '100'
       publish_manifest:
         description: Upload the verified manifest to the existing matching release
         required: true
@@ -94,6 +99,7 @@ jobs:
           PIB_INPUT_VERSION: ${{ inputs.version || '' }}
           PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
           PIB_E2_LOCK_WAIT_MAX_SECONDS: 600
+          PIB_E2_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
         run: |
           set -euo pipefail
           # A rerun observing its own detached work must not wait for the

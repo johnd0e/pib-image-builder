@@ -48,7 +48,7 @@ grep -Fq 'cleanup-raw "$run_id"' "$host_preflight"
 grep -Fq "check_copy \"\$repo_root/scripts/cleanup-failed-build-raw.sh\" /usr/local/sbin/pib-e2-cleanup-failed-build-raw" "$host_preflight"
 fork_check_line="$(grep -nF 'verify-prepared "$fork_run_id"' "$host_preflight" | head -n 1 | cut -d: -f1)"
 cleanup_call_line="$(grep -nF 'cleanup-raw "$run_id"' "$host_preflight" | cut -d: -f1)"
-normal_check_line="$(grep -nF '/usr/local/sbin/pib-e2-ci-runner-privileged check' "$host_preflight" | tail -n 1 | cut -d: -f1)"
+normal_check_line="$(grep -nF '  check_runner_health' "$host_preflight" | tail -n 1 | cut -d: -f1)"
 [[ "$fork_check_line" -lt "$cleanup_call_line" && "$cleanup_call_line" -lt "$normal_check_line" ]] || {
   echo 'A requested fork source must be fully verified before cleanup; normal capacity check must follow cleanup.' >&2
   exit 1

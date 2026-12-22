@@ -11,6 +11,7 @@ Usage:
 Options:
   --variant NAME       Image variant or all (default: pib5edu)
   --repo OWNER/REPO    GitHub repository (default: detected from this checkout)
+  --min-free-gib N     Minimum free GiB before preparation (default: 100)
   --publish-manifest   Upload the generated manifest to an existing matching
                        stable GitHub Release
   --cleanup-failed-raw-run-ids IDS
@@ -32,6 +33,7 @@ run_id=''
 fork_run_id=''
 version=''
 publish_manifest='false'
+min_free_gib=100
 cleanup_run_ids_csv=''
 
 while (($#)); do
@@ -42,6 +44,7 @@ while (($#)); do
     --fork-run-id) (($# >= 2)) || die '--fork-run-id requires a value'; fork_run_id=$2; shift 2 ;;
     --version) (($# >= 2)) || die '--version requires a value'; version=$2; shift 2 ;;
     --cleanup-failed-raw-run-ids) (($# >= 2)) || die '--cleanup-failed-raw-run-ids requires a value'; cleanup_run_ids_csv=$2; shift 2 ;;
+    --min-free-gib) (($# >= 2)) || die '--min-free-gib requires a value'; min_free_gib=$2; shift 2 ;;
     --publish-manifest) publish_manifest='true'; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -70,6 +73,7 @@ if [[ -n "$cleanup_run_ids_csv" ]]; then
     seen_cleanup_run_ids[$cleanup_run_id]=1
   done
 fi
+[[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || die 'invalid --min-free-gib (expected 1-100)'
 command -v gh >/dev/null 2>&1 || die 'GitHub CLI (gh) is required'
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd -- "$repo_root"
@@ -86,7 +90,7 @@ default_branch="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBran
   || die 'target repository returned an invalid default branch'
 
 workflow='.github/workflows/pib-image-builder.yml'
-fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest")
+fields=(--field "variant=$variant" --field "publish_manifest=$publish_manifest" --field "min_free_gib=$min_free_gib")
 [[ -z "$run_id" ]] || fields+=(--field "run_id=$run_id")
 [[ -z "$fork_run_id" ]] || fields+=(--field "fork_run_id=$fork_run_id")
 [[ -z "$version" ]] || fields+=(--field "version=$version")
@@ -97,7 +101,7 @@ printf 'Dispatching %s on %s: variant=%s' "$workflow" "$default_branch" "$varian
 [[ -z "$fork_run_id" ]] || printf ' fork_run_id=%s' "$fork_run_id"
 [[ -z "$version" ]] || printf ' version=%s' "$version"
 [[ -z "$cleanup_run_ids_csv" ]] || printf ' cleanup_failed_raw_run_ids=%s' "$cleanup_run_ids_csv"
-printf ' publish_manifest=%s\n' "$publish_manifest"
+printf ' publish_manifest=%s min_free_gib=%s\n' "$publish_manifest" "$min_free_gib"
 
 gh workflow run "$workflow" --repo "$repo" --ref "$default_branch" "${fields[@]}"
 printf 'WORKFLOW_DISPATCH=ACCEPTED repository=%s ref=%s\n' "$repo" "$default_branch"

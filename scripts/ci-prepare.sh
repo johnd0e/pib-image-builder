@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 [[ $# == 3 && $1 =~ ^[0-9]+$ && $2 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || exit 2
 id=$1 version=$2 variant=$3
+min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
+[[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || { echo 'Invalid minimum free GiB.' >&2; exit 2; }
 case "$variant" in all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) exit 2 ;; esac
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 stage_root="${PIB_E2_STAGE_ROOT:-$(python3 "$script_dir/host-settings.py" get stage_root)}"
@@ -9,6 +11,11 @@ directory="$stage_root/ci-prepare"
 log="$directory/$id.log"
 status="$directory/$id.exit"
 unit="pib-e2-prepare-gh-$id.service"
+mkdir -p "$directory"
+policy="$directory/$id.min-free-gib"
+if [[ ! -e "$policy" && ! -s "$status" ]] && ! systemctl is-active --quiet "$unit"; then
+  (set -o noclobber; printf '%s\n' "$min_free_gib" >"$policy")
+fi
 if [[ ! -s "$status" ]] && ! systemctl is-active --quiet "$unit"; then
   bash "$(dirname -- "$0")/prepare-run.sh" stage
 fi

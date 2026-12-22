@@ -52,7 +52,7 @@ resolve_line="$(grep -nF 'name: Resolve requested image build' "$workflow" | cut
   exit 1
 }
 cleanup_line="$(grep -nF 'cleanup-raw "$run_id"' "$host_preflight" | cut -d: -f1)"
-normal_check_line="$(grep -nF 'sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check' "$host_preflight" | tail -n 1 | cut -d: -f1)"
+normal_check_line="$(grep -nF '  check_runner_health' "$host_preflight" | tail -n 1 | cut -d: -f1)"
 prepare_job_line="$(grep -n '^  prepare:' "$workflow" | cut -d: -f1)"
 prepare_action_line="$(grep -nF 'name: Select existing run or prepare inputs' "$workflow" | cut -d: -f1)"
 build_job_line="$(grep -n '^  build:' "$workflow" | cut -d: -f1)"

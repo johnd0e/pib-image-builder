@@ -92,9 +92,11 @@ for source in "$backend" "$cerebra"; do [[ -d "$source/.git" ]] || die "source c
 [[ "$(git -C "$cerebra" rev-parse HEAD)" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"]["cerebra"]["commit"])' "$lock_file")" ]] || die 'Cerebra checkout does not match the lock'
 
 available_bytes="$(df -B1 --output=avail "$run_dir" | tail -n 1 | tr -d ' ')"
-required_bytes=107374182400
+min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
+[[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || die 'invalid minimum free GiB'
+required_bytes=$((min_free_gib * 1073741824))
 printf 'available_bytes=%s required_bytes=%s\n' "$available_bytes" "$required_bytes"
-[[ "$available_bytes" =~ ^[0-9]+$ && "$available_bytes" -ge "$required_bytes" ]] || die 'less than 100 GiB is free for input and image artifacts'
+[[ "$available_bytes" =~ ^[0-9]+$ && "$available_bytes" -ge "$required_bytes" ]] || die "less than $min_free_gib GiB is free for input and image artifacts"
 
 for path in "$run_dir/inputs" "$run_dir/logs" "$run_dir/logs/containers"; do
   [[ ! -L "$path" ]] || die "acquisition directory is a symlink: $path"

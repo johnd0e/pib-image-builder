@@ -44,6 +44,9 @@ if [[ -n "$cleanup_run_ids_csv" ]]; then
   printf 'HOST_PREFLIGHT_CLEANUP_IDS_VALIDATED count=%s\n' "${#cleanup_run_ids[@]}"
 fi
 
+min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
+[[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || { echo 'HOST_PREFLIGHT_FAIL invalid minimum free GiB' >&2; exit 2; }
+
 host_user="$(python3 "$repo_root/scripts/host-settings.py" get user)"
 host_group="$(python3 "$repo_root/scripts/host-settings.py" get group)"
 check_copy() {
@@ -119,6 +122,22 @@ while ! flock -n -x 9; do
 done
 printf 'HOST_BUILD_LOCK_IDLE=PASS time=%s\n' "$(date -Is)"
 
+check_runner_health() {
+  local output available_bytes rc=0
+  output="$(sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check 2>&1)" || rc=$?
+  printf '%s\n' "$output"
+  ((rc != 0)) || return 0
+  # Only the single capacity failure may be waived by an explicit lower threshold.
+  available_bytes="$(sed -nE 's/^Free NVMe space \(100 GiB\)[[:space:]]+FAIL:([0-9]+)$/\1/p' <<<"$output")"
+  if [[ "$min_free_gib" != 100 && "$available_bytes" =~ ^[0-9]+$ ]] \
+    && grep -Fxq 'RUNNER_CHECK=FAIL failures=1' <<<"$output" \
+    && ((available_bytes >= min_free_gib * 1073741824)); then
+    printf 'HOST_CAPACITY_OVERRIDE=PASS min_free_gib=%s free_bytes=%s\n' "$min_free_gib" "$available_bytes"
+    return 0
+  fi
+  return "$rc"
+}
+
 if [[ -n "$cleanup_run_ids_csv" ]]; then
   # The root cleanup helper takes the same lock itself; release the probe lock
   # immediately before handing off so it can acquire exclusive ownership.
@@ -127,9 +146,9 @@ if [[ -n "$cleanup_run_ids_csv" ]]; then
     printf 'HOST_CLEANUP_START run_id=%s\n' "$run_id"
     sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged cleanup-raw "$run_id"
   done
-  sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
+  check_runner_health
 else
-  sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
+  check_runner_health
   exec 9>&-
 fi
 echo 'BUILD_HOST_PREFLIGHT=PASS'
