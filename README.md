@@ -2,8 +2,7 @@
 
 Build reusable Raspberry Pi OS images for PIB robots from pinned software and
 container images. GitHub Actions runs the build on a self-hosted ARM64 Linux
-runner. The finished image is served over the build host's LAN and installs
-the bundled PIB software offline on first boot.
+runner. The finished image installs the bundled PIB software offline on first boot.
 
 ## Set up with an agent
 
@@ -16,10 +15,13 @@ For manual setup, follow the [deployment guide](docs/deploy-builder.md).
 1. Ask your agent to build the desired hardware variant using the
    [PIB image-builder workflow skill](skills/pib-image-builder-workflow/SKILL.md),
    or start it from **Actions → PIB image builder → Run workflow**.
-2. Open the finished `.rpi-imager-manifest` in Raspberry Pi Imager 2.x on the same
-   LAN as the build host, then flash the image for your robot.
+2. Open the finished `.rpi-imager-manifest` in Raspberry Pi Imager 2.x, then
+   flash the image for your robot.
 3. Boot the robot and check progress and readiness in the
    [first-boot guide](docs/first-boot.md).
+
+**Note:** The current publisher serves images from the build host on its LAN.
+This is temporary. See the [publication backlog](docs/backlog.md#parameterize-image-publication-and-the-manifest-download-url).
 
 ## Documentation
 
