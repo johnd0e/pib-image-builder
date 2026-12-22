@@ -8,9 +8,11 @@ Avoid a speculative preflight for every package. Prefer the pinned upstream inst
 
 This keeps the recipe small and avoids multiplying version-specific branches and checks. It also makes the support boundary explicit. Existing deployed images remain unchanged.
 
-## Ollama as the first application
+## Local Ollama and Qwen
 
-The verified v0.7.21 and v0.7.22 upstream fresh installers retired local Ollama/Qwen and no longer supply its Modelfile. The previous builder retained a separately pinned runtime, model downloads, filesystem permissions, service ordering and first-boot checks. We removed that legacy installation path because it added failure modes without serving the current releases.
+A separate model and runtime increase image size and add download, storage,
+permissions and startup requirements. Omit those components when the pinned
+installer does not require them.
 
 The current adapter checks the pinned backend's retirement evidence and absence of the Modelfile, recording the source commit and evidence hash in the build lock. Image preflight checks that the retired runtime and service are absent. Older releases requiring Ollama are currently unsupported.
 

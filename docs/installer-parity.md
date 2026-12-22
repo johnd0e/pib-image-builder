@@ -4,24 +4,16 @@
 
 The reference is the selected backend release's `setup/setup-pib.sh`, its
 invoked helpers and Compose configuration, together with the paired Cerebra
-release. Compare the pinned revisions in each build lock. The historical
-v0.7.18 comparison is evidence of earlier differences, not proof of current
-runtime parity. Inspect the built candidate and perform physical acceptance
-separately.
+release. Compare the pinned revisions in each build lock. Inspect the built
+candidate and perform physical acceptance separately.
 
-## Cloud-init warning on Trixie
+## Cloud-init compatibility on Trixie
 
-On the first physical boot of v0.7.23 pib5edu, cloud-init reported
-`Could not find module named cc_netplan_nm_patch` and `degraded done`.
-The base image listed `netplan_nm_patch` in `cloud_final_modules` without
-providing the module. Wi-Fi and SSH worked on the inspected robot.
-Raspberry Pi tracks the same issue in
-https://github.com/raspberrypi/trixie-feedback/issues/45.
-
-The base configuration step removes this entry from the final-module list.
-Image preflight checks the parsed list. Other cloud-init modules and the
-Raspberry Pi NoCloud configuration remain in place. Imager network
-customization still requires physical verification on a newly built image.
+Cloud-init reports degraded status when its final-module list names a module
+the base image does not provide. The recipe removes the unsupported
+`netplan_nm_patch` entry, and preflight checks the parsed list. Other
+cloud-init modules and the Raspberry Pi NoCloud configuration remain in
+place. Verify Imager network customization during physical acceptance.
 
 ## Installation image size
 
@@ -63,10 +55,10 @@ See the [first-boot operator guide](first-boot.md#recover-from-failure) for diag
 | Hardware and profiles | Freeze the selected variant and Smart Chats setting in the run. Apply the corresponding service and asset selection. The installer selects these on a live device. | `recipe/pib-e2-select-variants`, `recipe/pib-e2-first-boot`, build lock |
 | System integration | Install version-matched update, cleanup and display units, udev rules and audio settings during image construction. Adapt live-session operations to first boot or user session. | `recipe/pib-e2-build-apps`, `recipe/pib-e2-configure-base`, `recipe/pib-e2-finalize` |
 | Privileges | Avoid leaving a broad passwordless installer sudo rule in the image. Install only the required scoped permissions. | `recipe/pib-e2-configure-base`, `recipe/pib-e2-image-preflight` |
-| Power | Omit `avoid_warnings=2` and `force_turbo=1` even where an installer uses them. A reported low-power reset makes suppressing warnings or forcing turbo inappropriate until power delivery is diagnosed. | Check display settings in `recipe/pib-e2-build-apps` and boot configuration in preflight |
+| Power | Omit `avoid_warnings=2` and `force_turbo=1` even where an installer uses them. Power warnings help diagnose inadequate supply, and forcing turbo can increase power demand. | Check display settings in `recipe/pib-e2-build-apps` and boot configuration in preflight |
 | Desktop | Supply the Cerebra desktop shortcut with Chromium app mode. App mode does not guarantee kiosk fullscreen. Chromium's basic password store is a compatibility choice with a credential-protection trade-off. | `recipe/pib-e2-finalize`, `recipe/pib-e2-os-packages`, `tests/test-e2-cerebra-shortcut.sh` |
 | Network identity | Keep Wi-Fi available and leave user credentials to first-boot customization. A reusable image must not contain operator Wi-Fi credentials. | `recipe/pib-e2-enable-wifi-radio-first-boot`, first-boot service |
-| Retired dependencies | Follow the selected upstream release. v0.7.21 and v0.7.22 retired local Ollama/Qwen; omit their runtime and model instead of maintaining an unused legacy path. Check the release evidence and expected absence. | [Dependency lifecycle policy](dependency-lifecycle-policy.md), `recipe/pib-e2-acquire-ollama`, `recipe/pib-e2-image-preflight` |
+| Retired dependencies | Follow the selected upstream release. Omit the local Ollama/Qwen runtime and model when the selected release does not require them. Check the release evidence and expected absence. | [Dependency lifecycle policy](dependency-lifecycle-policy.md), `recipe/pib-e2-acquire-ollama`, `recipe/pib-e2-image-preflight` |
 | Build lifecycle | Create, shrink, validate, compress and publish a disk image with provenance and a LAN Imager manifest. The ordinary installer configures an existing running system. | `recipe/pib-build-e2-locked-variants`, `scripts/create-release-manifest.py` |
 
 ## Runtime integration parity
@@ -83,15 +75,7 @@ hardware boot provide different kinds of evidence.
 | OAK and Tinkerforge | Stage the upstream USB access rule and install Tinkerforge packages during image construction. Device access and audio/display behavior require attached hardware for acceptance. | `recipe/pib-e2-os-packages`, `recipe/pib-e2-image-preflight`; check the OAK udev rule. |
 | Desktop assets | Copy the animated eyes and PIB data link and provide a Cerebra shortcut. The recipe also opens System / Hardware IDs once after first-start readiness in the PIB desktop session. | `recipe/pib-e2-finalize`, `tests/test-e2-cerebra-shortcut.sh`; verify the desktop session on hardware. |
 
-## Historical findings and limits
-
-The v0.7.18 candidate required on-card repairs for OCI identities and Ollama
-model/runtime access. It cannot establish clean-image acceptance. The earlier
-comparison also identified missing desktop assets, Chromium credential-store
-settings, service integration and hardware configuration. Subsequent source
-changes addressed these areas. Validate the selected release and variant
-against the current recipe and actual image rather than treating those older
-observations as current failures or passes.
+## Validation limits
 
 Static preflight establishes file and configuration contracts. It does not
 prove peripheral behavior, desktop readiness, power stability or successful
@@ -108,6 +92,3 @@ still vary; see the dependency lifecycle policy for reproducibility limits.
 3. Run focused tests and image preflight. Record physical acceptance separately.
    Use [the recipe maintenance guide](maintaining-image-recipe.md) for the full
    change procedure.
-
-Historical reference: [v0.7.18 installer](https://github.com/pib-rocks/pib-backend/blob/v0.7.18/setup/setup-pib.sh)
-and [Docker setup](https://github.com/pib-rocks/pib-backend/blob/v0.7.18/setup/installation_scripts/docker_install.sh).
