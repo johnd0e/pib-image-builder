@@ -146,6 +146,29 @@ Acceptance criteria
 - Verify queued and running cancellation, worker shutdown, lock release and
   safe retry using a disposable environment.
 
+## Assess security requirements for an isolated build worker
+
+Determine how to prevent the build worker from reaching the corporate
+network while retaining the connections needed for unattended builds.
+Inventory GitHub Actions, source repositories, container registries, package
+mirrors, DNS, time synchronization, management and image publication.
+
+Evaluate a dedicated network segment with firewall rules enforced outside
+the worker. Deny access to corporate networks by default for IPv4 and IPv6,
+and allow only required outbound services. Assess a separate publication
+endpoint for Imager downloads and a controlled administrative access path.
+The current worker-hosted catalog and image URLs need particular review.
+
+Acceptance criteria
+
+- Document required flows, destinations, ports and their owners.
+- Propose network placement, egress rules, management access and publication
+  changes, including how credentials and runner privileges are protected.
+- Define tests that prove corporate destinations are unreachable while
+  preparation, build and publication still work.
+- Record operational trade-offs and obtain network/security review before
+  applying changes.
+
 ## Assess building ARM64 images on an x86 host
 
 Evaluate the feasibility and cost of building the same ARM64 images on an x86
