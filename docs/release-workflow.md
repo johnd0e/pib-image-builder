@@ -62,3 +62,31 @@ and `*.blob.core.windows.net`. See the
 [GitHub runner network requirements](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#communication).
 
 Do not commit generated images, prepared inputs or credentials. See the [dependency lifecycle policy](dependency-lifecycle-policy.md) and [build backlog](backlog.md) for component selection and planned work.
+
+## Publish existing images
+
+Use **Actions → Publish existing images → Run workflow** on the default branch.
+Enter the stable version, such as `v0.7.24`. The default variants are
+`pib5edu,pib5advanced`; change the comma-separated list as needed. If more
+than one published run matches a variant and version, supply the matching
+immutable run IDs in `run_ids` to select them explicitly.
+
+The workflow exports manifests from the worker's existing publication index
+and verifies the recorded build status, provenance, image size and identities
+under the publication lock. It does not rebuild or reread the large image files.
+It relies on the worker preserving the verified candidates. A separate
+GitHub-hosted job creates the release when absent and uploads the manifests.
+For a new tag, the release points to the workflow's default-branch commit.
+Existing release metadata and assets are preserved. An existing asset with the
+same name causes the upload to fail; inspect it before removing or replacing it.
+
+From a shell with an authenticated GitHub CLI:
+
+```bash
+gh workflow run publish-existing-images.yml --repo OWNER/REPO --ref main \
+  -f version=v0.7.24 -f variants=pib5edu,pib5advanced
+```
+
+The publishing job uses the repository's automatic token with Contents write
+permission. The worker receives read access only. The existing LAN service
+continues to serve the image bytes.

@@ -1,0 +1,84 @@
+name: Publish existing images
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable image version, for example v0.7.24
+        required: true
+        type: string
+      variants:
+        description: Comma-separated variants to publish
+        required: true
+        default: pib5edu,pib5advanced
+        type: string
+      run_ids:
+        description: Optional comma-separated immutable run IDs to disambiguate
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Export verified manifests
+        env:
+          VERSION: ${{ inputs.version }}
+          VARIANTS: ${{ inputs.variants }}
+          RUN_IDS: ${{ inputs.run_ids }}
+        run: |
+          set -euo pipefail
+          python3 scripts/export-published-manifests.py --version "$VERSION" --variants "$VARIANTS" --run-ids "$RUN_IDS" --output "$RUNNER_TEMP/pib-existing"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pib-existing-manifests
+          path: ${{ runner.temp }}/pib-existing/*.rpi-imager-manifest
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: export
+    runs-on: ubuntu-latest
+    environment: pib-release-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/publish-release-manifest.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pib-existing-manifests
+          path: ${{ runner.temp }}/pib-existing
+      - name: Publish manifests to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          MANIFEST_DIR: ${{ runner.temp }}/pib-existing
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          shopt -s nullglob
+          files=("$MANIFEST_DIR"/*.rpi-imager-manifest)
+          (( ${#files[@]} > 0 ))
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            for file in "${files[@]}"; do
+              python3 scripts/publish-release-manifest.py "$VERSION" "$file"
+            done
+          else
+            gh release create "$VERSION" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --title "$VERSION" --notes ""
+          fi
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets: [.assets[].name]}'

@@ -70,3 +70,12 @@ Pushing a stable `vX.Y.Z` tag triggers the automatic `pib5edu` path. Confirm the
 - Do not run untrusted pull-request code on the self-hosted build host.
 
 Before changing host settings or cache policy, follow [portable host setup](../../docs/portable-builder.md). Shared cache eviction is independent of failed-build cleanup; preview it with `bash scripts/pib-cache.sh prune` and explicit limits. Prepared runs remain usable after cache eviction.
+
+## Publish already built images
+
+Use **Publish existing images** on the default branch to publish verified
+candidates without rebuilding. Supply the stable version and comma-separated
+variants. If multiple published runs match, supply the immutable run IDs.
+See the [release guide](../../docs/release-workflow.md#publish-existing-images)
+for permissions and existing-asset behavior. Follow the workflow to completion
+and verify the release assets.
