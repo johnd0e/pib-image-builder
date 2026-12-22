@@ -173,6 +173,17 @@ if not seen:
     raise SystemExit('OCI manifest contains no image rows')
 print(f'OCI manifest validated: {len(seen)} linux/arm64 images')
 PY
+# Resolve the APT IPv4 preference using the target's actual network routes.
+# This upstream helper only writes local configuration.
+(
+  function require_nonempty() { local name; for name in "$@"; do [[ -n "${!name:-}" ]] || return 1; done; }
+  function print() { printf '[PIB settings] %s\n' "$*"; }
+  function sudo() { "$@"; }
+  function command_exists() { command -v "$@" >/dev/null 2>&1; }
+  PIB_SYSTEM_SETTINGS_DEFINE_ONLY=1 source "$backend/setup/installation_scripts/set_system_settings.sh"
+  if declare -F configure_apt_network_hardening >/dev/null; then configure_apt_network_hardening; fi
+)
+
 echo "Starting offline E2 first boot at $(date --iso-8601=seconds)"
 systemctl start docker.service
 

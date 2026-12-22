@@ -12,6 +12,19 @@ The selected `pib-backend` release is the reference for installation behavior. T
 3. `pib-blockly-e2-locked.Pifile` defines the image build order. The renderer fills in paths from the prepared run. `pib-e2-os-packages`, `pib-e2-configure-base`, `pib-e2-build-apps`, and `pib-e2-finalize` perform the build-time work. The app helper sources selected upstream helpers for ROS and display settings and adapts operations that need a live system.
 4. `pib-e2-first-boot` loads the prepared container images and starts the offline profile. Preflight checks the resulting image. The lock, recipe manifest and build plan record the selected inputs and recipe hashes.
 
+## Principles for installer parity
+
+Use the selected standard installer's functions and helpers wherever they can
+run safely in the image build or on the target. Source definition-only helpers
+when available. Adapt live operations explicitly, and defer decisions that
+depend on the robot's network or session until the target is running.
+
+Compare the recipe with the installer and its invoked helpers when selecting
+a release. Record intentional differences and unresolved gaps in the
+[parity document](installer-parity.md). Add image-specific checks only when
+there is a demonstrated need. Routine comparison does not require duplicating
+installer checks in preflight or first boot.
+
 The current build plan records the recipe and selected policies. A general declarative dependency resolver remains [backlog work](backlog.md).
 
 ## Steps added or adapted for an image

@@ -185,6 +185,28 @@ function sudo() { "$@"; }
 PIB_SYSTEM_SETTINGS_DEFINE_ONLY=1 source "$SETUP_INSTALLATION_DIR/set_system_settings.sh"
 PIB_BOOT_CONFIG=/boot/firmware/config.txt configure_display_settings
 
+# Reuse the pinned installer's persistent system settings. Live network and
+# systemd operations cannot run in the offline image root.
+(
+  function command_exists() { command -v "$@" >/dev/null 2>&1; }
+  function sudo() {
+    case "${1:-}" in
+      nmcli|iw|systemctl) return 0 ;;
+      *) "$@" ;;
+    esac
+  }
+  function systemctl() { return 0; }
+  # Older releases may predate individual installer settings.
+  if declare -F configure_wifi_power_save >/dev/null; then configure_wifi_power_save; fi
+  if declare -F configure_ipv4_precedence >/dev/null; then configure_ipv4_precedence; fi
+  # The target's IPv6 route is unknown during construction. Avoid forcing
+  # IPv4 until the installer helper runs on the target at first boot.
+  if declare -F configure_apt_network_hardening >/dev/null; then
+    PIB_HAS_IPV6_DEFAULT_ROUTE=1 configure_apt_network_hardening
+  fi
+  if declare -F configure_pipewire_oom_protection >/dev/null; then configure_pipewire_oom_protection; fi
+)
+
 # Apply the same persistent PipeWire defaults the pinned installer uses.
 install -d -o pib -g "$pib_group" -m 0755 /home/pib/.config/wireplumber/wireplumber.conf.d
 install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/50-pib-volume.conf" \
