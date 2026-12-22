@@ -146,6 +146,29 @@ Acceptance criteria
 - Verify queued and running cancellation, worker shutdown, lock release and
   safe retry using a disposable environment.
 
+## Assess automatic updates of trusted recipes and host helpers
+
+Evaluate whether a worker can safely obtain and activate trusted recipes
+from the repository when a job starts, reducing manual sudo operations.
+Inventory which changes currently require root and why, including the
+root-owned recipe snapshots, privilege wrapper, validator and host settings.
+
+Compare manual approval with a narrowly scoped update mechanism. Define how
+the worker verifies an authorized revision and its provenance before root
+installs it. Consider protected refs or signed releases, separation of
+unprivileged download from privileged installation, atomic activation,
+rollback, audit logs and behavior during active builds. Do not grant the
+runner arbitrary root access or trust a writable checkout by itself.
+
+Acceptance criteria
+
+- Identify the trust boundary and threat model for repository, runner and
+  update mechanism, including compromised credentials and rollback.
+- Specify which updates can be automated and which still require an operator.
+- Propose a least-privilege design and tests for unauthorized revisions,
+  tampering, interrupted updates and concurrent builds.
+- Record the security review and recommendation before implementation.
+
 ## Assess security requirements for an isolated build worker
 
 Determine how to prevent the build worker from reaching the corporate
