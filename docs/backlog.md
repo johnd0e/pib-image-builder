@@ -123,3 +123,23 @@ Acceptance criteria
 - Record the concurrency decision and tests for simultaneous requests.
 - Verify queued and running cancellation, worker shutdown, lock release and
   safe retry using a disposable environment.
+
+## Evaluate a simpler documentation structure
+
+Map the maintained documentation files and their links and dependencies.
+Identify each document's audience, purpose and source of truth. Look for
+overlapping instructions, redundant navigation and paths that require
+readers to visit several documents to complete a task.
+
+Assess which documents can be merged, shortened or removed while keeping
+essential instructions and technical explanations easy to find. Prefer a
+short entry point and clear ownership of each topic.
+
+Acceptance criteria
+
+- Produce a dependency map showing entry points and links between documents.
+- Identify duplication, contradictions and documents with no useful inbound
+  links or distinct purpose.
+- Propose a smaller structure and explain the trade-offs, including how to
+  preserve useful content and update links.
+- Record the recommended changes for review before restructuring.
