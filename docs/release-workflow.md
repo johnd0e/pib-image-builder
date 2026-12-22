@@ -23,7 +23,7 @@ the variant, run and workflow, pinned source revisions, and preflight result.
 
 Manifest generation checks the compressed artifact against its build status
 and checksum sidecar. When extracted-image identity is missing from provenance,
-it calculates that identity by streaming the image through `zstd`.
+it calculates that identity by streaming the image through `zstd` without loading the full image into memory.
 
 See the [LAN service guide](host-setup.md#always-on-imager-lan-service) for
 catalog access and local publication. Use the
@@ -38,3 +38,5 @@ Keep prepared inputs and generated images on the build host, and keep runner
 tokens and other credentials out of Git and logs. Fork pull requests use
 GitHub-hosted validation. The release publication job needs `contents: write`
 to attach the Imager manifest.
+
+Do not commit generated images, prepared inputs or credentials. See the [dependency lifecycle policy](dependency-lifecycle-policy.md) and [build backlog](backlog.md) for component selection and planned work.

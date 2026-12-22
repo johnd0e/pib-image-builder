@@ -59,3 +59,7 @@ preparation can be resumed with `bash scripts/prepare-run.sh resume RUN_ID`.
 After a recipe fix, have an administrator install its trusted snapshot and
 run `bash scripts/prepare-run.sh fork RUN_ID` as the build account. Build the
 new run ID. The fork reuses locked inputs and freezes the current recipe.
+
+## Runner isolation
+
+Use the `pib-e2-image-builder` label for image builds. A second runner needs its own installation directory and systemd service. Never configure it inside an existing runner directory. Keep self-hosted jobs inaccessible to untrusted pull requests.
