@@ -73,3 +73,24 @@ Acceptance criteria for the assessment
 - Compare shared steps with the current recipe in terms of parity, testing and
   maintenance cost, including offline first boot.
 - Record a decision and a small pilot step if sharing is justified.
+
+## Parameterize image publication and the manifest download URL
+
+Storing and serving finished images on the main build worker is a temporary
+publication method. Make the publication mechanism configurable and retain
+the worker-hosted HTTP service as an example implementation.
+
+For production use, allow an external publisher script to upload the
+verified image to the chosen server or storage service and return its final
+download URL. Generate the Imager manifest with that URL only after
+publication succeeds. Keep upload credentials outside the repository and
+build logs.
+
+Acceptance criteria
+
+- The publisher interface defines its inputs, URL output and failure behavior.
+- The example publisher preserves the current worker-hosted workflow.
+- A production publisher can be selected without changing image construction
+  or manifest generation code.
+- Failed uploads or invalid URLs prevent manifest publication.
+- Tests cover the publisher contract and the URL recorded in the manifest.
