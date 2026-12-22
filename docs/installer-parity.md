@@ -23,13 +23,37 @@ Image preflight checks the parsed list. Other cloud-init modules and the
 Raspberry Pi NoCloud configuration remain in place. Imager network
 customization still requires physical verification on a newly built image.
 
+## Installation image size
+
+The build stages the pinned ARM64 Docker images as one local archive at
+`/opt/pib-e2/oci/containers.tar` and defers importing them until first boot.
+This keeps a populated Docker image store out of the installation image and
+avoids shipping the same images both as an archive and as imported layers.
+The Pi imports the archive offline and starts the pinned Compose profiles
+without pulling images or building them. The target needs free space for the
+imported layers while the archive is still present.
+
+See the [first-boot operator guide](first-boot.md) for on-device progress,
+diagnostic commands, and recovery steps.
+
 ## First-boot display
 
 The desktop autostarts an LXTerminal window while first boot is incomplete.
-It follows `/var/log/pib-e2-firstboot.log`, reports the number of loaded
-images and displays readiness or failure. The window closes eight seconds
-after readiness. On failure it waits for Enter. The display requires the
-PIB desktop session; headless boots continue logging normally.
+It presents the current startup step, elapsed time, imported image count, and
+the last imported image in a readable form. The timer continues while the first
+large image is loading. The full technical log remains in
+/var/log/pib-e2-firstboot.log. The window closes eight seconds after readiness
+and waits for Enter on failure. The display requires the PIB desktop session.
+Headless boots continue logging normally.
+
+After all readiness checks pass, first boot records completion and removes
+the temporary containers.tar archive from /opt/pib-e2/oci. The OCI manifest
+and build evidence remain. Failed attempts retain the archive for retry.
+Interrupted cleanup is retried on the next boot.
+
+## First-boot recovery
+
+See the [first-boot operator guide](first-boot.md#recover-from-failure) for diagnosis, retry behavior, and recovery steps. The image's first-boot service checks the local image IDs and platforms and probes whether Docker can create containers from them. It journals repairable missing layers before reimporting from the pinned archive, so a later attempt can resume an interrupted repair. The completion marker is written atomically after flushing imported data. Deployment recovery waits for that marker, and first boot can run again to finish archive cleanup if interrupted.
 
 ## Deliberate differences and adaptations
 
@@ -57,7 +81,7 @@ hardware boot provide different kinds of evidence.
 | Smart Chats and voice | The installer offers direct LLM mode. The image freezes the selected Smart Chats profile, installs Hermes only when enabled and selects Compose profiles accordingly. The pinned voice health check runs after containers start and skips absent voice services. | `recipe/pib-e2-build-apps`, `recipe/pib-e2-first-boot`; verify each selected profile. |
 | Audio | Copy the release's WirePlumber volume and ReSpeaker configuration into the target user's home. Live audio settings require a user session and connected hardware. | `recipe/pib-e2-build-apps`, `recipe/pib-e2-audio-defaults`, `recipe/pib-e2-audio-defaults.service`; verify actual audio on hardware. |
 | OAK and Tinkerforge | Stage the upstream USB access rule and install Tinkerforge packages during image construction. Device access and audio/display behavior require attached hardware for acceptance. | `recipe/pib-e2-os-packages`, `recipe/pib-e2-image-preflight`; check the OAK udev rule. |
-| Desktop assets | Copy the animated eyes and PIB data link and provide a Cerebra shortcut. The current recipe opens Cerebra on explicit shortcut selection, not automatically at login. | `recipe/pib-e2-finalize`, `tests/test-e2-cerebra-shortcut.sh`; verify the desktop session on hardware. |
+| Desktop assets | Copy the animated eyes and PIB data link and provide a Cerebra shortcut. The recipe also opens System / Hardware IDs once after first-start readiness in the PIB desktop session. | `recipe/pib-e2-finalize`, `tests/test-e2-cerebra-shortcut.sh`; verify the desktop session on hardware. |
 
 ## Historical findings and limits
 

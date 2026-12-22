@@ -21,11 +21,14 @@ Start with the [first deployment guide](docs/deploy-builder.md) to prepare a new
 
 The Actions runner registration scripts support Linux x86-64 and ARM64. The **PIB image build** currently requires the prepared ARM64 Linux build environment and the PIB E2 recipe: Docker, QEMU/binfmt, loop devices, `kpartx`, PIMOD, PiShrink, the immutable run inputs and the guarded privilege wrapper. The build workflow uses the non-root account selected during host bootstrap. The current recipe requires ARM64 Debian or Raspberry Pi OS trixie and supported local storage. See [the host guide](docs/host-setup.md).
 
-After bootstrapping or changing the host tools, verify them with the documented root-level [build-host health check](docs/host-setup.md#verify-the-build-host); do not run the root-only checker directly as `pib`.
+After bootstrapping or changing the host tools, verify them with the documented root-level [build-host health check](docs/host-setup.md#verify-the-build-host); do not run the root-only checker directly as the build account.
+
+The installation image ships pinned Docker images in a local archive and imports
+them offline on first boot. See [the first-boot operator guide](docs/first-boot.md) for storage needs,
+retry behavior, and recovery limits.
 
 On a Pi booted from a built image, inspect first-boot status with
 `bash scripts/inspect-image-first-boot.sh --lines 80` from a checkout.
-Use `--ollama-url http://127.0.0.1:PORT` for a non-default local API.
 The helper only reads state; some logs require elevated access.
 
 The workflow uses a dedicated label (`pib-e2-image-builder`) so it does not consume the existing `pib-image` runner registration. The second runner must use a separate installation directory and separate systemd unit. Never configure a second runner into the existing runner directory. The cloned repository supplies the recipe in `$GITHUB_WORKSPACE/recipe`; prepared inputs remain on configured host storage and the guarded wrapper is installed under `/usr/local/sbin`.
@@ -67,7 +70,9 @@ Pull requests run the GitHub-hosted validation job only; image builds run on sta
 
 Input preparation and image building run in separate Actions jobs with independent time limits. Each run has its own concurrency key.
 
-Pushing a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. Create and push the tag after the matching backend and Cerebra tags are available. The workflow creates the GitHub Release if it does not exist when the build finishes. If that version already has a valid immutable release marker, the workflow uses its prepared run. Otherwise it prepares the inputs from the matching backend and Cerebra tags, records the release marker, and then builds. The runner validates and publishes the candidate to the always-on Imager LAN catalog, writes the direct LAN download link into the standard Raspberry Pi Imager manifest, and uploads that single manifest asset to the release. On a workflow rerun it adds a manifest named for that run and attempt. Existing release notes and assets remain untouched.
+Pushing a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. Push it after the matching backend and Cerebra tags are available. The workflow reuses the run selected by `$version.run` or, if absent, `$version.prepared.run`. With neither marker, it prepares the inputs and records `$version.prepared.run`. It records `$version.run` after the build passes. The runner publishes the verified candidate to the Imager LAN catalog, creates the manifest with the direct LAN download link, and creates the GitHub Release if needed before uploading the asset.
+
+The manifest has a fixed name for each variant and version, for example `pib5edu-vX.Y.Z.rpi-imager-manifest` or `pib-multi-vX.Y.Z.rpi-imager-manifest` for `all`. The publisher preserves release metadata and existing assets. An upload fails if the target name is already in use.
 
 Manual dispatch can build directly from a prepared `run_id`, prepare inputs from a supplied `version`, or fork a prepared `fork_run_id` into a fresh immutable run before building. Use the fork option to retry a build with the same verified inputs after correcting a recipe or runner issue; inputs and source trees are hard-linked within the configured run storage, so the fork does not download or duplicate those large files. The requested variant must be present in the source run's locked variant set. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets one standard manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation/fork and build are separate six-hour jobs and stream their logs into Actions.
 

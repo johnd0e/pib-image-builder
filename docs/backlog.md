@@ -27,3 +27,49 @@ Acceptance criteria
 - The selected operation opens the display and reports its actual progress.
 - Failures remain visible until acknowledged.
 - First-boot behavior continues to work.
+
+## Evaluate reusable Docker recovery
+
+Assess whether exclusive Docker recovery is worth implementing. For a failed
+initial installation, reflashing the installation image and starting again
+may be simpler and cheaper. Compare that option with recovery in update,
+repair and other workflows that could reuse the same mechanism.
+
+First boot currently stops automatic repair for multiple tags or digest
+references. Home Assistant and Matter can have both pinned and stable tags,
+so an interrupted first boot may require operator intervention.
+
+If the assessment favors a shared recovery mechanism, design a journaled
+maintenance phase that can establish exclusive access to the Docker daemon,
+including socket activation and other endpoints. Verify ownership of tags,
+digests and containers before removing anything. Remove only PIB-owned
+references, remove the image with `--no-prune`, import the pinned archive and
+probe the root filesystem again. Stop for foreign references or when
+exclusive access cannot be established.
+
+Acceptance criteria for the assessment
+
+- Compare recovery cost and risk with reflashing during initial installation.
+- Identify other workflows that would benefit from a shared mechanism.
+- Record a decision and, if justified, plan tests for stable tags, shared IDs,
+  interrupted repair and foreign references on a disposable overlay2 daemon.
+
+## Evaluate shared setup scripts for the installer and image builder
+
+Assess which setup steps can be shared between the pinned PIB installer and
+the image builder. The builder already sources selected upstream helpers for
+ROS and system settings. Identify further reusable steps and compare the
+maintenance cost with the current adapters and release capability discovery.
+
+A shared step should support the running Pi and the offline image filesystem
+through explicit inputs or execution modes. Keep network acquisition, live
+service operations and image-specific disk handling at their appropriate
+boundaries. Avoid invoking the full interactive installer during image builds.
+
+Acceptance criteria for the assessment
+
+- Map candidate steps and their dependencies in both workflows.
+- Identify required changes to upstream helpers and their compatibility needs.
+- Compare shared steps with the current recipe in terms of parity, testing and
+  maintenance cost, including offline first boot.
+- Record a decision and a small pilot step if sharing is justified.
