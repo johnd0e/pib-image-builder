@@ -94,3 +94,32 @@ Acceptance criteria
   or manifest generation code.
 - Failed uploads or invalid URLs prevent manifest publication.
 - Tests cover the publisher contract and the URL recorded in the manifest.
+
+
+## Assess long-running operation, cache retention and build cancellation
+
+Evaluate unattended operation as the shared download cache and run storage
+grow. The cache already supports age, size and free-space policies and skips
+locked entries. Check whether configured cleanup is sufficient on the actual
+filesystems, including hard-linked inputs, partial downloads and retained
+runs. Provide a standard, auditable way to preview and remove old unused
+cache entries while preserving active and referenced data.
+
+Review preparation, variant builds and publication concurrency. The build
+lock currently serializes heavy work on one host, while separate Actions
+runs can queue or prepare independently. Evaluate enforcing one build at
+a time and how to keep queued work visible without cancelling useful work.
+Measure disk and memory pressure before changing the policy.
+
+Verify cancellation of queued and running workflows through GitHub Actions
+and the CLI/API. Check how cancellation reaches detached systemd workers,
+whether locks are released, and what remains on disk. Exercise cancellation
+on a disposable runner and document recovery and retry behavior.
+
+Acceptance criteria
+
+- Record retention limits, free-space behavior, preview/apply commands and
+  safeguards for active or referenced data.
+- Record the concurrency decision and tests for simultaneous requests.
+- Verify queued and running cancellation, worker shutdown, lock release and
+  safe retry using a disposable environment.
