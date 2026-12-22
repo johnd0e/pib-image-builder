@@ -12,6 +12,7 @@ echo pib
 EOF
 cat >"$tmp/stage/recipe/pib-e2-prepare-inputs" <<'EOF'
 #!/usr/bin/env bash
+[[ "$PIB_E2_MIN_FREE_GIB" == 80 ]] || exit 1
 echo "E2_INPUT_PREPARATION_PASS run_id=20261215T160403Z-v0.7.21-146773"
 EOF
 cat >"$tmp/scripts/prepare-run.sh" <<'EOF'
@@ -31,6 +32,8 @@ echo 0 >"$TEST_DIR/stage/ci-prepare/123.exit"
 EOF
 chmod +x "$tmp/bin/"* "$tmp/stage/recipe/pib-e2-prepare-inputs"
 export PATH="$tmp/bin:$PATH" TEST_DIR="$tmp" PIB_E2_STAGE_ROOT="$tmp/stage"
+mkdir -p "$tmp/stage/ci-prepare"
+printf "80\n" >"$tmp/stage/ci-prepare/123.min-free-gib"
 bash "$tmp/worker" 123 v0.7.21 pib5edu
 grep -qx 0 "$tmp/stage/ci-prepare/123.exit"
 grep -q E2_INPUT_PREPARATION_PASS "$tmp/stage/ci-prepare/123.log"
@@ -40,4 +43,5 @@ bash "$tmp/scripts/ci-prepare.sh" 123 v0.7.21 pib5edu | grep -q E2_INPUT_PREPARA
 [[ $(wc -l <"$tmp/stages") == 1 ]]
 grep -Fq -- '--uid=pib --gid=pib' "$root/recipe/pib-e2-ci-runner-privileged"
 grep -Fq 'RuntimeMaxSec=21600s' "$root/recipe/pib-e2-ci-runner-privileged"
+sed -n '/^      - name: Select existing run or prepare inputs$/,/^      - name:/p' "$root/.github/workflows/pib-image-builder.yml" | grep -Fq "PIB_E2_MIN_FREE_GIB: \${{ inputs.min_free_gib || '100' }}"
 echo 'Detached CI preparation checks passed'

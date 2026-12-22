@@ -141,6 +141,7 @@ jobs:
       - name: Select existing run or prepare inputs
         id: select
         env:
+          PIB_E2_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
           PIB_RUN_ID: ${{ steps.request.outputs.run_id }}
           PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
           PIB_VERSION: ${{ steps.request.outputs.version }}
