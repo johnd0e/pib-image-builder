@@ -78,6 +78,12 @@ test -x /usr/bin/chromium || die 'Chromium is missing.'
 test -s /opt/pib-e2/authorized_keys || die 'The PIB public key input is missing.'
 /usr/bin/grep -q '^ssh-ed25519 ' /opt/pib-e2/authorized_keys || die 'The PIB public key input is not Ed25519.'
 
+# Installer service units use Group=pib. A renamed base account can retain
+# the original primary group (for example pi), so establish pib explicitly.
+if ! getent group pib >/dev/null; then
+    /usr/sbin/groupadd pib
+fi
+
 pib_entry="$(getent passwd pib || true)"
 if [ -n "$pib_entry" ]; then
     [ "$(id -u pib)" -eq 1000 ] || die 'The pib account exists but does not use UID 1000.'
@@ -96,10 +102,11 @@ else
             /usr/sbin/usermod --login pib --home /home/pib "$existing_name"
         fi
     else
-        /usr/sbin/adduser --uid 1000 --comment 'PIB Robotics User,,,' --add-extra-groups --disabled-password --shell /bin/bash --quiet pib
+        /usr/sbin/adduser --ingroup pib --uid 1000 --comment 'PIB Robotics User,,,' --add-extra-groups --disabled-password --shell /bin/bash --quiet pib
     fi
 fi
 
+/usr/sbin/usermod --gid pib pib
 /usr/sbin/usermod -aG sudo,docker pib
 /usr/sbin/usermod --shell /bin/bash --comment 'PIB Robotics User,,,' pib
 for group in adm cdrom dialout audio video plugdev users input render netdev gpio i2c spi; do

@@ -64,6 +64,13 @@ mount -o ro "${loop}p1" "$work/boot"
 rootfs="$work/root"
 
 begin_stage image_configuration
+# The pinned installer units specify Group=pib.
+pib_gid="$(awk -F: '$1 == "pib" {print $4}' "$rootfs/etc/passwd")"
+pib_group_gid="$(awk -F: '$1 == "pib" {print $3}' "$rootfs/etc/group")"
+[[ -n "$pib_gid" && "$pib_gid" != 0 && "$pib_gid" == "$pib_group_gid" ]] || {
+  echo 'The pib account must have the pib primary group.' >&2; exit 32;
+}
+
 [[ "$(cat "$rootfs/etc/pib_hardware_variant")" == "$expected_variant" ]]
 [[ -x "$rootfs/usr/bin/cloud-init" ]] || { echo 'cloud-init is missing; the Imager cloudinit-rpi wizard cannot configure this image.' >&2; exit 32; }
 [[ -f "$rootfs/usr/lib/python3/dist-packages/cloudinit/config/cc_raspberry_pi.py" ]] || { echo 'Raspberry Pi cloud-init integration is missing.' >&2; exit 32; }

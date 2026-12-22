@@ -7,6 +7,14 @@ invoked helpers and Compose configuration, together with the paired Cerebra
 release. Compare the pinned revisions in each build lock. Inspect the built
 candidate and perform physical acceptance separately.
 
+## Primary group for installer services
+
+The pinned installer services specify `Group=pib`. Raspberry Pi OS can
+provide an existing UID 1000 account with a different primary group. The
+image recipe creates the `pib` group when needed and assigns it as the
+primary group of `pib` after account creation or renaming. Image preflight
+checks the account and group IDs before accepting the image.
+
 ## Cloud-init compatibility on Trixie
 
 Cloud-init reports degraded status when its final-module list names a module
