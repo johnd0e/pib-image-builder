@@ -137,6 +137,9 @@ Identify each document's audience, purpose and source of truth. Look for
 overlapping instructions, redundant navigation and paths that require
 readers to visit several documents to complete a task.
 
+Assess whether some procedural documents would be more useful as agent skills.
+Identify candidates and keep human-facing guidance and shared reference material accessible.
+
 Assess which documents can be merged, shortened or removed while keeping
 essential instructions and technical explanations easy to find. Prefer a
 short entry point and clear ownership of each topic.
@@ -148,4 +151,6 @@ Acceptance criteria
   links or distinct purpose.
 - Propose a smaller structure and explain the trade-offs, including how to
   preserve useful content and update links.
+- Assess which procedures belong in skills and which guidance should remain in
+  documentation, including how to avoid duplication.
 - Record the recommended changes for review before restructuring.
