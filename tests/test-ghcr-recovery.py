@@ -106,6 +106,23 @@ class RecoveryTests(unittest.TestCase):
             finally:
                 socket.getaddrinfo = original_dns
 
+    def test_metadata_retries_transient_http_errors(self):
+        error = ghcr.urllib.error.HTTPError("https://ghcr.io", 503, "unavailable", {}, None)
+        with patch.object(ghcr, "open_url", side_effect=[error, Response(b"ok")]) as request, \
+             patch.object(ghcr.time, "sleep") as sleep:
+            self.assertEqual(ghcr.read_metadata("https://ghcr.io"), b"ok")
+            self.assertEqual(request.call_count, 2)
+            sleep.assert_called_once_with(2)
+
+    def test_metadata_does_not_retry_not_found(self):
+        error = ghcr.urllib.error.HTTPError("https://ghcr.io", 404, "not found", {}, None)
+        with patch.object(ghcr, "open_url", side_effect=error) as request, \
+             patch.object(ghcr.time, "sleep") as sleep:
+            with self.assertRaises(ghcr.urllib.error.HTTPError):
+                ghcr.read_metadata("https://ghcr.io")
+            self.assertEqual(request.call_count, 1)
+            sleep.assert_not_called()
+
     def test_oci_stream_contains_verified_arm64_image(self):
         config = json.dumps({"os": "linux", "architecture": "arm64"}).encode()
         layer = b"compressed-layer"

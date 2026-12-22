@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch a GHCR image over IPv4 into a verified OCI stream for docker load."""
+"""Fetch a GHCR image into a verified OCI stream for docker load."""
 
 import hashlib
 import http.client
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import tarfile
@@ -43,6 +42,28 @@ opener = urllib.request.build_opener(SafeRedirect())
 
 def open_url(url, headers=None):
     return opener.open(urllib.request.Request(url, headers=headers or {}), timeout=90)
+
+
+def read_metadata(url, headers=None, limit=8 * 1024 * 1024):
+    # Retry transient registry failures without logging URLs or credentials.
+    for attempt in range(1, 5):
+        try:
+            with open_url(url, headers) as response:
+                data = response.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("registry metadata exceeds size limit")
+            return data
+        except urllib.error.HTTPError as error:
+            if error.code not in (408, 429, 500, 502, 503, 504) or attempt == 4:
+                raise
+            status = str(error.code)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+            if attempt == 4:
+                raise
+            status = type(error).__name__
+        print(f"OCI_METADATA_RETRY attempt={attempt} error={status}", file=sys.stderr, flush=True)
+        time.sleep(2 ** attempt)
+    raise RuntimeError("unreachable")
 
 
 def digest_bytes(data):
@@ -136,27 +157,18 @@ def main():
     repository, tag = match.groups()
     cache = Path(sys.argv[2])
     cache.mkdir(parents=True, exist_ok=True)
-    # Restrict DNS resolution for this process only. Docker's daemon remains unchanged.
-    original_getaddrinfo = socket.getaddrinfo
-
-    def ipv4_only(host, port, family=0, type=0, proto=0, flags=0):
-        return original_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
-
-    socket.getaddrinfo = ipv4_only
     token_url = "https://ghcr.io/token?" + urllib.parse.urlencode({
         "service": "ghcr.io", "scope": f"repository:{repository}:pull",
     })
     def authenticated_headers():
-        with open_url(token_url) as response:
-            token = json.load(response)["token"]
+        token = json.loads(read_metadata(token_url))["token"]
         return {"Authorization": f"Bearer {token}", "Accept": ACCEPT}
 
     headers = authenticated_headers()
     base = f"https://ghcr.io/v2/{repository}"
 
     def manifest(name, expected=None):
-        with open_url(f"{base}/manifests/{name}", headers) as response:
-            data = response.read(8 * 1024 * 1024 + 1)
+        data = read_metadata(f"{base}/manifests/{name}", headers)
         if len(data) > 8 * 1024 * 1024 or (expected and digest_bytes(data) != expected):
             raise ValueError("manifest size or digest invalid")
         return data, json.loads(data)

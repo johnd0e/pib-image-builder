@@ -43,3 +43,9 @@ On failure, read the preserved terminal/log and systemd journal before retrying.
 ## Shared cache
 
 Inspect with `bash scripts/pib-cache.sh inspect`. Preview eviction with `bash scripts/pib-cache.sh prune --older-than-days 30` and add `--apply` after reviewing. Cache cleanup preserves immutable runs and published images. Automatic limits are opt-in during bootstrap.
+
+
+After provisioning or changing Docker, run the documented host health check.
+Require `Docker OCI import` to pass before registering or using the builder.
+See [host setup](../../docs/host-setup.md) for the command and image-store
+compatibility details.

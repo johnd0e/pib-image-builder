@@ -27,13 +27,19 @@ The runner must use the account selected during bootstrap. Its primary group con
 
 ## Verify the build host
 
+The builder Docker daemon must accept the OCI layout produced by the GHCR
+downloader. The host health check imports and removes a uniquely named small
+OCI image to verify this capability. On the tested Docker Engine, the
+containerd image store accepted it and classic overlay2 rejected it. Run the
+check again after changing Docker or its image store.
+
 Run the canonical root-level health check after bootstrap and after changing runner host tools:
 
 ```bash
 sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
 ```
 
-If the Pi is not reachable over SSH from the operator workstation but its Actions runner is online, run **Actions → Inspect PIB image build host → Run workflow** from the repository's default branch. The workflow rejects dispatches from other refs so pull-request code is never executed on the self-hosted machine. This read-only workflow reports root-device identity, available disk space, the largest per-run entries in persistent build directories and the runner `_work` directories, published Imager run IDs, the installed CI-wrapper hash, and the guarded health-check result. An optional immutable run ID adds its status and log tail. It does not repair, clean, or build anything.
+If the Pi is not reachable over SSH from the operator workstation but its Actions runner is online, run **Actions → Inspect PIB image build host → Run workflow** from the repository's default branch. The workflow rejects dispatches from other refs so pull-request code is never executed on the self-hosted machine. This inspection workflow reports root-device identity, available disk space, the largest per-run entries in persistent build directories and the runner `_work` directories, published Imager run IDs, the installed CI-wrapper hash, and the guarded health-check result. An optional immutable run ID adds its status and log tail. It does not repair or build images. The health check briefly imports and removes a uniquely named OCI probe image.
 
 The command is permitted by the narrow sudoers rule and verifies the configured root/PARTUUID, disk space, pinned build tools, Docker and loop access, sudoers/wrapper permissions, and the Imager HTTP service health. A successful check ends with `RUNNER_CHECK=PASS`. Run it through this wrapper; do not invoke `pib-e2-check-runner` directly as the build account, because direct non-root invocation can report false failures for root-only tools and `/usr/sbin` commands.
 
@@ -70,7 +76,7 @@ Use `resume` for incomplete preparation. Use `fork` to create a fresh immutable 
 
 Actions uses `prepare --ci` and `fork --ci` to stream worker output directly. Operator commands use tmux. Fresh preparation and builds can take several hours and require access to the pinned source and asset registries.
 
-If Docker exhausts four pull attempts, acquisition can use a process-local IPv4 downloader for public GHCR images. See [shared cache](portable-builder.md#shared-cache) for resumable downloads and verification.
+Tagged GHCR images are fetched by the Python OCI downloader using system address resolution and the shared download cache. Other references use Docker pull with bounded retries. See [shared cache](portable-builder.md#shared-cache) for resumable downloads and verification.
 
 ## Always-on Imager LAN service
 

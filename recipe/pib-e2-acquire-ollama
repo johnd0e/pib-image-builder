@@ -82,13 +82,19 @@ current_stage='verify_source_and_manifests'
 
 current_stage='resolve_ollama_policy'
 modelfile="$backend/setup/ollama/Modelfile"
-evidence="$backend/tests/unit/test_qwen_removal_retirement.py"
+evidence="$backend/setup/setup-pib.sh"
 [[ ! -e "$modelfile" ]] || die 'this builder does not support releases requiring Ollama'
-[[ -f "$evidence" ]] || die 'upstream does not explicitly establish Ollama retirement'
-git -C "$backend" ls-files --error-unmatch tests/unit/test_qwen_removal_retirement.py >/dev/null || die 'retirement evidence is not tracked'
-grep -Fq 'fresh setup skips Ollama/Qwen' "$evidence" &&
-  grep -Fq 'assert not (REPO_ROOT / "setup/ollama/Modelfile").exists()' "$evidence" ||
-  die 'unrecognized upstream Ollama retirement contract'
+[[ -f "$evidence" ]] || die 'upstream installer is missing'
+# Absence of the model file alone does not establish retirement. Be conservative
+# until upstream publishes a machine-readable component contract.
+grep_status=0
+grep -Eiq 'ollama|qwen-fast' "$evidence" || grep_status=$?
+case "$grep_status" in
+  0) die 'upstream installer still references Ollama/Qwen; retirement is not established' ;;
+  1) ;;  # No references found.
+  *) die 'could not inspect upstream installer for Ollama/Qwen' ;;
+esac
+git -C "$backend" ls-files --error-unmatch setup/setup-pib.sh >/dev/null || die 'installer is not tracked'
 PIB_E2_LOCK="$lock_file" PIB_E2_EVIDENCE="$evidence" python3 - <<'PY'
 import hashlib, json, os
 from pathlib import Path
@@ -100,7 +106,7 @@ evidence = Path(os.environ["PIB_E2_EVIDENCE"])
 manifest = {
     "schema_version": 1, "run_id": lock["run_id"], "software_version": lock["software_version"],
     "status": "retired", "source_commit": lock["sources"]["pib-backend"]["commit"],
-    "evidence": {"path": "tests/unit/test_qwen_removal_retirement.py",
+    "evidence": {"path": "setup/setup-pib.sh",
                  "sha256": hashlib.sha256(evidence.read_bytes()).hexdigest()},
 }
 output = path.parent / "ollama.json"

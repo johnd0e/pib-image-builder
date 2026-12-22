@@ -6,13 +6,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 script="$root/recipe/pib-e2-acquire-ollama"
 awk "/^current_stage='resolve_ollama_policy'/ { copy=1 } copy { print }" "$script" >"$tmp/discovery.sh"
 [[ -s "$tmp/discovery.sh" ]]
-mkdir -p "$tmp/backend/tests/unit" "$tmp/backend/setup/ollama" "$tmp/run"
+mkdir -p "$tmp/backend/setup/ollama" "$tmp/run"
 git -C "$tmp/backend" init -q
-cat >"$tmp/backend/tests/unit/test_qwen_removal_retirement.py" <<'EVIDENCE'
-"""fresh setup skips Ollama/Qwen"""
-assert not (REPO_ROOT / "setup/ollama/Modelfile").exists()
-EVIDENCE
-git -C "$tmp/backend" add tests/unit/test_qwen_removal_retirement.py
+printf '# installer fixture\n' >"$tmp/backend/setup/setup-pib.sh"
+git -C "$tmp/backend" add setup/setup-pib.sh
 write_lock() {
   printf '%s\n' '{"schema_version":1,"state":"base-os-prepared","run_id":"test","software_version":"v0.7.22","sources":{"pib-backend":{"commit":"test-commit"}}}' >"$tmp/run/build-lock.json"
 }
@@ -45,7 +42,19 @@ if discover >"$tmp/output" 2>&1; then
   echo 'A release requiring Ollama must be refused.' >&2
   exit 1
 fi
-rm "$tmp/backend/setup/ollama/Modelfile" "$tmp/backend/tests/unit/test_qwen_removal_retirement.py"
+rm "$tmp/backend/setup/ollama/Modelfile"
+printf '%s\n' 'run_step "Install Ollama qwen-fast" install_ollama_qwen_fast' >"$tmp/backend/setup/setup-pib.sh"
+if discover >"$tmp/output" 2>&1; then
+  echo 'An active Ollama step without a Modelfile must be refused.' >&2
+  exit 1
+fi
+printf '# installer fixture\n' >"$tmp/backend/setup/setup-pib.sh"
+if (grep() { return 2; }; discover) >"$tmp/output" 2>&1; then
+  echo 'A grep error must be refused.' >&2
+  exit 1
+fi
+grep -Fq 'could not inspect upstream installer' "$tmp/output"
+rm "$tmp/backend/setup/setup-pib.sh"
 if discover >"$tmp/output" 2>&1; then
   echo 'Unknown upstream policy must be refused.' >&2
   exit 1

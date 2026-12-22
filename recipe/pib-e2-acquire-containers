@@ -45,6 +45,7 @@ command -v docker >/dev/null || die 'Docker CLI is missing'
 docker info >/dev/null 2>&1 || die 'Docker daemon is unavailable to the pib operator'
 command -v python3 >/dev/null || die 'Python 3 is missing'
 
+
 printf 'DOCKER_SERVER_VERSION=%s\n' "$(docker version --format '{{.Server.Version}}')"
 printf 'DOCKER_STORAGE_DRIVER=%s\n' "$(docker info --format '{{.Driver}}')"
 printf 'DOCKER_IMAGE_STORE_STATUS=%s\n' "$(docker info --format '{{json .DriverStatus}}' 2>/dev/null || echo unavailable)"

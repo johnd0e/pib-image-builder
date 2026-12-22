@@ -14,10 +14,21 @@ chmod 0755 /
 
 install -d -o pib -g "$pib_group" -m 0755 /home/pib/app/data /home/pib/app/secrets \
   /home/pib/app/.update /home/pib/app/homeassistant /home/pib/app/matter-server \
-  /home/pib/programs/notebooks \
   /home/pib/wav-files /home/pib/.config/pulse
+# Match the standard installer for Marimo notebook access.
+install -d -o pib -g "$pib_group" -m 0777 /home/pib/programs/notebooks
 install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/homeassistant_configuration.yaml" \
   /home/pib/app/homeassistant/configuration.yaml
+
+# Expose the same update command as the standard installer.
+[[ -f "$backend/setup/update-pib.sh" ]] || { echo 'Update command source is missing.' >&2; exit 1; }
+chmod 0755 "$backend/setup/update-pib.sh"
+ln -sfn "$backend/setup/update-pib.sh" /usr/local/bin/update-pib
+
+# Select Chromium when Debian registers it as an x-www-browser alternative.
+if update-alternatives --list x-www-browser 2>/dev/null | grep -Fxq /usr/bin/chromium; then
+  update-alternatives --set x-www-browser /usr/bin/chromium
+fi
 
 # Mirror the stock installer's Trixie Chromium password-store launcher override.
 browser_launcher=/usr/share/applications/x-www-browser.desktop
@@ -166,7 +177,6 @@ chown "pib:$pib_group" /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_d
 chmod 0644 /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop
 chmod 0755 /home/pib/.local/bin/pib-cerebra-launch
-chmod 0644 /home/pib/Desktop/Cerebra.desktop
 # PIMOD can create /home and the image user's home as root-only directories.
 # Make them searchable before installing the desktop configuration.
 chmod 0755 /home
@@ -210,7 +220,8 @@ chown "pib:$pib_group" "$backend/password.env"
 chmod 0640 "$backend/password.env"
 chown "pib:$pib_group" "$backend/ros-audio.env"
 
-install -d -o pib -g "$pib_group" -m 0755 /etc/NetworkManager/dispatcher.d
+install -d -o root -g root -m 0755 /etc/NetworkManager/dispatcher.d
+chown root:root /etc/NetworkManager/dispatcher.d/99-pib-e2-update-ip
 chmod 0755 /etc/NetworkManager/dispatcher.d/99-pib-e2-update-ip
 printf '%s\n' "$smart_chats" >/etc/pib_smart_chats
 printf '127.0.0.1\n' >/etc/pib_host_ip
@@ -219,6 +230,7 @@ chmod 0644 /etc/pib_hardware_variant /etc/pib_smart_chats /etc/pib_host_ip "$bac
 
 package_inventory=/etc/pib-e2-build
 install -d -m 0755 "$package_inventory"
+date -u "+%Y-%m-%dT%H:%M:%SZ" >"$package_inventory/image-built-at"
 dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' | sort -t $'\t' -k1,1 >"$package_inventory/dpkg-packages.tsv"
 python3 -m pip freeze --all | sort >"$package_inventory/python-packages.txt"
 find /etc/apt -maxdepth 2 -type f \( -name '*.list' -o -name '*.sources' \) -print0 \

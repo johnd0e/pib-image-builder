@@ -14,7 +14,7 @@ A separate model and runtime increase image size and add download, storage,
 permissions and startup requirements. Omit those components when the pinned
 installer does not require them.
 
-The current adapter checks the pinned backend's retirement evidence and absence of the Modelfile, recording the source commit and evidence hash in the build lock. Image preflight checks that the retired runtime and service are absent. Older releases requiring Ollama are currently unsupported.
+The current adapter requires the Modelfile to be absent and conservatively rejects a pinned installer that still mentions Ollama or qwen-fast. It records the installer hash and source commit in the build lock. This source check may also reject comments or unused code. Replace it with upstream component metadata when available. Image preflight checks that the retired runtime and service are absent. Releases requiring Ollama are currently unsupported.
 
 ## Architecture direction
 

@@ -5,10 +5,36 @@ primary=/etc/pib_host_ip
 legacy=/home/pib/app/pib-backend/pib_api/flask/host_ip.txt
 ip_address="$(ip -4 route get 1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
 case "$ip_address" in
-  ''|*[!0-9.]*|.*|*..*|*.) exit 0 ;;
+  ''|*[!0-9.]*|.*|*..*|*.) ip_address='' ;;
 esac
-for destination in "$primary" "$legacy"; do
-  install -D -o root -g root -m 0644 /dev/null "$destination.tmp"
-  printf '%s\n' "$ip_address" >"$destination.tmp"
-  mv -f "$destination.tmp" "$destination"
-done
+if [ -z "$ip_address" ]; then
+  # A local robot network need not have a default route.
+  ip_address="$(ip -j -4 addr show up scope global 2>/dev/null | python3 -c '
+import json, os, sys
+try:
+    interfaces = json.load(sys.stdin)
+except (ValueError, OSError):
+    interfaces = []
+preferred = sys.argv[1]
+candidates = []
+for interface in interfaces:
+    name = interface["ifname"]
+    if not os.path.exists("/sys/class/net/" + name + "/device"):
+        continue
+    for address in interface.get("addr_info", []):
+        if address.get("family") == "inet" and address.get("scope") == "global":
+            candidates.append((name != preferred, name, address["local"]))
+if candidates:
+    print(sorted(candidates)[0][2])
+' "${1:-}" || true)"
+fi
+ip_address="${ip_address:-127.0.0.1}"
+# Preserve the inode mounted into the Flask container.
+if [ ! -e "$primary" ]; then
+  install -o root -g root -m 0644 /dev/null "$primary"
+fi
+if [ "$(cat "$primary")" != "$ip_address" ]; then
+  printf '%s\n' "$ip_address" >"$primary"
+fi
+# The legacy file remains a Flask fallback. Write as its owner.
+printf '%s\n' "$ip_address" | runuser -u pib -- tee "$legacy" >/dev/null

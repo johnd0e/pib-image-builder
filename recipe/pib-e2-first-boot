@@ -414,11 +414,72 @@ echo 'Stage: checking application readiness.'
 echo 'Running the pinned installer voice health check.'
 bash "$backend/setup/installation_scripts/voice_healthcheck.sh"
 
+# Match the installer source check for vendored Blockly.
+[[ -f "$backend/pib_blockly/pib_blockly_server/src/pib-blockly/program-blocks/custom-blocks.ts" ]] || fail 'Vendored Blockly source is missing.'
+
+
+if [[ "$smart_chats" == enabled ]]; then
+  bash "$backend/setup/voice_egress/apply.sh" check-view || fail 'Hermes view verification failed.'
+fi
+
+# Match the installer default-browser selection without replacing a user choice.
+runuser --user=pib -- env HOME=/home/pib bash -c '
+  for mime in text/html x-scheme-handler/http x-scheme-handler/https; do
+    current="$(xdg-mime query default "$mime" || true)"
+    case "$current" in
+      ""|chromium.desktop|chromium-browser.desktop|x-www-browser.desktop)
+        xdg-mime default x-www-browser.desktop "$mime" ;;
+    esac
+  done
+'
+
 # Stock installation provides Marimo as a ready host service.
 wait_for 'Marimo notebook service' 'curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:2718/' 180
 
 wait_for 'Cerebra local web UI' 'curl -fsS --max-time 5 http://127.0.0.1/ >/dev/null' 180
 wait_for 'Flask API after database migration' 'curl -fsS --max-time 5 http://127.0.0.1:5000/host-ip >/dev/null' 900
+
+# The stock installer checks the configured SQLite file in the running Flask container.
+flask_container="$(docker ps --filter name=flask-app --format '{{.Names}}' | head -1)"
+db_uri=''
+if [[ -n "$flask_container" ]]; then
+  db_uri="$(docker exec "$flask_container" printenv SQLALCHEMY_DATABASE_URI || true)"
+fi
+if [[ "$db_uri" == sqlite:///* ]]; then
+  db_path="/${db_uri#sqlite:///}"
+  while [[ "$db_path" == //* ]]; do db_path="${db_path#/}"; done
+  docker exec "$flask_container" test -f "$db_path" || fail 'Configured SQLite database is missing.'
+  docker exec "$flask_container" stat -c '%A %U:%G' "$db_path"
+fi
+
+# Write the same revision facts consumed by the update API after readiness.
+runuser --user=pib -- python3 - "$backend" "$cerebra" "$software_version" <<'PY_REVISION'
+import json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+version = sys.argv[3]
+build_time = Path("/etc/pib-e2-build/image-built-at").read_text(encoding="utf-8").strip()
+if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", build_time):
+    raise SystemExit("Invalid image build timestamp")
+for name, directory in zip(('pib-backend', 'cerebra'), sys.argv[1:3]):
+    sha = subprocess.check_output(['git', '-C', directory, 'rev-parse', 'HEAD'], text=True).strip()
+    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+        raise SystemExit('Invalid checkout revision')
+    channel = 'release' if re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version) else 'unknown'
+    target = Path('/home/pib/app/.update') / (name + '.revision.json')
+    fd, temporary = tempfile.mkstemp(prefix='.revision.', dir=target.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            json.dump(dict(gitSha=sha, buildTime=build_time, channel=channel), output, sort_keys=True)
+            output.write('\n')
+            os.fchmod(output.fileno(), 0o664)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+PY_REVISION
+
 recovery_smart_chats=0
 [[ "$smart_chats" == enabled ]] && recovery_smart_chats=1
 if [[ -x /home/pib/app/.update/deployment_recovery.py && -s /etc/systemd/system/pib-deployment-recovery.service ]]; then

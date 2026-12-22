@@ -64,6 +64,63 @@ for tool in git curl python3 docker tmux systemctl systemd-run flock losetup sfd
   if command -v "$tool" >/dev/null 2>&1; then check "Tool $tool" PASS; else check "Tool $tool" FAIL; fi
 done
 if docker info >/dev/null 2>&1; then check 'Docker daemon access' PASS; else check 'Docker daemon access' FAIL; fi
+# Verify the host can import the OCI layout used by the GHCR downloader.
+if python3 - <<'PY_OCI_PROBE'
+import hashlib
+import io
+import json
+import subprocess
+import tarfile
+import uuid
+
+def digest(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+def descriptor(data, media):
+    return {"mediaType": media, "digest": digest(data), "size": len(data)}
+
+def add(archive, name, data):
+    entry = tarfile.TarInfo(name)
+    entry.size = len(data)
+    archive.addfile(entry, io.BytesIO(data))
+
+layer_buffer = io.BytesIO()
+with tarfile.open(fileobj=layer_buffer, mode="w") as archive:
+    add(archive, "probe", b"OCI probe")
+layer = layer_buffer.getvalue()
+config = encode({"architecture": "arm64", "os": "linux", "config": {},
+                 "rootfs": {"type": "layers", "diff_ids": [digest(layer)]}})
+manifest = encode({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                   "config": descriptor(config, "application/vnd.oci.image.config.v1+json"),
+                   "layers": [descriptor(layer, "application/vnd.oci.image.layer.v1.tar")]})
+reference = "ghcr.io/pib-test/oci-probe:" + uuid.uuid4().hex
+entry = descriptor(manifest, "application/vnd.oci.image.manifest.v1+json")
+entry["annotations"] = {"org.opencontainers.image.ref.name": reference,
+                        "io.containerd.image.name": reference}
+stream = io.BytesIO()
+with tarfile.open(fileobj=stream, mode="w") as archive:
+    add(archive, "oci-layout", b'{"imageLayoutVersion":"1.0.0"}')
+    add(archive, "index.json", encode({"schemaVersion": 2, "manifests": [entry]}))
+    for data in (manifest, config, layer):
+        add(archive, "blobs/sha256/" + digest(data).split(":")[1], data)
+loaded = False
+try:
+    subprocess.run(["docker", "load"], input=stream.getvalue(), check=True)
+    loaded = True
+    subprocess.run(["docker", "image", "inspect", reference], stdout=subprocess.DEVNULL, check=True)
+finally:
+    if loaded:
+        subprocess.run(["docker", "image", "rm", reference], stdout=subprocess.DEVNULL, check=True)
+PY_OCI_PROBE
+then
+  check 'Docker OCI import' PASS
+else
+  check 'Docker OCI import' 'FAIL:incompatible-image-store'
+fi
+
 if [[ -c /dev/loop-control ]]; then check 'Loop device control' PASS; else check 'Loop device control' FAIL; fi
 if id pib >/dev/null 2>&1; then
   if id -nG pib | tr ' ' '\n' | grep -qx docker; then check 'pib Docker group' PASS; else check 'pib Docker group' 'FAIL:membership missing'; fi
