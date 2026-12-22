@@ -54,25 +54,41 @@ Acceptance criteria for the assessment
 - Record a decision and, if justified, plan tests for stable tags, shared IDs,
   interrupted repair and foreign references on a disposable overlay2 daemon.
 
-## Evaluate shared setup scripts for the installer and image builder
+## Unify setup for the standard installer and image builder
 
-Assess which setup steps can be shared between the pinned PIB installer and
-the image builder. The builder already sources selected upstream helpers for
-ROS and system settings. Identify further reusable steps and compare the
-maintenance cost with the current adapters and release capability discovery.
+Evaluate the maximum practical unification of steps, structure and scripts
+for running the standard PIB installer and building an offline installation
+image. Aim for one maintained implementation of each shared configuration
+step so that release changes reach both deployment paths without repeated
+manual reconciliation.
 
-A shared step should support the running Pi and the offline image filesystem
-through explicit inputs or execution modes. Keep network acquisition, live
-service operations and image-specific disk handling at their appropriate
-boundaries. Avoid invoking the full interactive installer during image builds.
+Map both workflows end to end, including entry points, dependency ordering,
+configuration, packages, assets, services, Compose profiles and first boot.
+Identify duplicated logic and consolidate common steps into versioned upstream
+helpers or a shared setup library. Evaluate a common step structure and explicit
+inputs for hardware variants, release capabilities and deployment mode.
+
+Keep live-session operations, offline filesystem configuration, network
+acquisition and disk-image handling at explicit boundaries. Preserve offline
+first boot and the standard installer's interactive behavior. Avoid running
+the full interactive installer in an image chroot.
+
+Plan how shared scripts are distributed and pinned across repositories and
+releases. Compare the maintenance cost and compatibility implications with
+the current adapters and release capability discovery. Identify changes needed
+in the backend installer and image builder, including migration of existing
+release support.
 
 Acceptance criteria for the assessment
 
-- Map candidate steps and their dependencies in both workflows.
-- Identify required changes to upstream helpers and their compatibility needs.
-- Compare shared steps with the current recipe in terms of parity, testing and
-  maintenance cost, including offline first boot.
-- Record a decision and a small pilot step if sharing is justified.
+- Produce a step and dependency map showing shared, adapted and necessarily
+  deployment-specific operations.
+- Propose a common script layout, interfaces, execution modes and ownership of
+  shared configuration, with a plan to remove duplicated implementations.
+- Describe a staged migration and validation strategy for both deployment
+  paths, including offline first boot and physical acceptance boundaries.
+- Record the decision, remaining exceptions and a first pilot step with
+  measurable parity and maintenance benefits.
 
 ## Parameterize image publication and the manifest download URL
 
