@@ -77,7 +77,7 @@ follow a root-owned systemd worker. The worker can continue after the calling
 terminal disconnects. Run the same command with the same run ID and variant
 to follow an active worker or read its recorded result. Keep one build active
 at a time. The host preflight requires 100 GiB free on the build data
-filesystem. The worker requires 50 GiB for the seed and 30 GiB for a variant.
+filesystem. The worker requires 45 GiB for the seed and 30 GiB for a variant.
 See [runner operations](runner-operations.md#direct-worker-progress-and-recovery)
 for status and failure recovery.
 
