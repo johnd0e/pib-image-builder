@@ -210,7 +210,7 @@ jobs:
           ./scripts/build-image.sh "$PIB_RUN_ID" "$PIB_VARIANT" "$remaining_worker_seconds"
           if [[ "$PIB_RELEASE_BUILD" == true ]]; then bash "$(python3 scripts/host-settings.py get stage_root)/recipe/pib-e2-mark-release-ready" "$PIB_RUN_ID"; fi
           printf 'run_id=%s\n' "$PIB_RUN_ID" >>"$GITHUB_OUTPUT"
-      - name: Publish verified image to the always-on Imager LAN catalog
+      - name: Publish verified image for Imager
         id: imager
         env:
           PIB_RUN_ID: ${{ steps.image.outputs.run_id }}
