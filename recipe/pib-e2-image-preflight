@@ -251,6 +251,9 @@ begin_stage desktop_browser_configuration
 browser_launcher="$rootfs/home/pib/.local/share/applications/x-www-browser.desktop"
 grep -qx 'Exec=x-www-browser --password-store=basic %U' "$browser_launcher"
 [[ -x "$rootfs/home/pib/.local/bin/pib-cerebra-launch" ]]
+[[ -x "$rootfs/usr/local/bin/pib-e2-open-hardware-ids" ]]
+grep -qx 'Exec=/usr/local/bin/pib-e2-open-hardware-ids' "$rootfs/home/pib/.config/autostart/pib-firstboot-cerebra.desktop"
+grep -Fq 'http://127.0.0.1/system/hardware-ids' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 grep -q -- '--password-store=basic' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 grep -q -- '--start-maximized' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 [[ -f "$rootfs/home/pib/Desktop/Cerebra.desktop" && ! -x "$rootfs/home/pib/Desktop/Cerebra.desktop" ]]
@@ -281,6 +284,7 @@ done
 if [[ -s "$rootfs/home/pib/app/pib-backend/setup/setup_files/pib-deployment-recovery.service" && \
       -s "$rootfs/home/pib/app/pib-backend/setup/deployment_recovery.py" ]]; then
   [[ -s "$rootfs/etc/systemd/system/pib-deployment-recovery.service" ]]
+  grep -Fqx "ConditionFileNotEmpty=/var/lib/pib-e2-image/firstboot-complete" "$rootfs/etc/systemd/system/pib-deployment-recovery.service"
   [[ -s "$rootfs/home/pib/app/.update/deployment_recovery.py" ]]
   if systemctl --root="$rootfs" is-enabled pib-deployment-recovery.service >/dev/null 2>&1; then
     echo 'Deployment recovery must remain disabled until E2 first boot records a valid Compose state.' >&2

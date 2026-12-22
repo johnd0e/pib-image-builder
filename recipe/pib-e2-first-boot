@@ -43,33 +43,71 @@ network_evidence="$state/firstboot-network.txt"
   printf 'networkmanager_devices_end\n'
 } >"$network_evidence"
 
+write_state_atomically() {
+  python3 -c '
+import os, sys, tempfile
+from pathlib import Path
+path = Path(sys.argv[1])
+fd, temporary = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+try:
+    with os.fdopen(fd, "wb") as output:
+        os.fchmod(output.fileno(), 0o644)
+        output.write(sys.stdin.buffer.read())
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+finally:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+' "$1"
+}
+
+cleanup_startup_archive() {
+  if [[ -e "$archive" ]]; then
+    rm -f -- "$archive"
+    sync -f "${archive%/*}"
+  fi
+}
+
 record_failure() {
-  local exit_code="$1" reason="$2" temporary="$state/firstboot-failed.tmp.$$"
-  {
-    printf 'result=FAIL\nexit_code=%s\ntime=%s\nboot_id=%s\nreason=%s\n' \
-      "$exit_code" "$(date --iso-8601=seconds)" "$boot_id" "$reason"
-  } >"$temporary"
-  mv -f -- "$temporary" "$state/firstboot-failed"
+  local exit_code="$1" reason="$2"
+  printf 'result=FAIL\nexit_code=%s\ntime=%s\nboot_id=%s\nreason=%s\n' \
+    "$exit_code" "$(date --iso-8601=seconds)" "$boot_id" "$reason" \
+    | write_state_atomically "$state/firstboot-failed"
 }
 fail() {
   local reason="$*"
   echo "E2 first boot failed: $reason" >&2
-  record_failure 1 "$reason"
+  record_failure 1 "$reason" || true
   exit 1
+}
+invalid() {
+  local reason="$*"
+  echo "E2 first boot requires intervention: $reason" >&2
+  record_failure 78 "$reason" || true
+  exit 78
 }
 on_error() {
   local exit_code=$? failed_command="$BASH_COMMAND"
   echo "E2 first boot command failed with exit $exit_code: $failed_command" >&2
-  record_failure "$exit_code" "unexpected command failure: $failed_command"
+  if [[ ! -s "$state/firstboot-complete" ]]; then record_failure "$exit_code" "unexpected command failure: $failed_command" || true; fi
+  if (( exit_code == 78 )); then exit_code=1; fi
   exit "$exit_code"
 }
 trap on_error ERR
 
 [[ "$EUID" -eq 0 ]] || fail 'Must run as root.'
-[[ ! -e "$state/firstboot-complete" ]] || exit 0
-[[ -s "$lock_file" ]] || fail 'Prepared build lock is missing.'
+if [[ -s "$state/firstboot-complete" ]]; then cleanup_startup_archive; exit 0; fi
+[[ -s "$lock_file" ]] || invalid 'Prepared build lock is missing.'
 if ! (cd /opt/pib-e2 && sha256sum --check --status build-lock.json.sha256 build-plan.json.sha256 recipe-manifest.json.sha256); then
-  fail 'Embedded build lock or build-plan checksum is invalid.'
+  invalid 'Embedded build lock or build-plan checksum is invalid.'
 fi
 lock_values="$(python3 - "$lock_file" "$build_plan" "$recipe_manifest" "$0" <<'PY'
 import hashlib
@@ -104,15 +142,15 @@ if plan.get('smart_chats') != profile:
     raise SystemExit('build plan Smart Chats profile does not match the build lock')
 print(profile)
 PY
-)" || fail 'Could not read the prepared build lock.'
+)" || invalid 'Could not read the prepared build lock.'
 mapfile -t locked_values <<<"$lock_values"
 build_run_id="${locked_values[0]}"
 software_version="${locked_values[1]}"
 derived_model="${locked_values[2]}"
 smart_chats="${locked_values[3]}"
 [[ -f "$backend/docker-compose.yaml" && -f "$cerebra/docker-compose.yaml" ]] || fail 'Pinned Compose sources are missing.'
-[[ -s "$archive" && -s "$manifest" ]] || fail 'Pinned Docker image archive or manifest is missing.'
-python3 - "$manifest" <<'PY' || fail 'Pinned OCI manifest has an invalid row format or image identity.'
+[[ -s "$manifest" ]] || invalid 'Pinned Docker image manifest is missing.'
+python3 - "$manifest" <<'PY' || invalid 'Pinned OCI manifest has an invalid row format or image identity.'
 import re, sys
 path=sys.argv[1]
 seen=set()
@@ -154,40 +192,151 @@ docker_storage_driver="$(docker info --format '{{.Driver}}')" || fail 'Could not
 [[ "$docker_storage_driver" == overlay2 ]] || fail "Expected the classic overlay2 image store, found $docker_storage_driver."
 echo "Docker storage driver verified: $docker_storage_driver"
 
+# A power loss can interrupt a probe between create and remove. Only remove
+# containers explicitly created by this first-boot process, including their
+# anonymous volumes.
+probe_ids="$(docker ps -aq --filter 'label=org.pib.e2.firstboot-probe=1')"
+if [[ -n "$probe_ids" ]]; then
+  mapfile -t probes <<<"$probe_ids"
+  docker rm -v "${probes[@]}" >/dev/null
+fi
+
+is_broken_rootfs() {
+  local error_text="${1,,}" docker_root
+  if [[ "$error_text" == *layer* && ( "$error_text" == *'does not exist'* || "$error_text" == *'not found'* || "$error_text" == *'no such'* ) ]]; then
+    return 0
+  fi
+  # overlay2 can report a missing backing directory without the word "layer".
+  [[ "$error_text" == *'/overlay2/'* && "$error_text" == *'no such file or directory'* ]] || return 1
+  docker_root="$(docker info --format '{{.DockerRootDir}}')" || return 1
+  [[ -n "$docker_root" && -d "$docker_root/overlay2" && "$error_text" == *"${docker_root,,}/overlay2/"* ]]
+}
+
+# Only tags pinned to this image ID, plus the compatibility aliases we create,
+# may be removed during repair.
+is_owned_image_tag() {
+  local tag="$1" id="$2" row_ref row_digest row_id row_platform alias
+  while IFS=$'\t' read -r row_ref row_digest row_id row_platform; do
+    [[ "$row_id" == "$id" ]] || continue
+    [[ "$tag" == "$row_ref" ]] && return 0
+    case "$row_ref" in
+      ghcr.io/home-assistant/home-assistant:e2-*|ghcr.io/home-assistant-libs/python-matter-server:e2-*)
+        alias="${row_ref%:*}:stable"
+        [[ "$tag" == "$alias" ]] && return 0
+        ;;
+    esac
+  done <"$manifest"
+  return 1
+}
+
+remove_broken_image() {
+  local ref="$1" id="$2" tags tag containers container project container_image
+  local -a owned_containers=() owned_tags=()
+  tags="$(docker image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$id")"
+  while IFS= read -r tag; do
+    [[ -n "$tag" ]] || continue
+    is_owned_image_tag "$tag" "$id" || fail "Image $id has an unrelated tag $tag; preserving it."
+    owned_tags+=("$tag")
+  done <<<"$tags"
+  # Docker refuses removal by ID with multiple tags unless forced. Force can
+  # remove a foreign tag added after inspection, so require intervention.
+  if (( ${#owned_tags[@]} > 1 )); then
+    invalid "Image $id has multiple tags. Stop Docker administration and repair this image manually."
+  fi
+  local digests
+  digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$id")"
+  [[ -z "$digests" ]] || invalid "Image $id has digest references. Repair requires exclusive Docker access."
+  containers="$(docker ps -aq --filter "ancestor=$id")"
+  if [[ -n "$containers" ]]; then
+    while IFS= read -r container; do
+      container_image="$(docker inspect --format '{{.Image}}' "$container")"
+      # The ancestor filter also includes containers based on descendant images.
+      [[ "$container_image" == "$id" ]] || fail "Image $id has a dependent container $container; preserving it."
+      project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container")"
+      case "$project" in
+        pib-backend|cerebra) owned_containers+=("$container") ;;
+        *) fail "Image $id is used by an unrelated container $container; preserving it." ;;
+      esac
+    done <<<"$containers"
+  fi
+  if (( ${#owned_containers[@]} > 0 )); then
+    docker rm -f "${owned_containers[@]}" >/dev/null
+  fi
+  # Without force, Docker also rejects a concurrent addition of another tag.
+  docker image rm --no-prune "$id" >/dev/null
+}
+
+repair_journal="$state/firstboot-image-repair"
+resume_image_repair() {
+  local ref id row_ref row_digest row_id row_platform found=0 inspection docker_root
+  [[ -s "$repair_journal" ]] || return 0
+  [[ -s "$archive" ]] || invalid 'Pinned archive is required to resume image repair.'
+  IFS=$'\t' read -r ref id <"$repair_journal" || invalid 'Invalid image repair journal.'
+  [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || invalid 'Invalid image repair identity.'
+  while IFS=$'\t' read -r row_ref row_digest row_id row_platform; do
+    if [[ "$ref" == "$row_ref" && "$id" == "$row_id" ]]; then found=1; break; fi
+  done <"$manifest"
+  (( found )) || invalid 'Image repair journal does not match the pinned manifest.'
+  docker_root="$(docker info --format '{{.DockerRootDir}}')"
+  [[ -n "$docker_root" && -d "$docker_root" ]] || fail 'Docker storage is unavailable.'
+  if ! inspection="$(docker image inspect "$id" 2>&1)"; then
+    case "$inspection" in
+      *'No such image'*|*'No such object'*) ;;
+      *) fail "Could not inspect repair image $id: $inspection" ;;
+    esac
+  else
+    remove_broken_image "$ref" "$id"
+  fi
+  # Persist Docker's tag and layer changes before forgetting the repair.
+  sync -f "$docker_root"
+  rm -f -- "$repair_journal"
+  sync -f "$state"
+}
+
+resume_image_repair
 need_load=0
 invalid_images=()
+declare -A broken_images=()
 while IFS=$'\t' read -r image_ref _digest image_id platform; do
   [[ -n "$image_ref" ]] || continue
-  image_metadata="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref" 2>/dev/null || true)"
+  if ! image_metadata="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref" 2>&1)"; then
+    case "$image_metadata" in
+      *'No such image'*|*'No such object'*) image_metadata='' ;;
+      *) fail "Could not inspect $image_ref: $image_metadata" ;;
+    esac
+  fi
   if [[ "$image_metadata" != "$image_id $platform" ]]; then
     echo "OCI_IMAGE_METADATA=FAIL image=$image_ref expected_id=$image_id expected_platform=$platform actual=${image_metadata:-missing}"
     need_load=1
     [[ -z "$image_metadata" ]] || invalid_images+=("$image_ref")
     continue
   fi
-  if ! probe_id="$(docker create --pull=never --entrypoint /bin/true "$image_ref" 2>&1)"; then
+  if ! probe_id="$(docker create --pull=never --entrypoint /bin/true --label org.pib.e2.firstboot-probe=1 "$image_id" 2>&1)"; then
     echo "OCI_IMAGE_ROOTFS_PROBE=FAIL image=$image_ref error=$probe_id"
+    is_broken_rootfs "$probe_id" \
+      || fail "Could not verify the rootfs for $image_ref; preserving existing containers."
     need_load=1
     invalid_images+=("$image_ref")
+    broken_images["$image_ref"]="$image_id"
     continue
   fi
-  docker rm "$probe_id" >/dev/null
+  docker rm -v "$probe_id" >/dev/null
   echo "OCI_IMAGE_ROOTFS_PROBE=PASS image=$image_ref"
 done <"$manifest"
 
 if (( need_load )); then
-  if (( ${#invalid_images[@]} > 0 )); then
-    for project in pib-backend cerebra; do
-      mapfile -t project_containers < <(docker ps -aq --filter "label=com.docker.compose.project=$project")
-      if (( ${#project_containers[@]} > 0 )); then
-        echo "Removing incomplete $project containers before replacing unusable image registrations."
-        docker rm -f "${project_containers[@]}" >/dev/null || fail "Could not remove incomplete $project containers"
-      fi
-    done
-  fi
+  [[ -s "$archive" ]] || invalid 'Pinned Docker image archive is missing and local images need importing.'
   for image_ref in "${invalid_images[@]}"; do
     echo "Removing unusable local image registration before archive import: $image_ref"
-    docker image rm "$image_ref" >/dev/null || fail "Could not remove unusable image registration for $image_ref"
+    if [[ -n "${broken_images[$image_ref]:-}" ]]; then
+      printf '%s\t%s\n' "$image_ref" "${broken_images[$image_ref]}" \
+        | write_state_atomically "$repair_journal"
+      resume_image_repair
+    else
+      # Loading the pinned archive replaces the tag while preserving any
+      # containers or other tags using the previous image.
+      echo "Replacing mismatched image tag through archive import: $image_ref"
+    fi
   done
   echo 'Stage: importing local Docker images.'
   echo 'Importing the pinned local OCI archive; Docker pull is disabled for this boot.'
@@ -198,16 +347,26 @@ while IFS=$'\t' read -r image_ref _digest image_id platform; do
   [[ -n "$image_ref" ]] || continue
   image_metadata="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref" 2>/dev/null || true)"
   [[ "$image_metadata" == "$image_id $platform" ]] || fail "Pinned image identity/platform verification failed for $image_ref: ${image_metadata:-missing}"
-  if ! probe_id="$(docker create --pull=never --entrypoint /bin/true "$image_ref" 2>&1)"; then
+  if ! probe_id="$(docker create --pull=never --entrypoint /bin/true --label org.pib.e2.firstboot-probe=1 "$image_id" 2>&1)"; then
+    if (( need_load )) && is_broken_rootfs "$probe_id"; then
+      invalid "Docker storage remains damaged after importing $image_ref. A shared layer may require host storage repair: $probe_id"
+    fi
     fail "Pinned image rootfs probe failed for $image_ref: $probe_id"
   fi
-  docker rm "$probe_id" >/dev/null
+  docker rm -v "$probe_id" >/dev/null
   case "$image_ref" in
     ghcr.io/home-assistant/home-assistant:e2-*|ghcr.io/home-assistant-libs/python-matter-server:e2-*)
       repository="${image_ref%:*}"
-      docker image tag "$image_ref" "$repository:stable"
+      docker image tag "$image_id" "$repository:stable"
       ;;
   esac
+done <"$manifest"
+
+# Compose resolves tags, so recheck their mappings after all probes.
+while IFS=$'\t' read -r image_ref _digest image_id platform; do
+  [[ -n "$image_ref" ]] || continue
+  current_id="$(docker image inspect --format '{{.Id}}' "$image_ref" 2>/dev/null || true)"
+  [[ "$current_id" == "$image_id" ]] || fail "Image tag changed before Compose startup: $image_ref"
 done <"$manifest"
 
 export PIB_IMAGE_TAG="$software_version"
@@ -276,10 +435,16 @@ else
   echo 'This pinned release has no deployment-recovery service; continuing without it.'
 fi
 
+# Persist the verified installation before removing its only import archive.
+# The unit also runs when the archive remains, so interrupted cleanup is retried.
+echo 'Stage: cleaning up startup files.'
+sync
+
 ready_uptime="$(awk '{print $1}' /proc/uptime)"
 firstboot_elapsed="$(awk -v start="$firstboot_start_uptime" -v end="$ready_uptime" 'BEGIN { printf "%.3f", end - start }')"
+rm -f "$state/firstboot-failed"
 printf 'ready %s\nboot_id=%s\nready_uptime_seconds=%s\nfirstboot_script_elapsed_seconds=%s\n' \
   "$(date --iso-8601=seconds)" "$boot_id" "$ready_uptime" "$firstboot_elapsed" \
-  >"$state/firstboot-complete"
-rm -f "$state/firstboot-failed" || true
+  | write_state_atomically "$state/firstboot-complete"
+cleanup_startup_archive
 echo "E2_FIRSTBOOT_READY run_id=$build_run_id version=$software_version boot_id=$boot_id ready_uptime_seconds=$ready_uptime firstboot_script_elapsed_seconds=$firstboot_elapsed"

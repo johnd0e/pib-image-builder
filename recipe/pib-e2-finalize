@@ -47,9 +47,18 @@ Terminal=false
 DESKTOP
 chown "pib:$pib_group" /home/pib/.config/autostart/pib-firstboot-progress.desktop
 chmod 0644 /home/pib/.config/autostart/pib-firstboot-progress.desktop
+cat >/home/pib/.config/autostart/pib-firstboot-cerebra.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=PIB hardware IDs
+Exec=/usr/local/bin/pib-e2-open-hardware-ids
+Terminal=false
+DESKTOP
+chown "pib:$pib_group" /home/pib/.config/autostart/pib-firstboot-cerebra.desktop
+chmod 0644 /home/pib/.config/autostart/pib-firstboot-cerebra.desktop
 
 # Mirror the installer's desktop links and assets.
-# Open Cerebra when the desktop shortcut is selected.
+# Open Cerebra after first startup, and keep the shortcut available for later use.
 install -d -o pib -g "$pib_group" -m 0755 /home/pib/Desktop /home/pib/.local/bin
 smart_chats="$(python3 - /opt/pib-e2/build-lock.json <<'PY'
 import json, sys
@@ -89,11 +98,62 @@ HTML
 cat >/home/pib/.local/bin/pib-cerebra-launch <<'LAUNCHER'
 #!/bin/bash
 set -euo pipefail
-url=http://127.0.0.1/
-for _ in $(seq 1 900); do
-  if /usr/bin/curl --silent --fail --output /dev/null "$url"; then
-    exec /usr/bin/chromium --password-store=basic --start-maximized --no-first-run --no-default-browser-check \
-      --user-data-dir="$HOME/.config/chromium-cerebra" --app="$url"
+case "${1:-pib-cerebra://open}" in
+  pib-cerebra://open) url=http://127.0.0.1/ ;;
+  pib-cerebra://hardware-ids) url=http://127.0.0.1/system/hardware-ids ;;
+  *) exit 2 ;;
+esac
+deadline=$((SECONDS + 900))
+while (( SECONDS < deadline )); do
+  if /usr/bin/curl --silent --fail --connect-timeout 2 --max-time 3 --output /dev/null "$url"; then
+    profile="$HOME/.config/chromium-cerebra"
+    browser=(/usr/bin/chromium --password-store=basic --start-maximized --no-first-run
+      --no-default-browser-check --user-data-dir="$profile" --remote-debugging-address=127.0.0.1
+      --remote-debugging-port=0 --app="$url")
+    if [[ "${2:-}" != --confirm-start ]]; then exec "${browser[@]}"; fi
+    "${browser[@]}" >/dev/null 2>&1 &
+    browser_pid=$!
+    # A running process alone does not establish that the requested page opened.
+    # Check the browser's own debugging endpoint for the requested page target.
+    if python3 - "$profile" "$url" <<'PY_CONFIRM'
+import json
+from pathlib import Path
+import sys
+import time
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+
+profile, target = Path(sys.argv[1]), urlsplit(sys.argv[2])
+def matches(value):
+    parsed = urlsplit(value)
+    return (parsed.scheme, parsed.netloc, parsed.path.rstrip('/')) == (target.scheme, target.netloc, target.path.rstrip('/'))
+
+deadline = time.monotonic() + 30
+while time.monotonic() < deadline:
+    try:
+        port, endpoint, *_ = (profile / 'DevToolsActivePort').read_text().splitlines()
+        if not port.isdecimal() or not endpoint.startswith('/devtools/browser/'):
+            raise ValueError('invalid debugging endpoint')
+        base = 'http://127.0.0.1:' + port
+        with urlopen(base + '/json/version', timeout=2) as response:
+            version = json.load(response)
+        if urlsplit(version.get('webSocketDebuggerUrl', '')).path != endpoint:
+            raise ValueError('stale debugging endpoint')
+        with urlopen(base + '/json/list', timeout=2) as response:
+            pages = json.load(response)
+        if any(page.get('type') == 'page' and matches(page.get('url', '')) for page in pages):
+            sys.exit(0)
+    except (OSError, ValueError, KeyError):
+        pass
+    time.sleep(1)
+sys.exit(1)
+PY_CONFIRM
+    then
+      exit 0
+    fi
+    kill "$browser_pid" 2>/dev/null || true
+    logger -t pib-cerebra-launch 'Could not confirm the requested Cerebra page.'
+    exit 1
   fi
   sleep 1
 done

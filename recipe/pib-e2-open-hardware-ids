@@ -1,0 +1,28 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+# Run in the desktop session so Chromium inherits its display environment.
+state=/var/lib/pib-e2-image/firstboot-complete
+user_state="$HOME/.local/state/pib-e2"
+launcher="$HOME/.local/bin/pib-cerebra-launch"
+
+mkdir -p "$user_state"
+exec 9>"$user_state/hardware-ids-launch.lock"
+flock -n 9 || exit 0
+[[ ! -e "$user_state/hardware-ids-opened" ]] || exit 0
+
+while [[ ! -s "$state" ]]; do
+  if systemctl is-failed --quiet pib-e2-first-boot.service 2>/dev/null &&
+    [[ "$(systemctl show -p ExecMainStatus --value pib-e2-first-boot.service 2>/dev/null || true)" == 78 ]]; then
+    exit 1
+  fi
+  sleep 3
+done
+
+# Retry a temporary browser failure in the current desktop session.
+while ! "$launcher" 'pib-cerebra://hardware-ids' --confirm-start 9>&-; do
+  sleep 30
+done
+temporary="$user_state/hardware-ids-opened.tmp.$$"
+printf 'launched\n' >"$temporary"
+mv -f -- "$temporary" "$user_state/hardware-ids-opened"
