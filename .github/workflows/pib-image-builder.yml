@@ -233,7 +233,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/create-release-manifest.py "$PIB_RUN_ID" "$PIB_VARIANT"
-      - name: Upload manifest to the existing release without editing its description
+      - name: Upload manifest to release
         if: github.event_name == 'push' || inputs.publish_manifest
         env:
           GITHUB_TOKEN: ${{ github.token }}
