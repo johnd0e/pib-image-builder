@@ -19,26 +19,6 @@ EOF
 }
 die() { printf 'PIB run preparation refused: %s\n' "$*" >&2; exit 1; }
 
-settings_tool="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/host-settings.py"
-python3 "$settings_tool" check-storage
-host_user="$(python3 "$settings_tool" get user)"
-host_device="$(python3 "$settings_tool" get root_device)"
-stage_device="$(python3 "$settings_tool" get stage_device)"
-stage_root="$(python3 "$settings_tool" get stage_root)"
-[[ "$EUID" -ne 0 ]] || die 'run as the configured build account, not root'
-[[ "$(id -un)" == "$host_user" ]] || die "run as $host_user"
-[[ "$(uname -m)" == aarch64 ]] || die "expected ARM64 Linux, got $(uname -m)"
-[[ "$(findmnt -nro SOURCE /)" == "$host_device" ]] || die 'root device differs from the configured host'
-command -v tmux >/dev/null || die 'tmux is not installed'
-command -v flock >/dev/null || die 'flock is not installed'
-
-project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-recipe_source="$project_root/recipe"
-recipe_target="$stage_root/recipe"
-runs_root="$stage_root/runs"
-[[ -d "$recipe_source" && -s "$recipe_source/pib-e2-prepare-inputs" ]] || die 'public recipe checkout is incomplete'
-[[ -d "$stage_root" && -d "$runs_root" ]] || die 'E2 staging tree is missing; bootstrap the host first'
-[[ "$(findmnt -nro SOURCE --target "$runs_root")" == "$stage_device" ]] || die 'E2 run storage is on an unexpected filesystem'
 
 if (($# == 0)) || [[ "$1" == --help || "$1" == -h ]]; then usage; exit 0; fi
 operation=$1
@@ -64,24 +44,24 @@ case "$operation" in
         *) usage >&2; die "unknown prepare option: $1" ;;
       esac
     done
-    [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'supply an explicit release version with --version'
+    [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'supply an explicit release version with --version'
     [[ ${#variant_args[@]} -gt 0 ]] || variant_args=(--variant pib4edu,pib5edu)
     ;;
   resume)
     (($# == 1)) || { usage >&2; die "$operation requires exactly one RUN_ID"; }
     run_id=$1
-    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'malformed RUN_ID'
     ;;
   fork)
     if [[ "${1:-}" == --ci ]]; then ci_mode=1; shift; fi
     (($# == 1)) || { usage >&2; die 'fork requires exactly one RUN_ID'; }
     run_id=$1
-    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'malformed RUN_ID'
     ;;
   build)
     (($# >= 1)) || { usage >&2; die 'build requires RUN_ID'; }
     run_id=$1; shift
-    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'malformed RUN_ID'
     case "$#" in
       0) build_args=(--all) ;;
       1) [[ "$1" == --all ]] || die 'expected --all or --variant NAME'; build_args=(--all) ;;
@@ -94,6 +74,27 @@ esac
 if ((ci_mode)) && [[ "$operation" != prepare && "$operation" != fork ]]; then
   die '--ci is supported only with prepare or fork'
 fi
+
+settings_tool="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/host-settings.py"
+python3 "$settings_tool" check-storage
+host_user="$(python3 "$settings_tool" get user)"
+host_device="$(python3 "$settings_tool" get root_device)"
+stage_device="$(python3 "$settings_tool" get stage_device)"
+stage_root="$(python3 "$settings_tool" get stage_root)"
+[[ "$EUID" -ne 0 ]] || die 'run as the configured build account, not root'
+[[ "$(id -un)" == "$host_user" ]] || die "run as $host_user"
+[[ "$(uname -m)" == aarch64 ]] || die "expected ARM64 Linux, got $(uname -m)"
+[[ "$(findmnt -nro SOURCE /)" == "$host_device" ]] || die 'root device differs from the configured host'
+command -v tmux >/dev/null || die 'tmux is not installed'
+command -v flock >/dev/null || die 'flock is not installed'
+
+project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+recipe_source="$project_root/recipe"
+recipe_target="$stage_root/recipe"
+runs_root="$stage_root/runs"
+[[ -d "$recipe_source" && -s "$recipe_source/pib-e2-prepare-inputs" ]] || die 'public recipe checkout is incomplete'
+[[ -d "$stage_root" && -d "$runs_root" ]] || die 'E2 staging tree is missing; bootstrap the host first'
+[[ "$(findmnt -nro SOURCE --target "$runs_root")" == "$stage_device" ]] || die 'E2 run storage is on an unexpected filesystem'
 
 lock_file="$stage_root/.recipe-stage.lock"
 exec 9>"$lock_file"

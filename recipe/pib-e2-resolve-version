@@ -54,7 +54,7 @@ while (($#)); do
 done
 
 [[ -n "$version" ]] || { usage >&2; die 'a PIB release version is required'; }
-[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'version must be an explicit release tag such as v0.7.19'
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'version must be an explicit release tag such as v0.7.19'
 [[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
 
 root_source="$(findmnt -nro SOURCE /)"
