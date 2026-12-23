@@ -22,7 +22,7 @@ manifest, and the always-on build host serves the image independently of
 Actions. Open the manifest in Raspberry Pi Imager 2.x from the build host's
 LAN to download the image and use Imager customization. The manifest contains
 the direct download URL, compressed and extracted sizes and SHA-256 values,
-the variant, run and workflow, pinned source revisions, and preflight result.
+the variant name and preflight result. Run provenance and pinned source revisions are recorded in the candidate local `.manifest.json` sidecar.
 
 Manifest generation checks the compressed artifact against its build status
 and checksum sidecar. When extracted-image identity is missing from provenance,

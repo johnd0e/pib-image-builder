@@ -62,9 +62,9 @@ source_count=0
 [[ -z "$fork_run_id" ]] || ((source_count+=1))
 [[ -z "$version" ]] || ((source_count+=1))
 ((source_count == 1)) || die 'supply exactly one of --run-id, --fork-run-id, or --version'
-[[ -z "$run_id" || "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed --run-id'
-[[ -z "$fork_run_id" || "$fork_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed --fork-run-id'
-[[ -z "$version" || "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'malformed --version'
+[[ -z "$run_id" || "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'malformed --run-id'
+[[ -z "$fork_run_id" || "$fork_run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'malformed --fork-run-id'
+[[ -z "$version" || "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'malformed --version'
 [[ -z "$repo" || "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die 'malformed --repo; expected OWNER/REPO'
 cleanup_run_ids=()
 if [[ -n "$cleanup_run_ids_csv" ]]; then

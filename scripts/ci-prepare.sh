@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-[[ $# == 3 && $1 =~ ^[0-9]+$ && $2 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || exit 2
+[[ $# == 3 && $1 =~ ^[0-9]+$ && $2 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 id=$1 version=$2 variant=$3
 min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
 [[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || { echo 'Invalid minimum free GiB.' >&2; exit 2; }
@@ -37,7 +37,7 @@ while :; do
     [[ -s "$result" ]] || { echo 'Preparation result record is missing.' >&2; exit 1; }
     run_id=$(sed -n 's/^run_id=//p' "$result")
     grep -Fxq "version=$version" "$result" && grep -Fxq "variant=$variant" "$result" \
-      && [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] \
+      && [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] \
       || { echo 'Preparation result does not match the request.' >&2; exit 1; }
     echo "E2_INPUT_PREPARATION_PASS run_id=$run_id"
     exit 0

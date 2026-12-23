@@ -43,6 +43,8 @@ check_rejected() {
 }
 check_rejected release v1.2.3 "$manual_run" '' pib5edu ''
 check_rejected release v1.2 '' '' '' '' ''
+check_rejected workflow_dispatch '' '' v1.2.3-rc1 pib5edu ''
+check_rejected workflow_dispatch '' 20261211T120000Z-v1.2.3-rc1-123 '' pib5edu ''
 check_rejected release v1.2.3-rc.1 '' '' '' '' ''
 check_rejected workflow_dispatch '' '' '' pib5edu ''
 check_rejected workflow_dispatch '' "$manual_run" v2.4.0 pib5advanced ''

@@ -23,7 +23,7 @@ valid_selection() {
 action=${1:-}
 case "$action" in
   prepare-start)
-    [[ $# == 4 && $2 =~ ^[0-9]+$ && $3 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || usage
+    [[ $# == 4 && $2 =~ ^[0-9]+$ && $3 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
     prepare_id=$2 prepare_version=$3 prepare_variant=$4
     valid_selection "$prepare_variant" || usage
     ;;

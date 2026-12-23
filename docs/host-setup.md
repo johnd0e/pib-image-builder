@@ -63,7 +63,7 @@ bash scripts/prepare-run.sh fork RUN_ID
 bash scripts/prepare-run.sh build RUN_ID --variant pib5edu
 ```
 
-`prepare` defaults to `pib5edu` if no variant is supplied; use `--all` to prepare all supported variants, or add `--direct-llm` to select that frozen profile. To prepare a stable release run manually before publishing its tag, prepare a run containing `pib4edu,pib5edu`, wait for `E2_INPUT_PREPARATION_PASS`, then record the prepared input selection with the staged helper:
+`prepare` defaults to `pib4edu,pib5edu` if no variant is supplied; use `--all` to prepare all supported variants, or add `--direct-llm` to select that frozen profile. To prepare a stable release run manually before publishing its tag, prepare a run containing `pib4edu,pib5edu`, wait for `E2_INPUT_PREPARATION_PASS`, then record the prepared input selection with the staged helper:
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"

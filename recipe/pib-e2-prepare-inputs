@@ -110,10 +110,10 @@ root_source="$(findmnt -nro SOURCE /)"
 [[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || die "root is $root_source, expected an internal NVMe partition"
 [[ -z "$version" || -z "$run_id" ]] || die 'choose either --version or --resume'
 if [[ -n "$version" ]]; then
-  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'version must be an explicit release tag'
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'version must be an explicit release tag'
   [[ ${#variant_args[@]} -gt 0 ]] || variant_args=(--variant pib4edu,pib5edu)
 else
-  [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'supply a valid run ID with --resume'
+  [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'supply a valid run ID with --resume'
   ((${#variant_args[@]} == 0)) || die '--variant/--all can be selected only with --version'
 fi
 

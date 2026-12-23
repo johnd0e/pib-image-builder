@@ -46,7 +46,9 @@ def export(version, variants, run_ids, output):
                 logs = Path(os.environ.get("PIB_E2_LOGS_ROOT", "/var/lib/pib-image-build/e2/logs")) / run_id
                 status = logs / f"build-{variant}.status"
                 if status.is_file():
-                    matches.append((run_id, publication))
+                    fields = dict(line.split("=", 1) for line in status.read_text(encoding="utf-8").splitlines() if "=" in line)
+                    if Path(fields.get("image", "")).name in publication.get("files", {}):
+                        matches.append((run_id, publication))
             require(len(matches) == 1, f"{variant}: expected one published run, found {[r for r, _ in matches]}; specify run IDs if ambiguous")
             run_id, publication = matches[0]
             entry = imager.published_entry(state, version, run_id, variant)
@@ -94,6 +96,14 @@ def write_combined(version, variants, directory):
     print(f"COMBINED {output}")
 
 
+def configure_host_paths(config):
+    # The checkout is unrendered on Actions runners. Match the installed service.
+    os.environ["PIB_E2_RUNS_ROOT"] = str(Path(config["stage_root"]) / "runs")
+    os.environ["PIB_E2_LOGS_ROOT"] = str(Path(config["data_root"]) / "logs")
+    os.environ["PIB_E2_CANDIDATE_ROOT"] = str(Path(config["data_root"]) / "candidate")
+    imager.STATE_FILE = Path(config["home"]) / ".local/state/pib-e2-image-http/publications.json"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
@@ -103,6 +113,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
+        config = runpy.run_path(str(ROOT / "scripts/host-settings.py"))["load_config"]()
+        configure_host_paths(config)
         export(args.version, args.variants.split(","), args.run_ids.split(",") if args.run_ids else [], args.output)
         if args.combined:
             write_combined(args.version, args.variants.split(","), args.output)

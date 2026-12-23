@@ -9,7 +9,7 @@ Use this skill when an operator or agent needs to start an image build, inspect 
 
 ## Manual dispatch
 
-1. Confirm no equivalent build is already active. The build job uses one self-hosted runner and a shared concurrency group; do not dispatch a duplicate while it is occupied.
+1. Confirm no equivalent build is already active. Actions concurrency groups are per run. The host build lock serializes work; do not dispatch a duplicate while it is occupied.
 2. Before spending a build slot, run the read-only **Inspect PIB image build host** workflow from the selected repository's default branch and verify the host is on the configured root device and storage filesystems, its free space meets the selected run's capacity gate, `RUNNER_CHECK=PASS`, and the installed wrapper hash matches the default-branch revision. The runner being online and idle proves only that it can accept a job. If capacity is short, inspect the failed runs and use only the guarded cleanup path in [host setup](../../docs/host-setup.md#recover-space-from-failed-build-runs); then inspect again. If the wrapper is stale, follow [host setup](../../docs/host-setup.md#refresh-the-installed-ci-helpers) and inspect again. Do not dispatch a build as a diagnostic when a known preflight gate will reject it.
 3. From a checkout of `pib-image-builder`, use [`scripts/dispatch-build.sh`](../../scripts/dispatch-build.sh). The helper calls GitHub through the authenticated `gh` CLI/API and resolves the selected repository's default branch.
 4. Supply exactly one input source:
@@ -42,7 +42,7 @@ gh run view RUN_ID --repo "$repo" --json databaseId,displayTitle,event,status,co
 gh run view RUN_ID --repo "$repo" --log
 ```
 
-Check the selected run's commit and inputs, confirm `validate` passed, then follow `build` through immutable-run fork/preparation, image preflight and hash verification, Imager LAN publication, manifest generation, and optional release upload. A dispatch accepted or queued is not a successful build. Report the terminal conclusion and the furthest completed stage. Do not retry until the prior run is terminal and any host-side session has been checked.
+Check the selected run's commit and inputs, confirm `validate` passed, then follow `prepare` and `build` as applicable through image preflight and hash verification, Imager LAN publication, manifest generation, and optional release upload. A dispatch accepted or queued is not a successful build. Report the terminal conclusion and the furthest completed stage. Do not retry until the prior run is terminal and any host-side session has been checked.
 
 If the dedicated runner is online but direct SSH to the Pi is unavailable, use the read-only **Inspect PIB image build host** workflow. Set `run_id` to include the root wrapper's status and log tail. This diagnostic is read-only and does not replace helper deployment or cleanup.
 

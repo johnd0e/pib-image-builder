@@ -61,6 +61,27 @@ class ExportTests(unittest.TestCase):
         state["releases"][run] = {"files": {image.name: str(image)}, "os_list": {"os_list": [entry]}}
         imager.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
 
+    def test_ignores_built_but_unpublished_variant(self):
+        second = "20261222T011054Z-v0.7.24-167302"
+        self.add_run(second)
+        state = json.loads(imager.STATE_FILE.read_text())
+        state["releases"][second]["files"] = {"other.img.zst": "/unused/other.img.zst"}
+        imager.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        export("v0.7.24", ["pib5edu"], [], self.root / "out")
+        document = json.loads((self.root / "out/pib5edu-v0.7.24.rpi-imager-manifest").read_text())
+        self.assertIn(RUN, document["os_list"][0]["url"])
+
+    def test_host_paths(self):
+        previous = imager.STATE_FILE
+        try:
+            with patch.dict(os.environ):
+                exporter["configure_host_paths"]({"home": str(self.root / "home"), "stage_root": str(self.root / "stage"),
+                                                   "data_root": str(self.root / "data")})
+                self.assertEqual(os.environ["PIB_E2_LOGS_ROOT"], str(self.root / "data/logs"))
+                self.assertEqual(imager.STATE_FILE, self.root / "home/.local/state/pib-e2-image-http/publications.json")
+        finally:
+            imager.STATE_FILE = previous
+
     def test_export(self):
         export("v0.7.24", ["pib5edu"], [], self.root / "out")
         doc = json.loads((self.root / "out/pib5edu-v0.7.24.rpi-imager-manifest").read_text())
