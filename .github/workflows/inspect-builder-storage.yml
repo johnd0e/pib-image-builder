@@ -1,0 +1,21 @@
+name: Inspect builder storage
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
+    timeout-minutes: 10
+    steps:
+      - name: Inspect disk usage
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          for dir in /var/lib/pib-image-build/e2/{work,candidate,logs} /home/pib/e2-stage/{runs,cache} /home/pib/.local/state/pib-e2-image-http; do
+            if [[ -d "$dir" ]]; then
+              echo "STORAGE $dir"
+              du -h --max-depth=1 "$dir" 2>/dev/null | sort -h | tail -30 || true
+            fi
+          done
