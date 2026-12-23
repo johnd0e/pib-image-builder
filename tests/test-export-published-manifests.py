@@ -62,6 +62,30 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(doc["os_list"][0]["extract_sha256"], "b" * 64)
         self.assertEqual(doc["os_list"][0]["pib_preflight"], "PASS")
 
+    def test_combined_edu_uses_one_pi5_device(self):
+        second = "20261222T011054Z-v0.7.24-167302"
+        self.add_run(second)
+        state = json.loads(imager.STATE_FILE.read_text())
+        state["releases"][second]["os_list"]["os_list"][0]["devices"] = ["pi5-64bit"]
+        imager.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        image = self.root / "candidate" / second / "pib.img.zst"
+        manifest = Path(str(image) + ".manifest.json")
+        provenance = json.loads(manifest.read_text())
+        provenance["variant"] = "pib4edu"
+        manifest.write_text(json.dumps(provenance), encoding="utf-8")
+        Path(str(manifest) + ".sha256").write_text(hashlib.sha256(manifest.read_bytes()).hexdigest(), encoding="utf-8")
+        logs = self.root / "logs" / second
+        (logs / "build-pib5edu.status").rename(logs / "build-pib4edu.status")
+        status = logs / "build-pib4edu.status"
+        status.write_text(status.read_text().replace("pib5edu", "pib4edu"), encoding="utf-8")
+        out = self.root / "out"
+        export("v0.7.24", ["pib4edu", "pib5edu"], [second, RUN], out)
+        exporter["write_combined"]("v0.7.24", ["pib4edu", "pib5edu"], out)
+        doc = json.loads((out / "pib-multi-v0.7.24.rpi-imager-manifest").read_text())
+        self.assertEqual(len(doc["os_list"]), 2)
+        self.assertEqual(len(doc["imager"]["devices"]), 1)
+        self.assertEqual(doc["imager"]["devices"][0]["tags"], ["pi5-64bit"])
+
     def test_ambiguity_requires_run_id(self):
         self.add_run("20261222T011054Z-v0.7.24-167302")
         with self.assertRaisesRegex(ValueError, "expected one published run"):

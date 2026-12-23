@@ -12,6 +12,11 @@ on:
         required: true
         default: pib5edu,pib5advanced
         type: string
+      combined:
+        description: Publish one manifest containing all selected variants
+        required: false
+        default: false
+        type: boolean
       run_ids:
         description: Optional comma-separated immutable run IDs to disambiguate
         required: false
@@ -34,9 +39,15 @@ jobs:
           VERSION: ${{ inputs.version }}
           VARIANTS: ${{ inputs.variants }}
           RUN_IDS: ${{ inputs.run_ids }}
+          COMBINED: ${{ inputs.combined }}
         run: |
           set -euo pipefail
-          python3 scripts/export-published-manifests.py --version "$VERSION" --variants "$VARIANTS" --run-ids "$RUN_IDS" --output "$RUNNER_TEMP/pib-existing"
+          args=()
+          if [[ "$COMBINED" == true ]]; then args+=(--combined); fi
+          python3 scripts/export-published-manifests.py --version "$VERSION" --variants "$VARIANTS" --run-ids "$RUN_IDS" --output "$RUNNER_TEMP/pib-existing" "${args[@]}"
+          if [[ "$COMBINED" == true ]]; then
+            find "$RUNNER_TEMP/pib-existing" -maxdepth 1 -name "*.rpi-imager-manifest" ! -name "pib-multi-$VERSION.rpi-imager-manifest" -delete
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: pib-existing-manifests

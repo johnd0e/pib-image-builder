@@ -16,7 +16,7 @@ from urllib.parse import quote, urlsplit
 RUN_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
 VARIANTS = {
     "pib4advanced": ("Raspberry Pi 4 Advanced", "pi4-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_4.png"),
-    "pib4edu": ("Raspberry Pi 4 Edu", "pi4-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_4.png"),
+    "pib4edu": ("PIB 4 Edu", "pi5-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_5.png"),
     "pib5advanced": ("Raspberry Pi 5 Advanced", "pi5-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_5.png"),
     "pib5edu": ("Raspberry Pi 5 Edu", "pi5-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_5.png"),
     "pib5museum": ("Raspberry Pi 5 Museum", "pi5-64bit", "https://downloads.raspberrypi.com/imager/icons/RPi_5.png"),
@@ -182,7 +182,7 @@ def main() -> None:
             "architecture": "armv8",
         })
         device_definitions.setdefault(device_tag, {
-            "name": model_name.rsplit(" ", 1)[0],
+            "name": "Raspberry Pi 5" if device_tag == "pi5-64bit" else "Raspberry Pi 4",
             "description": "64-bit PIB-compatible Raspberry Pi model",
             "icon": icon,
             "tags": [device_tag],

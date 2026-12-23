@@ -87,7 +87,7 @@ def export(version, variants, run_ids, output):
                 "release_date": provenance["completed_at"][:10], "init_format": "cloudinit-rpi",
                 "devices": [device], "architecture": "armv8",
             }
-            definition = {"name": model.rsplit(" ", 1)[0], "description": "64-bit PIB-compatible Raspberry Pi model",
+            definition = {"name": "Raspberry Pi 5" if device == "pi5-64bit" else "Raspberry Pi 4", "description": "64-bit PIB-compatible Raspberry Pi model",
                           "icon": icon, "tags": [device], "matching_type": "exclusive", "architecture": "armv8"}
             document = {"imager": {"url": "https://www.raspberrypi.com/software/", "devices": [definition]},
                         "os_list": [item]}
@@ -101,15 +101,34 @@ def export(version, variants, run_ids, output):
             print(f"EXPORTED {variant} run={run_id} file={path}")
 
 
+def write_combined(version, variants, directory):
+    devices, images = {}, []
+    for variant in variants:
+        document = json.loads((directory / f"{variant}-{version}.rpi-imager-manifest").read_text(encoding="utf-8"))
+        images.extend(document["os_list"])
+        for device in document["imager"]["devices"]:
+            key = tuple(device["tags"])
+            require(key not in devices or devices[key] == device, "conflicting device definitions")
+            devices[key] = device
+    output = directory / f"pib-multi-{version}.rpi-imager-manifest"
+    document = {"imager": {"url": "https://www.raspberrypi.com/software/", "devices": list(devices.values())},
+                "os_list": images}
+    output.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"COMBINED {output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--variants", required=True, help="Comma-separated variant names")
     parser.add_argument("--run-ids", default="", help="Optional comma-separated immutable run IDs")
+    parser.add_argument("--combined", action="store_true", help="Write one combined Imager manifest")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         export(args.version, args.variants.split(","), args.run_ids.split(",") if args.run_ids else [], args.output)
+        if args.combined:
+            write_combined(args.version, args.variants.split(","), args.output)
     except (ValueError, KeyError, OSError, TypeError) as error:
         raise SystemExit(f"Manifest export failed: {error}") from error
 
