@@ -49,6 +49,17 @@ fi
 shrink_commit=a5f9463c01607ab07402c7e75c9cfd4bb3a0e886
 shrink_sha=71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777
 install -d -m 0755 /usr/local/lib/pib-kvm-guest
+root_device="$(findmnt -nro SOURCE /)"
+root_partuuid="$(lsblk -dnro PARTUUID "$root_device")"
+[[ "$root_partuuid" =~ ^[[:xdigit:]]+(-[[:xdigit:]]+)+$ ]] || { echo 'Guest root needs a PARTUUID.' >&2; exit 1; }
+python3 - "$root_device" "$root_partuuid" <<'PYPROFILE'
+import json
+from pathlib import Path
+import sys
+path = Path("/usr/local/lib/pib-kvm-guest/host-profile.json")
+path.write_text(json.dumps({"root_device": sys.argv[1], "root_partuuid": sys.argv[2]}))
+path.chmod(0o644)
+PYPROFILE
 tmp="$(mktemp)"
 trap 'rm -f -- "$tmp"' EXIT
 curl -fsSL "https://raw.githubusercontent.com/Drewsif/PiShrink/$shrink_commit/pishrink.sh" -o "$tmp"

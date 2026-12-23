@@ -83,6 +83,21 @@ def run_logged(command, log_path, env=None):
         return proc.wait()
 
 
+def adapt_worker(worker, root_device, partuuid):
+    require(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+p[0-9]+", root_device), "invalid guest root device")
+    require(re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)+", partuuid), "invalid guest PARTUUID")
+    device = re.search(r"""findmnt -nro SOURCE /\)" == '(/dev/[A-Za-z0-9_./-]+)'""", worker)
+    uuid = re.search(r"^expected_root_partuuid='([0-9a-fA-F-]+)'$", worker, re.M)
+    shrink = re.search(r"^pishrink='([^']+)'$", worker, re.M)
+    require(device and uuid and shrink and f"lsblk -nro PARTUUID {device[1]}" in worker,
+            "unsupported frozen worker identity checks")
+    require("root='/var/lib/pib-image-build/e2'" in worker and "stage='/home/pib/e2-stage'" in worker,
+            "frozen worker requires canonical stage and data paths")
+    require(Path(shrink[1]).name == "pishrink-v26.03.16.sh", "unsupported PiShrink version")
+    return (worker.replace(device[1], root_device).replace(uuid[1], partuuid)
+            .replace(shrink[1], "/home/pib/e2-stage/tools/pishrink-v26.03.16.sh"))
+
+
 def run():
     require(os.geteuid() == 0 and FW.is_file() and FW.read_bytes().rstrip(b"\x00\n") == b"1",
             "guest authorization marker missing")
@@ -90,6 +105,13 @@ def run():
     require(virt in {"kvm", "qemu"}, "worker must run inside a QEMU/KVM guest")
     require(not PRIVATE.exists() and not STAGE.exists() and not ROOT.exists(),
             "guest must be a clean disposable overlay")
+    root_source = subprocess.check_output(["findmnt", "-nro", "SOURCE", "/"], text=True).strip()
+    require(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+p[0-9]+", root_source), "unsupported guest root device")
+    partuuid = subprocess.check_output(["lsblk", "-nro", "PARTUUID", root_source], text=True).strip()
+    require(re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)+", partuuid), "guest root needs a PARTUUID")
+    profile = json.loads(Path("/usr/local/lib/pib-kvm-guest/host-profile.json").read_text())
+    require(profile == {"root_device": root_source, "root_partuuid": partuuid},
+            "guest root identity changed since provisioning; provision a new base")
     PRIVATE.mkdir(mode=0o700)
     unpack(Path("/dev/disk/by-id/virtio-PIBINPUT"), PRIVATE / "input")
     bundle = PRIVATE / "input"
@@ -152,18 +174,17 @@ def run():
     key.chmod(0o600)
     Path("/run/lock/pib-build-e2-image.lock").touch()
     recipe = STAGE / "runs" / run_id / "recipe"
-    root_source = subprocess.check_output(["findmnt", "-nro", "SOURCE", "/"], text=True).strip()
-    require(re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", root_source), "unsupported guest root device")
-    partuuid = subprocess.check_output(["lsblk", "-nro", "PARTUUID", root_source], text=True).strip()
-    require(re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)+", partuuid), "guest root needs a PARTUUID")
     worker = (recipe / "pib-build-e2-locked-variants").read_text()
-    require("/dev/nvme0n1p2" in worker and "33b0dc54-02" in worker,
-            "unsupported frozen worker; prepare a run from the canonical recipe")
-    worker = worker.replace("/dev/nvme0n1p2", root_source).replace("33b0dc54-02", partuuid)
+    preflight = (recipe / "pib-e2-image-preflight").read_text()
+    require("PIB_E2_EXPECTED_ROOT_DEVICE" in preflight or
+            f"== {profile['root_device']} ]]" in preflight,
+            "frozen preflight does not support this guest root; prepare a new run")
+    worker = adapt_worker(worker, profile["root_device"], profile["root_partuuid"])
     executable = PRIVATE / "worker"
     executable.write_text(worker)
     env = os.environ.copy()
     env["PIB_E2_TRUSTED_RECIPE_DIR"] = str(recipe)
+    env["PIB_E2_EXPECTED_ROOT_DEVICE"] = profile["root_device"]
     lock = STAGE / "runs" / run_id / "build-lock.json"
     print(f"PIB_KVM_GUEST_BUILD_START run_id={run_id} variant={variant}", flush=True)
     rc = run_logged(["/bin/bash", str(executable), str(lock), "--variant", variant], PRIVATE / "worker.log", env)
@@ -185,7 +206,7 @@ def run():
         "build-lock.json": lock,
     }
     cache_root = STAGE / "cache/downloads"
-    if cache_root.is_dir():
+    if request.get("export_cache") and cache_root.is_dir():
         for obj in (cache_root / "objects/sha256").glob("*"):
             if re.fullmatch(r"[0-9a-f]{64}", obj.name) and obj.name not in imported and obj.is_file() and not obj.is_symlink():
                 outputs["cache-" + obj.name] = obj

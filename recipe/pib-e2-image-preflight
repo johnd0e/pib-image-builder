@@ -34,7 +34,7 @@ trap cleanup EXIT
 
 begin_stage host_guard
 rootfs_source="$(findmnt -nro SOURCE /)"
-[[ "$rootfs_source" == /dev/nvme0n1p2 ]] || { echo "Refusing: preflight host root is $rootfs_source, expected NVMe." >&2; exit 20; }
+[[ "$rootfs_source" == "${PIB_E2_EXPECTED_ROOT_DEVICE:-/dev/nvme0n1p2}" ]] || { echo "Refusing: preflight host root is $rootfs_source, expected NVMe." >&2; exit 20; }
 [[ -s "$image" && -s "$authorized_keys" ]] || { echo 'Image or expected authorized_keys file is missing.' >&2; exit 21; }
 case "$expected_variant" in
   pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;;

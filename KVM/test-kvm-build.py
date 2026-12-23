@@ -100,6 +100,37 @@ class TransferTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     guest.unpack(archive, Path(tmp) / "input")
 
+    def test_version_request_exports_cache_only_when_requested(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recipe = root / "recipe"
+            recipe.mkdir()
+            (recipe / "worker").write_text("fixture")
+            password, keys = root / "password", root / "keys"
+            password.write_text("fixture")
+            keys.write_text("fixture")
+            for enabled in (False, True):
+                archive = root / f"input-{enabled}.tar"
+                with patch.object(host, "add_cache") as add_cache:
+                    host.pack_version_input(archive, recipe, password, keys, "v1.2.3", "pib5edu",
+                                            False, object() if enabled else None)
+                    self.assertEqual(add_cache.called, enabled)
+                with tarfile.open(archive) as tar:
+                    request = json.load(tar.extractfile("request.json"))
+                    self.assertEqual(request["export_cache"], enabled)
+
+    def test_guest_worker_uses_provisioned_identity(self):
+        worker = (ROOT / "recipe/pib-build-e2-locked-variants").read_text()
+        worker = worker.replace("/dev/nvme0n1p2", "/dev/nvme2n1p4").replace("33b0dc54-02", "abcd-04")
+        adapted = guest.adapt_worker(worker, "/dev/nvme1n1p3", "1234-03")
+        self.assertIn("lsblk -nro PARTUUID /dev/nvme1n1p3", adapted)
+        self.assertIn("expected_root_partuuid='1234-03'", adapted)
+        self.assertNotIn("/dev/nvme2n1p4", adapted)
+        with self.assertRaises(ValueError):
+            guest.adapt_worker(worker, "/dev/sda1", "1234-03")
+        with self.assertRaises(ValueError):
+            guest.adapt_worker(worker, "/dev/nvme1n1p3", "invalid")
+
     def test_pack_rejects_unprepared_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

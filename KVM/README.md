@@ -31,7 +31,10 @@ one-time administration. The marker must be present for provisioning.
 
 Inside the guest, copy the repository's KVM/provision-kvm-guest.sh,
 KVM/kvm-guest.py and KVM/pib-kvm-build.service into one directory.
-Run the provisioning script as root there. It installs pinned build tools,
+Run the provisioning script as root there. It records the guest root device
+and PARTUUID in the sealed base. Builds check them against the running guest
+before adapting the worker. Reprovision the base if its root identity changes.
+The script installs pinned build tools,
 Docker and an internal pib account in the guest only. Shut down the guest,
 remove any provisioning credentials and temporary checkout, and seal the
 standalone qcow2. Confirm its SHA-256 and keep it immutable. Do not boot the
@@ -106,9 +109,9 @@ From the repository root, run `python3 KVM/test-kvm-build.py`.
 
 ## Acceptance
 
-Local tests cover archive validation, transfer restrictions, result integrity
-and manifest generation. A real ARM64 KVM boot, a clean build and a second
-build with a changed recipe still require acceptance on an available host.
+Local tests cover archive validation, transfer restrictions and result integrity.
+Full build acceptance and a second build with a changed recipe require recorded
+results on an available host.
 The generated image requires the usual physical Pi boot acceptance.
 
 ## ARM64 host observations, 2026-12-21

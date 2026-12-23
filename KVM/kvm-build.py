@@ -134,7 +134,7 @@ def pack_version_input(destination, recipe, password, keys, version, variant, di
         archive.add(password, arcname="password-hash", recursive=False)
         archive.add(keys, arcname="authorized-keys", recursive=False)
         import io
-        data = json.dumps({"version": version, "variant": variant, "direct": direct}).encode()
+        data = json.dumps({"version": version, "variant": variant, "direct": direct, "export_cache": cache is not None}).encode()
         info = tarfile.TarInfo("request.json")
         info.size = len(data)
         info.mode = 0o600
