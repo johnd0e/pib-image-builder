@@ -16,6 +16,8 @@ param(
     [Parameter(Mandatory = $true)][string]$ExpectedRootPartuuid,
     [switch]$RefreshHelpers,
     [switch]$PlanSpace,
+    [switch]$CleanupOldImages,
+    [string]$KeepRunId,
     [switch]$OpenConsole,
     [ValidateRange(1, 1000)][int]$TargetFreeGiB = 100
 )
@@ -26,11 +28,16 @@ if ($Checkout -notmatch '^/[A-Za-z0-9_./-]+$' -or $Checkout -match '(^|/)\.\.(/|
 if ($ExpectedCommit -notmatch '^[a-fA-F0-9]{40}$') { throw 'ExpectedCommit must be a full Git commit ID.' }
 if ($ExpectedRootPartuuid -notmatch '^[a-fA-F0-9]{4,}-[a-fA-F0-9-]+$') { throw 'Invalid root PARTUUID.' }
 
+if ($CleanupOldImages -and $KeepRunId -notmatch '^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$') {
+    throw 'CleanupOldImages requires a valid KeepRunId.'
+}
+
 if ($OpenConsole) {
     $scriptPath = $PSCommandPath.Replace("'", "''")
     $command = "& '$scriptPath' -HostName '$HostName' -Checkout '$Checkout' -ExpectedCommit '$ExpectedCommit' -ExpectedRootPartuuid '$ExpectedRootPartuuid' -TargetFreeGiB $TargetFreeGiB"
     if ($RefreshHelpers) { $command += ' -RefreshHelpers' }
     if ($PlanSpace) { $command += ' -PlanSpace' }
+    if ($CleanupOldImages) { $command += " -CleanupOldImages -KeepRunId '$KeepRunId'" }
     $wrapper = "try { $command } catch { Write-Host `$_ -ForegroundColor Red } finally { Read-Host 'Press Enter to close' }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapper))
     Start-Process powershell.exe -WindowStyle Normal -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
@@ -77,6 +84,10 @@ Host pib-builder
     if ($PlanSpace) {
         $bytes = [long]$TargetFreeGiB * 1073741824
         $steps += "sudo -n bash $Checkout/scripts/recover-build-host-space.sh --expected-root-partuuid $ExpectedRootPartuuid --target-free-bytes $bytes > $Checkout/space-plan.log 2>&1 || { cat $Checkout/space-plan.log; exit 1; }; cat $Checkout/space-plan.log"
+    }
+    if ($CleanupOldImages) {
+        $cleanup = "python3 $Checkout/scripts/cleanup-obsolete-builds.py --keep-run-id $KeepRunId --expected-root-partuuid $ExpectedRootPartuuid"
+        $steps += "sudo -n $cleanup; sudo -n $cleanup --apply"
     }
     if ($steps.Count -gt 0) {
         $command = 'set -e; echo PIB_BUILDER_SUDO; sudo -v; ' + ($steps -join '; ') + '; echo PIB_BUILDER_STEPS=PASS'

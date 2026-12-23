@@ -49,38 +49,12 @@ def export(version, variants, run_ids, output):
                     matches.append((run_id, publication))
             require(len(matches) == 1, f"{variant}: expected one published run, found {[r for r, _ in matches]}; specify run IDs if ambiguous")
             run_id, publication = matches[0]
+            entry = imager.published_entry(state, version, run_id, variant)
+            model, device, icon = VARIANTS[variant]
+            raw_sha, raw_size = entry["extract_sha256"], entry["extract_size"]
+            artifact = {"sha256": entry["image_download_sha256"], "size_bytes": entry["image_download_size"]}
             image = imager.selected_images(run_id, variant)[variant]
             provenance = json.loads(Path(f"{image}.manifest.json").read_text(encoding="utf-8"))
-            artifact = provenance["artifact"]
-            require(provenance.get("software_version") == version, "provenance version mismatch")
-            published_path = publication.get("files", {}).get(image.name)
-            require(isinstance(published_path, str) and Path(published_path).resolve(strict=True) == image,
-                    "publication file mismatch")
-            entries = publication["os_list"]["os_list"]
-            expected_url_path = f"/v/{run_id}/{image.name}"
-            matching = [e for e in entries if isinstance(e.get("url"), str) and
-                        unquote(urlsplit(e["url"]).path) == expected_url_path]
-            require(len(matching) == 1, "publication entry missing or ambiguous")
-            entry = matching[0]
-            url = urlsplit(entry["url"])
-            model, device, icon = VARIANTS[variant]
-            require(url.scheme in ("http", "https") and url.netloc and not url.query and not url.fragment,
-                    "invalid published URL")
-            require(entry.get("image_download_sha256") == artifact.get("sha256") and
-                    SHA.fullmatch(str(artifact.get("sha256", ""))) and
-                    entry.get("image_download_size") == artifact.get("size_bytes") == image.stat().st_size,
-                    "compressed image identity mismatch")
-            raw_sha, raw_size = entry.get("extract_sha256"), entry.get("extract_size")
-            require(isinstance(raw_sha, str) and SHA.fullmatch(raw_sha) and
-                    isinstance(raw_size, int) and raw_size > 0, "invalid extracted image identity")
-            for key, value in (("extract_sha256", raw_sha), ("extract_size_bytes", raw_size)):
-                if key in artifact:
-                    require(artifact[key] == value, "extracted image identity mismatch")
-            # Older publication indexes label PIB 4 Edu as Pi 4. Its board is Pi 5.
-            published_devices = entry.get("devices")
-            allowed_devices = [[device]] + ([["pi4-64bit"]] if variant == "pib4edu" else [])
-            require(published_devices in allowed_devices and entry.get("architecture") == "armv8" and
-                    entry.get("init_format") == "cloudinit-rpi", "device metadata mismatch")
             item = {
                 "name": f"PIB — {model} — {version}",
                 "description": "Configure network and SSH in Imager. Leave username and password blank.",

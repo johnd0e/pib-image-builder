@@ -229,6 +229,115 @@ def publication_lock():
         os.close(descriptor)
 
 
+def published_entry(state: dict, version: str, run_id: str, variant: str) -> dict:
+    """Validate an existing publication and return its Imager entry."""
+    if not RUN_ID_RE.fullmatch(run_id) or run_id.split("-")[1] != version:
+        raise ValueError("source run does not match the requested version")
+    image = selected_images(run_id, variant)[variant]
+    provenance = json.loads(Path(f"{image}.manifest.json").read_text(encoding="utf-8"))
+    artifact = provenance["artifact"]
+    publication = state.get("releases", {}).get(run_id, {})
+    published_path = publication.get("files", {}).get(image.name)
+    if (provenance.get("software_version") != version or not isinstance(published_path, str)
+            or Path(published_path).resolve(strict=True) != image):
+        raise ValueError(f"{variant}: source version or published file mismatch")
+    entries = publication.get("os_list", {}).get("os_list", [])
+    matches = [e for e in entries if isinstance(e.get("url"), str)
+               and unquote(urlsplit(e["url"]).path) == f"/v/{run_id}/{image.name}"]
+    if len(matches) != 1:
+        raise ValueError(f"{variant}: missing or ambiguous published entry")
+    entry = dict(matches[0])
+    url = urlsplit(entry["url"])
+    try:
+        private_host = ipaddress.ip_address(url.hostname).is_private
+    except (ValueError, TypeError):
+        private_host = False
+    sha = artifact.get("sha256")
+    raw_sha, raw_size = entry.get("extract_sha256"), entry.get("extract_size")
+    device = "pi4-64bit" if variant == "pib4advanced" else "pi5-64bit"
+    allowed_devices = [[device]] + ([["pi4-64bit"]] if variant == "pib4edu" else [])
+    if (url.scheme != "http" or not private_host or url.port != PORT or url.query or url.fragment
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            or entry.get("image_download_sha256") != sha
+            or entry.get("image_download_size") != artifact.get("size_bytes")
+            or artifact.get("size_bytes") != image.stat().st_size
+            or not isinstance(raw_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", raw_sha)
+            or type(raw_size) is not int or raw_size <= 0
+            or ("extract_sha256" in artifact and artifact["extract_sha256"] != raw_sha)
+            or ("extract_size_bytes" in artifact and artifact["extract_size_bytes"] != raw_size)
+            or entry.get("devices") not in allowed_devices
+            or entry.get("architecture") != "armv8" or entry.get("init_format") != "cloudinit-rpi"):
+        raise ValueError(f"{variant}: published image identity mismatch or invalid metadata")
+    entry["devices"] = [device]
+    return entry
+
+
+def write_publication_state(current: dict) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STATE_FILE.with_suffix(f".tmp.{os.getpid()}")
+    temporary.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, STATE_FILE)
+
+
+def publish_combined(version: str, run_ids: str, selection: str) -> None:
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
+        fail("expected a stable version")
+    runs, variants = run_ids.split(","), selection.split(",")
+    if (not runs or len(set(runs)) != len(runs)
+            or any(not RUN_ID_RE.fullmatch(run) or run.split("-")[1] != version for run in runs)
+            or not variants or len(set(variants)) != len(variants) or not set(variants) <= VARIANTS):
+        fail("expected unique matching run IDs and supported variants")
+    with publication_lock():
+        try:
+            current = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            fail(f"cannot read publication index: {error}")
+        if current.get("schema_version") != 1 or not isinstance(current.get("releases"), dict):
+            fail("unsupported publication index")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/healthz", timeout=3) as response:
+                if response.status != 200 or response.headers.get("X-PIB-Catalog-Format") != "2":
+                    fail("restart the updated Imager HTTP service before publishing a combined catalog")
+        except OSError as error:
+            fail(f"Imager HTTP service is unavailable: {error}")
+        sources, entries = {}, []
+        for variant in variants:
+            matches = []
+            for run in runs:
+                if run not in current["releases"]:
+                    fail(f"run is not published: {run}")
+                logs = Path(os.environ.get("PIB_E2_LOGS_ROOT", "/var/lib/pib-image-build/e2/logs"))
+                status = logs / run / f"build-{variant}.status"
+                if status.is_file():
+                    fields = dict(line.split("=", 1) for line in status.read_text(encoding="utf-8").splitlines() if "=" in line)
+                    name = Path(fields.get("image", "")).name
+                    if name in current["releases"][run].get("files", {}):
+                        matches.append(run)
+            if len(matches) != 1:
+                fail(f"{variant}: expected one published source, found {matches}")
+            run = matches[0]
+            try:
+                entry = published_entry(current, version, run, variant)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                fail(f"{variant}: invalid published source: {error}")
+            try:
+                request = urllib.request.Request(entry["url"], method="HEAD")
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    if response.status != 200 or int(response.headers.get("Content-Length", "-1")) != entry["image_download_size"]:
+                        fail(f"{variant}: image HTTP size mismatch")
+            except (OSError, ValueError) as error:
+                fail(f"{variant}: image URL is unavailable: {error}")
+            sources[variant] = run
+            entries.append(entry)
+        if set(sources.values()) != set(runs):
+            fail("one or more source runs were unused")
+        current["current_catalog"] = {"sources": sources, "os_list": {"os_list": entries}, "version": version}
+        current.pop("current_run_id", None)
+        write_publication_state(current)
+    print(f"E2_COMBINED_PUBLISHED=PASS version={version} sources={json.dumps(sources, sort_keys=True)}")
+    print(f"IMAGER_OS_MANIFEST_URL=/os-list.json")
+
+
 def publish(run_id: str, selection: str) -> None:
     # Serialize publication-index mutations with each other and with candidate
     # cleanup, which holds this same lock from its index check through deletion.
@@ -267,10 +376,8 @@ def _publish_locked(run_id: str, selection: str) -> None:
         print(f"E2_IMAGE_PUBLICATION_METADATA_REFRESH run_id={run_id}")
     releases[run_id] = publication
     current["current_run_id"] = run_id
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = STATE_FILE.with_suffix(f".tmp.{os.getpid()}")
-    temporary.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, STATE_FILE)
+    current.pop("current_catalog", None)
+    write_publication_state(current)
     print(f"E2_IMAGE_PUBLISHED run_id={run_id} variants={' '.join(images)} base_url={run_url}")
     print(f"IMAGER_OS_MANIFEST_URL={origin}/os-list.json")
     print(f"IMAGER_RUN_MANIFEST_URL={run_url}/os-list.json")
@@ -304,7 +411,7 @@ def serve() -> None:
             elif parts == ["os-list.json"]:
                 try:
                     config = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-                    release = config["releases"][config["current_run_id"]]
+                    release = config["current_catalog"] if "current_catalog" in config else config["releases"][config["current_run_id"]]
                     body = (json.dumps(release["os_list"], indent=2, sort_keys=True) + "\n").encode("utf-8")
                 except (OSError, KeyError, json.JSONDecodeError):
                     self.send_error(404)
@@ -341,6 +448,8 @@ def serve() -> None:
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(content_length))
             self.send_header("Cache-Control", "no-store")
+            if parts == ["healthz"]:
+                self.send_header("X-PIB-Catalog-Format", "2")
             self.end_headers()
             if head_only:
                 if source is not None:
@@ -368,10 +477,16 @@ def main() -> None:
     publish_parser = sub.add_parser("publish")
     publish_parser.add_argument("run_id")
     publish_parser.add_argument("variant", help="Comma-separated variants or all")
+    combined = sub.add_parser("publish-combined")
+    combined.add_argument("--version", required=True)
+    combined.add_argument("--runs", required=True, help="Comma-separated published run IDs")
+    combined.add_argument("--variants", required=True, help="Comma-separated variants")
     sub.add_parser("serve")
     args = parser.parse_args()
     if args.command == "publish":
         publish(args.run_id, args.variant)
+    elif args.command == "publish-combined":
+        publish_combined(args.version, args.runs, args.variants)
     else:
         serve()
 

@@ -71,6 +71,9 @@ releases = state.get("releases", {})
 if not isinstance(releases, dict):
     raise SystemExit("Imager publication index has an invalid releases object")
 print(f"IMAGER_CURRENT_RUN_ID={state.get('current_run_id', '')}")
+catalog = state.get("current_catalog")
+if isinstance(catalog, dict):
+    print("IMAGER_CURRENT_CATALOG_SOURCES=" + json.dumps(catalog.get("sources", {}), sort_keys=True))
 for run_id, publication in sorted(releases.items()):
     files = publication.get("files", {}) if isinstance(publication, dict) else {}
     print(f"IMAGER_PUBLISHED_RUN_ID={run_id} files={len(files) if isinstance(files, dict) else 0}")

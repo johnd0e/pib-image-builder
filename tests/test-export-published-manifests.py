@@ -5,10 +5,15 @@ import hashlib
 import json
 import os
 import runpy
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 exporter = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/export-published-manifests.py"))
 export = exporter["export"]
@@ -62,7 +67,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(doc["os_list"][0]["extract_sha256"], "b" * 64)
         self.assertEqual(doc["os_list"][0]["pib_preflight"], "PASS")
 
-    def test_combined_edu_uses_one_pi5_device(self):
+    def add_pib4_run(self):
         second = "20261222T011054Z-v0.7.24-167302"
         self.add_run(second)
         state = json.loads(imager.STATE_FILE.read_text())
@@ -78,6 +83,10 @@ class ExportTests(unittest.TestCase):
         (logs / "build-pib5edu.status").rename(logs / "build-pib4edu.status")
         status = logs / "build-pib4edu.status"
         status.write_text(status.read_text().replace("pib5edu", "pib4edu"), encoding="utf-8")
+        return second
+
+    def test_combined_edu_uses_one_pi5_device(self):
+        second = self.add_pib4_run()
         out = self.root / "out"
         export("v0.7.24", ["pib4edu", "pib5edu"], [second, RUN], out)
         exporter["write_combined"]("v0.7.24", ["pib4edu", "pib5edu"], out)
@@ -85,6 +94,85 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len(doc["os_list"]), 2)
         self.assertEqual(len(doc["imager"]["devices"]), 1)
         self.assertEqual(doc["imager"]["devices"][0]["tags"], ["pi5-64bit"])
+
+    def test_publish_combined_and_restore_normal_catalog(self):
+        second = self.add_pib4_run()
+        before = json.loads(imager.STATE_FILE.read_text())
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.headers = {"Content-Length": str(len(b"test image")), "X-PIB-Catalog-Format": "2"}
+        with patch.object(imager.urllib.request, "urlopen", return_value=response):
+            imager.publish_combined("v0.7.24", f"{second},{RUN}", "pib4edu,pib5edu")
+        state = json.loads(imager.STATE_FILE.read_text())
+        self.assertEqual(state["releases"], before["releases"])
+        self.assertEqual(state["current_catalog"]["sources"], {"pib4edu": second, "pib5edu": RUN})
+        entries = state["current_catalog"]["os_list"]["os_list"]
+        self.assertEqual(len(entries), 2)
+        self.assertTrue(all(e["devices"] == ["pi5-64bit"] for e in entries))
+        self.assertNotIn("current_run_id", state)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = dict(os.environ, PIB_E2_HTTP_PORT=str(port), PIB_E2_HTTP_PUBLICATIONS=str(imager.STATE_FILE))
+        server = subprocess.Popen([sys.executable, str(Path(imager.__file__)), "serve"], env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            base = f"http://127.0.0.1:{port}"
+            for attempt in range(50):
+                try:
+                    with urllib.request.urlopen(base + "/healthz", timeout=1) as http_response:
+                        self.assertEqual(http_response.headers["X-PIB-Catalog-Format"], "2")
+                    break
+                except OSError:
+                    if server.poll() is not None or attempt == 49:
+                        raise
+                    time.sleep(0.1)
+            with urllib.request.urlopen(base + "/os-list.json", timeout=2) as http_response:
+                self.assertEqual(json.load(http_response)["os_list"], entries)
+            for run in (second, RUN):
+                with urllib.request.urlopen(base + f"/v/{run}/pib.img.zst", timeout=2) as http_response:
+                    self.assertEqual(http_response.read(), b"test image")
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+        with patch.object(imager.urllib.request, "urlopen", return_value=response), \
+             patch.object(imager, "private_lan_ip", return_value="192.168.1.1"), \
+             patch.object(imager, "same_candidate_identity", return_value=True):
+            imager.publish(RUN, "pib5edu")
+        restored = json.loads(imager.STATE_FILE.read_text())
+        self.assertEqual(restored["current_run_id"], RUN)
+        self.assertNotIn("current_catalog", restored)
+
+    def test_combined_failure_leaves_index_unchanged(self):
+        second = self.add_pib4_run()
+        before = imager.STATE_FILE.read_bytes()
+        with patch.object(imager.urllib.request, "urlopen", side_effect=OSError("offline")):
+            with self.assertRaises(SystemExit):
+                imager.publish_combined("v0.7.24", f"{second},{RUN}", "pib4edu,pib5edu")
+        self.assertEqual(imager.STATE_FILE.read_bytes(), before)
+        with self.assertRaises(SystemExit):
+            imager.publish_combined("v0.7.25", f"{second},{RUN}", "pib4edu,pib5edu")
+        self.assertEqual(imager.STATE_FILE.read_bytes(), before)
+
+    def test_combined_requires_updated_http_service(self):
+        second = self.add_pib4_run()
+        before = imager.STATE_FILE.read_bytes()
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.headers = {}
+        with patch.object(imager.urllib.request, "urlopen", return_value=response):
+            with self.assertRaisesRegex(SystemExit, "restart the updated"):
+                imager.publish_combined("v0.7.24", f"{second},{RUN}", "pib4edu,pib5edu")
+        self.assertEqual(imager.STATE_FILE.read_bytes(), before)
+    def test_combined_ambiguous_source_rejected(self):
+        second = "20261222T011054Z-v0.7.24-167302"
+        self.add_run(second)
+        before = imager.STATE_FILE.read_bytes()
+        with self.assertRaises(SystemExit):
+            imager.publish_combined("v0.7.24", f"{second},{RUN}", "pib5edu")
+        self.assertEqual(imager.STATE_FILE.read_bytes(), before)
 
     def test_ambiguity_requires_run_id(self):
         self.add_run("20261222T011054Z-v0.7.24-167302")

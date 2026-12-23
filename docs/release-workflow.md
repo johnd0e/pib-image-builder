@@ -92,3 +92,27 @@ gh workflow run publish-existing-images.yml --repo OWNER/REPO --ref main \
 The publishing job uses the repository's automatic token with Contents write
 permission. The worker receives read access only. The existing LAN service
 continues to serve the image bytes. This workflow exports a release manifest and does not change the current LAN catalog. Verify that every requested variant is present in the release asset after publication.
+
+
+## Publish a combined LAN catalog from separate runs
+
+Normal publication replaces the current LAN catalog with the selected run.
+To explicitly select images from separate published runs of the same stable
+version, refresh the staged recipe and restart `pib-e2-image-http.service` with the updated code before running the command on the builder account. The command refuses an older running service:
+
+```bash
+stage="$(python3 scripts/host-settings.py get stage_root)"
+python3 "$stage/recipe/pib-e2-ci-image-http-server" publish-combined \
+  --version vX.Y.Z --runs RUN_ID_4,RUN_ID_5 --variants pib4edu,pib5edu
+```
+
+The command validates the published candidates and checks their HTTP sizes
+before atomically switching the current catalog. It preserves the original
+versioned image URLs and copies no images. Ambiguous or unused run IDs fail
+without changing the catalog. A later normal publication replaces the combined
+catalog. To restore a retained catalog, republish its original run or repeat the
+combined command with its source run IDs. Cleanup preserves all active source
+runs. Once replaced, a source may be removed by cleanup.
+
+Verify `/os-list.json` and both image URLs from the LAN. Publish the GitHub
+Release separately with **Publish existing images** and `combined=true`.

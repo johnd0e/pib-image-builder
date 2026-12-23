@@ -88,3 +88,10 @@ gh workflow run publish-existing-images.yml --repo OWNER/REPO --ref main \
 ```
 
 Supply `run_ids` when more than one candidate matches. This publishes the release asset without changing the current LAN catalog. Verify both entries in the downloaded manifest.
+
+
+When an explicitly requested shared LAN catalog must include separate runs,
+follow [the combined LAN procedure](../../docs/release-workflow.md#publish-a-combined-lan-catalog-from-separate-runs).
+Use `publish-combined` with the requested version, variants and source run IDs.
+Verify the current catalog and each image URL. A later normal publication
+replaces that catalog. Verify the GitHub Release separately if requested.
