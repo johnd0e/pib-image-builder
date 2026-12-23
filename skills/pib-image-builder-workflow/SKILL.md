@@ -62,6 +62,12 @@ A runner inspection reports Pi state at its recorded time; it does not prove tha
 
 Pushing a stable `vX.Y.Z` tag triggers the automatic `pib4edu,pib5edu` path. Confirm the Actions run is a `push` event on that tag, that it builds that version, and that it uploads the generated Imager manifest asset. The workflow creates the release if needed. Verify any existing release title and body remain unchanged. The manifest's direct image URL is served by the always-on build-host LAN service; it is not a public GitHub-hosted image download.
 
+## Publication completion
+
+- When the user requests publication, follow the workflow through the GitHub Release. Verify that the release contains the manifest and that its entries match every requested variant. A successful build or a local manifest alone does not complete publication.
+- Manual builds default to `publish_manifest=false`. If the matching release does not exist, use **Publish existing images** when release creation is authorized. Verify the resulting release asset and report any blocker explicitly.
+- When the user needs a shared LAN catalog for separately built variants, use `publish-combined` as described in the [combined LAN procedure](../../docs/release-workflow.md#publish-a-combined-lan-catalog-from-separate-runs). Verify the entries in `/os-list.json` and the availability of each image URL from the LAN. Normal publication replaces the catalog.
+
 ## Authentication and safety
 
 - Use the already authenticated `gh` session; never accept or pass a GitHub token as a script parameter, command argument, saved file, or chat message.
