@@ -13,9 +13,22 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          for dir in /var/lib/pib-image-build/e2/{work,candidate,logs} /home/pib/e2-stage/{runs,cache} /home/pib/.local/state/pib-e2-image-http; do
-            if [[ -d "$dir" ]]; then
-              echo "STORAGE $dir"
-              du -h --max-depth=1 "$dir" 2>/dev/null | sort -h | tail -30 || true
-            fi
-          done
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          index = Path("/home/pib/.local/state/pib-e2-image-http/publications.json")
+          releases = json.loads(index.read_text())["releases"]
+          for run, entry in sorted(releases.items()):
+              if "v0.7.24" in run:
+                  print("PUBLISHED", run, [x.get("name") for x in entry.get("os_list", {}).get("os_list", [])])
+          for root in (Path("/home/pib/e2-stage/runs"), Path("/var/lib/pib-image-build/e2/logs")):
+              for path in sorted(root.iterdir()):
+                  if not path.is_dir() or not (path / "build-lock.json").is_file() and root.name == "runs":
+                      continue
+                  if root.name == "runs":
+                      print("RUN", path.name, "published=" + str(path.name in releases))
+                  else:
+                      status = path / "build-pib4edu.status"
+                      if status.is_file() and "result=PASS" in status.read_text():
+                          print("PIB4EDU_PASS", path.name)
+          PY
