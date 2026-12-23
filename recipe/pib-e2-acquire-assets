@@ -176,14 +176,28 @@ if [[ -f "$robot_pin" ]] && grep -Fq 'PIB_ROBOT_MODEL_URL' "$robot_installer"; t
 fi
 
 prepare_robot_source() {
-  local variant="$1" asset sha
+  local variant="$1" asset sha bundle="$1" aliases alias
+  if grep -Fq 'BUNDLE_VARIANT_ALIASES=' "$robot_installer"; then
+    aliases="$(sed -n 's/^BUNDLE_VARIANT_ALIASES="\([a-z0-9= ,]*\)".*/\1/p' "$robot_installer")"
+    [[ "$aliases" != *$'\n'* ]] || die 'invalid robot bundle aliases'
+    local matched=0
+    for alias in ${aliases//,/ }; do
+      [[ "$alias" =~ ^[a-z0-9]+=[a-z0-9]+$ ]] || die 'invalid robot bundle alias'
+      if [[ "${alias%%=*}" == "$variant" ]]; then
+        ((matched == 0)) || die 'duplicate robot bundle alias'
+        bundle="${alias#*=}"
+        matched=1
+      fi
+    done
+  fi
   robot_source=()
   robot_archive=''
   ((robot_cache_enabled)) || return 0
   if [[ " $robot_native_variants " == *" $variant "* && -n "$variant" ]]; then
-    sha="$(awk -F= -v variant="$variant" '$1 == variant {gsub(/[[:space:]]/, "", $2); print $2}' "$robot_pin")"
+    [[ " $robot_native_variants " == *" $bundle "* ]] || die 'robot bundle alias is not native'
+    sha="$(awk -F= -v variant="$bundle" '$1 == variant {gsub(/[[:space:]]/, "", $2); print $2}' "$robot_pin")"
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "missing or invalid robot model pin for $variant"
-    asset="robot-model-$robot_tag-$variant.zip"
+    asset="robot-model-$robot_tag-$bundle.zip"
   else
     sha="$robot_legacy_sha"
     asset="robot-model-$robot_tag.zip"

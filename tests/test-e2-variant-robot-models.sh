@@ -25,7 +25,8 @@ cat >"$installer" <<'INSTALLER'
 #!/usr/bin/env bash
 # PIB_ROBOT_MODEL_SKIP_DB
 # PIB_ROBOT_MODEL_URL
-NATIVE_VARIANTS="pib5advanced pib5edu"
+NATIVE_VARIANTS="pib4edu pib5advanced pib5edu"
+BUNDLE_VARIANT_ALIASES="pib4edu=pib5edu"
 set -eu
 if [[ -n "${TEST_FETCH_LOG:-}" ]]; then
   [[ -f "${PIB_ROBOT_MODEL_URL#file://}" ]]
@@ -33,7 +34,7 @@ if [[ -n "${TEST_FETCH_LOG:-}" ]]; then
 fi
 [[ "$PIB_ROBOT_MODEL_SKIP_DB" == 1 ]]
 case "$PIB_HARDWARE_VARIANT" in
-  pib5edu|pib5advanced) dest="$PIB_ROBOT_MODEL_DIR/$PIB_HARDWARE_VARIANT" ;;
+  pib4edu|pib5edu|pib5advanced) dest="$PIB_ROBOT_MODEL_DIR/$PIB_HARDWARE_VARIANT" ;;
   *) dest="$PIB_ROBOT_MODEL_DIR" ;;
 esac
 mkdir -p "$dest"
@@ -42,7 +43,7 @@ echo '{}' >"$dest/version.json"
 INSTALLER
 # shellcheck source=/dev/null
 source "$tmp/provision.sh"
-[[ -s "$robot_model_root/pib5edu/model.json" && -s "$robot_model_root/pib5advanced/model.json" && -s "$robot_model_root/model.json" ]]
+[[ -s "$robot_model_root/pib5edu/model.json" && -s "$robot_model_root/pib5advanced/model.json" && -s "$robot_model_root/pib4edu/model.json" ]]
 [[ "${#robot_required[@]}" == 6 ]]
 staging_root="$tmp/stage"
 cache_root="$tmp/shared-cache"
@@ -63,8 +64,8 @@ PYTHON
 source "$tmp/provision.sh"
 grep -Fxq "https://github.com/pib-rocks/pib-3d/releases/download/v0.14.2/robot-model-v0.14.2-pib5edu.zip $edu" "$TEST_FETCH_LOG"
 grep -Fxq "https://github.com/pib-rocks/pib-3d/releases/download/v0.14.2/robot-model-v0.14.2-pib5advanced.zip $advanced" "$TEST_FETCH_LOG"
-grep -Fxq "https://github.com/pib-rocks/pib-3d/releases/download/v0.14.2/robot-model-v0.14.2.zip $legacy" "$TEST_FETCH_LOG"
+grep -Fxq "https://github.com/pib-rocks/pib-3d/releases/download/v0.14.2/robot-model-v0.14.2-pib5edu.zip $edu" "$TEST_FETCH_LOG"
 grep -Fxq "pib5edu $edu" "$TEST_INSTALL_LOG"
 grep -Fxq "pib5advanced $advanced" "$TEST_INSTALL_LOG"
-grep -Fxq "pib4edu $legacy" "$TEST_INSTALL_LOG"
+grep -Fxq "pib4edu $edu" "$TEST_INSTALL_LOG"
 echo 'E2_VARIANT_ROBOT_MODELS=PASS'
