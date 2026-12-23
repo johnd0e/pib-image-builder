@@ -1,5 +1,7 @@
 # First boot on a PIB robot
 
+For per-device identifiers and SSH keys, see [device identity](device-identity.md).
+
 ## Before powering on
 
 Flash the image for your hardware variant and apply any needed network

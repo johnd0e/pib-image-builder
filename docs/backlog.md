@@ -146,28 +146,84 @@ Acceptance criteria
 - Verify queued and running cancellation, worker shutdown, lock release and
   safe retry using a disposable environment.
 
-## Assess automatic updates of trusted recipes and host helpers
+## Serialize builder operations and wait for completion
 
-Evaluate whether a worker can safely obtain and activate trusted recipes
-from the repository when a job starts, reducing manual sudo operations.
-Inventory which changes currently require root and why, including the
-root-owned recipe snapshots, privilege wrapper, validator and host settings.
+Make new requests wait for the active preparation or build to finish before
+starting work that changes the local recipes. Remove the separate 600-second
+lock-wait limit for normal contention. Use the actual host locks and worker
+state, including detached systemd workers, to decide when the builder is ready.
 
-Compare manual approval with a narrowly scoped update mechanism. Define how
-the worker verifies an authorized revision and its provenance before root
-installs it. Consider protected refs or signed releases, separation of
-unprivileged download from privileged installation, atomic activation,
-rollback, audit logs and behavior during active builds. Do not grant the
-runner arbitrary root access or trust a writable checkout by itself.
+Run recipe synchronization as the first step of the next request, after the
+previous operation has finished and before freshness checks and preparation.
+Coordinate staging, synchronization and builds with a consistent lock order.
+Keep waiting visible and cancellable. Handle worker failure and abandoned
+operations without starting duplicate builds or modifying active inputs.
+Account for GitHub Actions job limits and report an interrupted wait clearly.
+
+This is a prerequisite for automatic recipe synchronization and for validating
+the privilege-separation migration without disrupting active work. Coordinate
+with the existing cache, concurrency and cancellation assessment.
 
 Acceptance criteria
 
-- Identify the trust boundary and threat model for repository, runner and
-  update mechanism, including compromised credentials and rollback.
-- Specify which updates can be automated and which still require an operator.
-- Propose a least-privilege design and tests for unauthorized revisions,
-  tampering, interrupted updates and concurrent builds.
-- Record the security review and recommendation before implementation.
+- A request waits for an active operation beyond ten minutes and proceeds
+  after it finishes without requiring a manual retry.
+- Recipe updates never modify inputs used by an active worker.
+- Concurrent requests, cancellation, worker failure and recovery are tested
+  on a disposable worker; no duplicate builds or deadlocks occur.
+
+## Separate builder administration from build execution
+
+Evaluate and implement a least-privilege model for unattended builds. Keep
+administrative access separate from the build account. Inventory actual sudo,
+Docker socket, filesystem and mount access before changing permissions.
+A rootful Docker socket grants root-level access, so assess moving required
+operations behind controlled services or helpers. Image construction still
+needs privileged operations for loop devices and mounts.
+
+Review every privileged entry point for execution of user-writable code and
+unsafe inputs. Preserve recovery access and existing build, inspection,
+publication and cleanup workflows during migration. Assess network isolation
+separately under the isolated-worker security task.
+
+Acceptance criteria
+
+- Document the current privilege paths and the proposed account and service
+  boundaries, including how administrators recover access.
+- Demonstrate that the build account cannot obtain unrestricted root through
+  sudo, Docker or writable privileged scripts.
+- Verify builds, cancellation, cleanup and publication on a disposable worker
+  with the new permissions before applying the model to the active worker.
+
+## Trusted recipe updates — decision
+
+Keep one current recipe on the builder. After the previous operation finishes,
+check the fixed upstream repository's main branch before starting a new build.
+Fetch and install the latest recipe when it changes. Use that local copy for
+the entire operation. Do not offer per-job recipe versions or require operators
+to select a commit. If the freshness check or update fails, stop the new
+request with a clear error instead of silently using stale recipes.
+
+Use a root-owned helper with a narrowly scoped NOPASSWD rule. The helper
+obtains main from the fixed repository itself and installs the trusted copy
+under the existing locks. Do not accept arbitrary recipes, paths or repositories
+from the runner. Protect main and workflow changes, and restrict access to
+the privileged worker. No separate recipe signing service is planned.
+
+The update depends on serializing builder operations. Preserve active
+inputs and handle previously prepared runs whose recipes no longer match.
+System helper and host configuration changes remain administrative operations
+through the existing SSH path. Separate runner and administrative privileges,
+including Docker access, before relying on this security boundary.
+
+Acceptance criteria
+
+- An unchanged main starts without reinstalling the recipe or prompting.
+- A changed main is fetched and installed before preparation, after active
+  work finishes. Concurrent requests cannot modify active inputs.
+- Unavailable upstream, unsafe source and failed updates stop the new request
+  with a clear error. Test recovery without duplicate builds.
+- Verify branch and workflow protection and document rollback and recovery.
 
 ## Assess security requirements for an isolated build worker
 
