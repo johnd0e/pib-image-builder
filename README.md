@@ -33,3 +33,7 @@ This is temporary. See the [publication backlog](docs/backlog.md#parameterize-im
 ## License
 
 [GNU Affero General Public License v3.0](LICENSE).
+
+## Disposable KVM builds
+
+The [experimental ARM64 KVM approach](KVM/README.md) is kept separately. Direct host builds remain the standard because KVM adds overhead.

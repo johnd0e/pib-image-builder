@@ -1,0 +1,15 @@
+[Unit]
+Description=Build one PIB image in a disposable KVM guest
+After=network-online.target systemd-udev-settle.service
+Wants=network-online.target systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/sbin/modprobe qemu_fw_cfg
+ExecStart=/usr/bin/python3 /usr/local/lib/pib-kvm-guest/kvm-guest.py
+TimeoutStartSec=infinity
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
