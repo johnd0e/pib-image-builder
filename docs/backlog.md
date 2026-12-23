@@ -2,18 +2,22 @@
 
 ## Discover release capabilities and generate the build plan
 
-See the [dependency lifecycle policy](dependency-lifecycle-policy.md) for the current decision and its rationale. Replace unconditional component assumptions with a release-aware recipe. The selected upstream revision and hardware variant determine what to acquire, install, and verify.
+See the [dependency lifecycle policy](dependency-lifecycle-policy.md). The build
+lock already records a plan and the current adapter handles retired Ollama.
+Extend this to release-aware component discovery and execution.
 
-- **Discovery** — read a machine-readable upstream component contract where available. Until then, isolate upstream-specific detection in a tested adapter. Record the pinned revision and evidence for each decision. Refuse unknown or contradictory states.
-- **Build plan** — freeze the resolved component states and dependencies in the run plan and lock. Distinguish required, disabled, and retired components. Introduce support for retired or legacy components only when explicitly required.
-- **Execution** — drive acquisition, installation, service enablement, and first-boot checks from that plan. Verify required components and the absence of retired components.
+- **Discovery** — prefer a machine-readable upstream contract. Until available,
+  isolate upstream-specific detection in a tested adapter. Record the pinned
+  revision and evidence. Reject unknown or contradictory states before expensive
+  downloads.
+- **Plan and execution** — extend the frozen plan to record component states and
+  dependencies. Drive acquisition, installation, service enablement and checks
+  from it. Support legacy components only when explicitly required.
 
 Acceptance criteria
 
-- A release that retires Ollama does not download or install Ollama or its model.
-- Unsupported component policies are rejected until an explicit adapter is required.
-- Missing or conflicting discovery evidence fails before expensive downloads.
-- Tests cover supported and unknown states, including the final image preflight.
+- Preserve the existing Ollama retirement behavior.
+- Test supported and unknown states, early rejection and final image preflight.
 
 ## Reuse the first-boot progress display
 
@@ -56,17 +60,10 @@ Acceptance criteria for the assessment
 
 ## Unify setup for the standard installer and image builder
 
-Evaluate the maximum practical unification of steps, structure and scripts
-for running the standard PIB installer and building an offline installation
-image. Aim for one maintained implementation of each shared configuration
-step so that release changes reach both deployment paths without repeated
-manual reconciliation.
-
-Map both workflows end to end, including entry points, dependency ordering,
-configuration, packages, assets, services, Compose profiles and first boot.
-Identify duplicated logic and consolidate common steps into versioned upstream
-helpers or a shared setup library. Evaluate a common step structure and explicit
-inputs for hardware variants, release capabilities and deployment mode.
+Use the existing [workflow map](maintaining-image-recipe.md) and
+[parity audit](installer-parity.md) to identify remaining duplicated logic.
+Evaluate maximum practical unification of steps, structure and scripts through
+versioned upstream helpers or a shared setup library.
 
 Keep live-session operations, offline filesystem configuration, network
 acquisition and disk-image handling at explicit boundaries. Preserve offline
@@ -74,63 +71,43 @@ first boot and the standard installer's interactive behavior. Avoid running
 the full interactive installer in an image chroot.
 
 Plan how shared scripts are distributed and pinned across repositories and
-releases. Compare the maintenance cost and compatibility implications with
-the current adapters and release capability discovery. Identify changes needed
-in the backend installer and image builder, including migration of existing
-release support.
+releases. Compare maintenance cost and compatibility with the current adapters
+and release capability discovery.
 
 Acceptance criteria for the assessment
 
-- Produce a step and dependency map showing shared, adapted and necessarily
+- Update the existing map where needed to distinguish shared, adapted and
   deployment-specific operations.
-- Propose a common script layout, interfaces, execution modes and ownership of
-  shared configuration, with a plan to remove duplicated implementations.
-- Describe a staged migration and validation strategy for both deployment
-  paths, including offline first boot and physical acceptance boundaries.
-- Record the decision, remaining exceptions and a first pilot step with
-  measurable parity and maintenance benefits.
+- Propose common script interfaces, execution modes and ownership of configuration.
+- Describe staged migration and validation for both paths, including offline
+  first boot, and record a first pilot with measurable benefits.
 
 ## Parameterize image publication and the manifest download URL
 
-Storing and serving finished images on the main build worker is a temporary
-publication method. Make the publication mechanism configurable and retain
-the worker-hosted HTTP service as an example implementation.
-
-For production use, allow an external publisher script to upload the
-verified image to the chosen server or storage service and return its final
-download URL. Generate the Imager manifest with that URL only after
-publication succeeds. Keep upload credentials outside the repository and
-build logs.
+The manifest already accepts a configurable base URL with a fixed path per run.
+Worker-hosted HTTP remains the example publication method. Add a configurable
+external publisher that uploads a verified image and returns its final download
+URL. Generate the manifest only after publication succeeds. Keep credentials
+outside the repository and logs.
 
 Acceptance criteria
 
-- The publisher interface defines its inputs, URL output and failure behavior.
-- The example publisher preserves the current worker-hosted workflow.
-- A production publisher can be selected without changing image construction
-  or manifest generation code.
+- Define publisher inputs, URL output and failure behavior.
+- Allow selecting a production publisher without changing image construction
+  or manifest generation.
 - Failed uploads or invalid URLs prevent manifest publication.
-- Tests cover the publisher contract and the URL recorded in the manifest.
-
+- Test the publisher contract and the URL recorded in the manifest.
 
 ## Assess long-running operation, cache retention and build cancellation
 
-Evaluate unattended operation as the shared download cache and run storage
-grow. The cache already supports age, size and free-space policies and skips
-locked entries. Check whether configured cleanup is sufficient on the actual
-filesystems, including hard-linked inputs, partial downloads and retained
-runs. Provide a standard, auditable way to preview and remove old unused
-cache entries while preserving active and referenced data.
+Cache age, size and free-space policies, preview/apply and protection for locked
+entries already exist. Check whether cleanup is sufficient on the actual
+filesystems, including hard-linked inputs, partial downloads and retained runs.
 
-Review preparation, variant builds and publication concurrency. Separate
-Actions runs can interleave preparation and build jobs on the same runner.
-A later run's preparation can occupy the runner while an earlier run's
-build waits. The host build lock serializes heavy work, while Actions
-schedules the jobs separately.
-
-Evaluate how this interleaving affects queue time, total time to a usable
-image, fairness, cache reuse, disk space and memory pressure. Compare
-per-job scheduling with serializing each complete workflow on the host.
-Keep queued work visible and avoid cancelling useful work.
+Separate Actions runs can interleave preparation and build jobs. Evaluate the
+effect on queue time, time to a usable image, fairness, cache reuse, disk space
+and memory pressure. Compare per-job scheduling with serializing each complete
+workflow. Keep queued work visible and avoid cancelling useful work.
 
 Verify cancellation of queued and running workflows through GitHub Actions
 and the CLI/API. Check how cancellation reaches detached systemd workers,
@@ -139,35 +116,32 @@ on a disposable runner and document recovery and retry behavior.
 
 Acceptance criteria
 
-- Record retention limits, free-space behavior, preview/apply commands and
-  safeguards for active or referenced data.
-- Record the concurrency decision and tests for simultaneous requests,
-  including interleaved preparation and build jobs and their queue delays.
+- Verify configured retention and actual free-space recovery, including active
+  or referenced data.
+- Record the concurrency decision and tests for interleaved jobs and delays.
 - Verify queued and running cancellation, worker shutdown, lock release and
   safe retry using a disposable environment.
 
 ## Serialize builder operations and wait for completion
 
-Make new requests wait for the active preparation or build to finish before
-starting work that changes the local recipes. Remove the separate 600-second
-lock-wait limit for normal contention. Use the actual host locks and worker
-state, including detached systemd workers, to decide when the builder is ready.
+The stage-before-build lock order already protects active inputs. Make new
+requests wait for the active preparation or build to finish before changing
+local recipes. Remove the separate 600-second lock-wait limit for normal
+contention, while accounting for GitHub Actions job limits.
 
-Run recipe synchronization as the first step of the next request, after the
-previous operation has finished and before freshness checks and preparation.
-Coordinate staging, synchronization and builds with a consistent lock order.
-Keep waiting visible and cancellable. Handle worker failure and abandoned
-operations without starting duplicate builds or modifying active inputs.
-Account for GitHub Actions job limits and report an interrupted wait clearly.
+Run recipe synchronization after the previous operation finishes and before
+freshness checks and preparation. Preserve the existing lock order. Keep waiting
+visible and cancellable. Handle worker failure and abandoned operations without
+starting duplicate builds or modifying active inputs.
 
 This is a prerequisite for automatic recipe synchronization and for validating
-the privilege-separation migration without disrupting active work. Coordinate
-with the existing cache, concurrency and cancellation assessment.
+the privilege-separation migration. Coordinate tests with the cache, concurrency
+and cancellation assessment.
 
 Acceptance criteria
 
-- A request waits for an active operation beyond ten minutes and proceeds
-  after it finishes without requiring a manual retry.
+- A request waits beyond ten minutes and proceeds after the active operation
+  finishes without a manual retry.
 - Recipe updates never modify inputs used by an active worker.
 - Concurrent requests, cancellation, worker failure and recovery are tested
   on a disposable worker; no duplicate builds or deadlocks occur.
@@ -197,24 +171,24 @@ Acceptance criteria
 
 ## Trusted recipe updates — decision
 
-Keep one current recipe on the builder. After the previous operation finishes,
-check the fixed upstream repository's main branch before starting a new build.
-Fetch and install the latest recipe when it changes. Use that local copy for
-the entire operation. Do not offer per-job recipe versions or require operators
-to select a commit. If the freshness check or update fails, stop the new
-request with a clear error instead of silently using stale recipes.
+Keep one current recipe for new preparations. After the previous operation
+finishes, check the fixed upstream repository's main branch before starting a
+new build. Fetch and install the latest recipe when it changes. Use that local
+copy for the operation. Do not offer per-job recipe versions. If the freshness
+check or update fails, stop with a clear error.
 
-Use a root-owned helper with a narrowly scoped NOPASSWD rule. The helper
-obtains main from the fixed repository itself and installs the trusted copy
-under the existing locks. Do not accept arbitrary recipes, paths or repositories
-from the runner. Protect main and workflow changes, and restrict access to
-the privileged worker. No separate recipe signing service is planned.
+Root-owned snapshots and local verification already exist. Add upstream
+synchronization through a root-owned helper with a narrowly scoped NOPASSWD
+rule. The helper obtains main from the fixed repository itself. Do not accept
+arbitrary recipes, paths or repositories from the runner. Protect main and
+workflow changes, and restrict access to the privileged worker. No separate
+recipe signing service is planned.
 
-The update depends on serializing builder operations. Preserve active
-inputs and handle previously prepared runs whose recipes no longer match.
-System helper and host configuration changes remain administrative operations
-through the existing SSH path. Separate runner and administrative privileges,
-including Docker access, before relying on this security boundary.
+Synchronization depends on serializing builder operations. Preserve immutable
+snapshots for prepared runs and define when a new fork is required. System
+helper and host configuration changes remain administrative operations through
+the existing SSH path. Separate runner and administrative privileges, including
+Docker access, before relying on this security boundary.
 
 Acceptance criteria
 
