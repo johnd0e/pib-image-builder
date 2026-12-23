@@ -60,6 +60,16 @@ host guide for [helper updates](host-setup.md#refresh-the-installed-ci-helpers)
 and the [migration procedure](portable-builder.md#existing-hosts-and-rollback)
 when provisioning an existing installation.
 
+## Restart the image HTTP service
+
+After updating the staged recipe, run the following command as an administrator.
+It waits for the health endpoint to return catalog format 2 before reporting
+success. A running systemd unit alone does not establish HTTP readiness.
+
+```bash
+sudo bash scripts/restart-image-http.sh
+```
+
 ## Build directly on the ARM64 host
 
 As the configured build account, prepare inputs for a version with matching
