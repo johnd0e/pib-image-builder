@@ -77,6 +77,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          VARIANTS: ${{ inputs.variants }}
+          COMBINED: ${{ inputs.combined }}
           MANIFEST_DIR: ${{ runner.temp }}/pib-existing
           TARGET_SHA: ${{ github.sha }}
         run: |
@@ -85,11 +87,15 @@ jobs:
           shopt -s nullglob
           files=("$MANIFEST_DIR"/*.rpi-imager-manifest)
           (( ${#files[@]} > 0 ))
-          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            for file in "${files[@]}"; do
-              python3 scripts/publish-release-manifest.py "$VERSION" "$file"
-            done
-          else
-            gh release create "$VERSION" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --title "$VERSION" --notes ""
+          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --title "$VERSION" --notes ""
           fi
+          for file in "${files[@]}"; do
+            if [[ "$COMBINED" == true ]]; then
+              expected="$VARIANTS"
+            else
+              expected="$(basename "$file" | cut -d- -f1)"
+            fi
+            PIB_EXPECTED_VARIANTS="$expected" python3 scripts/publish-release-manifest.py "$VERSION" "$file"
+          done
           gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets: [.assets[].name]}'

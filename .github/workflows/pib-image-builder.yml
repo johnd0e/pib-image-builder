@@ -187,6 +187,8 @@ jobs:
           printf 'run_id=%s\n' "$run_id" >>"$GITHUB_OUTPUT"
 
   build:
+    outputs:
+      manifest_variants: ${{ steps.manifest.outputs.variants }}
     if: needs.prepare.result == 'success'
     needs: [validate, prepare]
     permissions:
@@ -283,6 +285,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.PIB_RELEASE_TOKEN || github.token }}
           PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}
           PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
+          PIB_EXPECTED_VARIANTS: ${{ needs.build.outputs.manifest_variants }}
           PIB_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
           PIB_ENSURE_RELEASE: ${{ github.event_name == 'push' && 'true' || 'false' }}
           PIB_REPLACE_MANIFEST: ${{ github.event_name == 'workflow_dispatch' && inputs.replace_manifest && 'true' || 'false' }}

@@ -132,6 +132,7 @@ if GITHUB_REPOSITORY='johnd0e/pib-image-builder' GITHUB_TOKEN='test-token' \
 fi
 
 python3 - "$repo_root/scripts/publish-release-manifest.py" "$temporary/pib5edu-v0.7.20.rpi-imager-manifest" <<'PY'
+import hashlib
 import json
 import subprocess
 import sys
@@ -157,6 +158,7 @@ manifest = {
 }
 Path(manifest_path).write_text(json.dumps(manifest), encoding="utf-8")
 requests = []
+uploaded = []
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
@@ -182,6 +184,7 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": 10, "name": "pib-images-v0.7.20-run-1-attempt-1.rpi-imager-manifest"},
                 {"id": 11, "name": "pib-image-manifest-v0.7.20-run-2-attempt-1.json"},
                 {"id": 12, "name": "user-notes.txt"},
+                *uploaded,
             ],
             "upload_url": f"http://127.0.0.1:{self.server.server_port}/uploads/123/assets{{?name,label}}",
         })
@@ -192,7 +195,11 @@ class Handler(BaseHTTPRequestHandler):
         payload = self.rfile.read(int(self.headers["Content-Length"]))
         assert query["name"] == ["pib5edu-v0.7.20.rpi-imager-manifest"]
         assert json.loads(payload) == manifest
-        self.send_json(201, {"state": "uploaded", "size": len(payload), "id": 20, "browser_download_url": "https://github.com/asset"})
+        asset = {"name": query["name"][0], "state": "uploaded", "size": len(payload), "id": 20,
+                 "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
+                 "browser_download_url": "https://github.com/asset"}
+        uploaded.append(asset)
+        self.send_json(201, asset)
 
     def do_DELETE(self):
         requests.append(("DELETE", self.path))
@@ -221,6 +228,7 @@ try:
     assert requests == [
         ("GET", "/repos/johnd0e/pib-image-builder/releases/tags/v0.7.20"),
         ("POST", "/uploads/123/assets?name=pib5edu-v0.7.20.rpi-imager-manifest"),
+        ("GET", "/repos/johnd0e/pib-image-builder/releases/tags/v0.7.20"),
     ], requests
 finally:
     server.shutdown()
@@ -230,6 +238,7 @@ PY
 
 # Exercise the generated manifest through the publisher against an existing release.
 python3 - "$repo_root/scripts/publish-release-manifest.py" "$manifest" <<'PY'
+import hashlib
 import json
 import os
 import subprocess
@@ -241,6 +250,7 @@ from pathlib import Path
 publisher, manifest_path = sys.argv[1:]
 payload = Path(manifest_path).read_bytes()
 requests = []
+uploaded = []
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -257,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
         requests.append(("GET", self.path))
         self.reply(200, {
             "tag_name": "v0.7.20", "draft": False, "prerelease": False,
-            "body": "Existing release notes",
+            "body": "Existing release notes", "assets": uploaded,
             "upload_url": f"http://127.0.0.1:{self.server.server_port}/assets{{?name}}",
         })
 
@@ -265,7 +275,12 @@ class Handler(BaseHTTPRequestHandler):
         requests.append(("POST", self.path))
         assert self.path.startswith("/assets?name=")
         assert self.rfile.read(int(self.headers["Content-Length"])) == payload
-        self.reply(201, {"state": "uploaded", "size": len(payload)})
+        from urllib.parse import parse_qs, urlsplit
+        name = parse_qs(urlsplit(self.path).query)["name"][0]
+        asset = {"name": name, "state": "uploaded", "size": len(payload),
+                 "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
+        uploaded.append(asset)
+        self.reply(201, asset)
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -279,7 +294,7 @@ try:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PIB_RELEASE_MANIFEST_UPLOAD=PASS" in result.stdout
     assert requests[0] == ("GET", "/repos/owner/repo/releases/tags/v0.7.20")
-    assert len(requests) == 2 and requests[1][0] == "POST", requests
+    assert len(requests) == 3 and requests[1][0] == "POST" and requests[2] == requests[0], requests
 finally:
     server.shutdown()
     server.server_close()

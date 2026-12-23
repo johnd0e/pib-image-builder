@@ -205,6 +205,7 @@ def main() -> None:
         try:
             with Path(github_output).open("a", encoding="utf-8") as stream:
                 stream.write(f"software_version={version}\n")
+                stream.write("variants=" + ",".join(variants) + "\n")
                 stream.write(f"manifest_path={output}\n")
         except OSError as error:
             fail(f"could not write workflow output: {error}")

@@ -25,7 +25,7 @@ Examples:
 scripts/dispatch-build.sh --version v0.7.19 --variants pib4edu,pib5edu
 scripts/dispatch-build.sh --run-id 20261211T223126Z-v0.7.19-80678 --variant pib5edu
 scripts/dispatch-build.sh --fork-run-id 20261211T223126Z-v0.7.19-80678 --variant pib5edu
-scripts/dispatch-build.sh --version v0.7.19 --variant pib5edu --publish-manifest
+scripts/dispatch-build.sh --version v0.7.19 --variants pib4edu,pib5edu --publish-manifest
 ```
 
 The fourth example requires an existing release tagged `v0.7.19`. Never create a public release solely for a test without the operator's explicit authorization.
@@ -75,7 +75,16 @@ Before changing host settings or cache policy, follow [portable host setup](../.
 
 Use **Publish existing images** on the default branch to publish verified
 candidates without rebuilding. Supply the stable version and comma-separated
-variants. If multiple published runs match, supply the immutable run IDs.
+variants. Set `combined=true` for one manifest containing the whole set. If multiple published runs match, supply the immutable run IDs.
 See the [release guide](../../docs/release-workflow.md#publish-existing-images)
 for permissions and existing-asset behavior. Follow the workflow to completion
 and verify the release assets.
+
+For separate completed builds, dispatch explicitly rather than rebuilding:
+
+```bash
+gh workflow run publish-existing-images.yml --repo OWNER/REPO --ref main \
+  -f version=vX.Y.Z -f variants=pib4edu,pib5edu -f combined=true
+```
+
+Supply `run_ids` when more than one candidate matches. This publishes the release asset without changing the current LAN catalog. Verify both entries in the downloaded manifest.

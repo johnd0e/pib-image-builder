@@ -34,7 +34,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
 ## Imager LAN service
 
 - Host bootstrap enables the always-on `pib-e2-image-http.service` on TCP port `8765`. It serves Raspberry Pi Imager catalogs and verified candidate images to private-LAN clients; it does not require the GitHub release workflow to remain running.
-- Every successful workflow build adds its verified candidate to the LAN catalog before manifest creation; the manifest's direct download URL points to that candidate. An operator can also publish directly with `pib-e2-ci-image-http-server publish RUN_ID VARIANT_OR_ALL`. The service has no client authentication; keep it on a trusted LAN and do not expose the port publicly.
+- Every successful workflow build replaces the current LAN catalog with its selected verified candidates before manifest creation; the manifest's direct download URL points to that candidate. An operator can also publish directly with `pib-e2-ci-image-http-server publish RUN_ID pib4edu,pib5edu`. Versioned run catalogs remain available while their candidates are retained. The service has no client authentication; keep it on a trusted LAN and do not expose the port publicly.
 
 ## Failure handling
 

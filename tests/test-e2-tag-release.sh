@@ -16,6 +16,7 @@ if bash "$root/scripts/resolve-build-request.sh" push v1.2.3-rc1 '' '' '' '' >/d
 fi
 
 python3 - "$root/scripts/publish-release-manifest.py" <<'PY'
+import hashlib
 import json
 import os
 import subprocess
@@ -28,7 +29,7 @@ from urllib.parse import urlsplit
 
 publisher = sys.argv[1]
 requests = []
-state = {"exists": False}
+state = {"exists": False, "asset": None}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -43,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def release(self):
         return {"tag_name": "v1.2.3", "draft": False, "prerelease": False,
-                "body": "Existing notes", "assets": [{"id": 42, "name": "other.txt"}],
+                "body": "Existing notes", "assets": [{"id": 42, "name": "other.txt"}] + ([state["asset"]] if state["asset"] else []),
                 "upload_url": f"http://127.0.0.1:{self.server.server_port}/upload{{?name}}"}
 
     def do_GET(self):
@@ -59,7 +60,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(201, self.release())
         else:
             assert self.path.startswith("/upload?name=")
-            self.reply(201, {"state": "uploaded", "size": len(data), "browser_download_url": "https://example.test/manifest"})
+            from urllib.parse import parse_qs
+            state["asset"] = {"name": parse_qs(urlsplit(self.path).query)["name"][0], "state": "uploaded",
+                              "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+            self.reply(201, state["asset"])
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -80,6 +84,7 @@ try:
         assert rejected.returncode != 0 and not requests, rejected.stdout + rejected.stderr
         for existing in (False, True):
             state["exists"] = existing
+            state["asset"] = None
             requests.clear()
             result = subprocess.run([sys.executable, publisher, "v1.2.3", str(path)], env=env, capture_output=True, text=True)
             assert result.returncode == 0, result.stdout + result.stderr
@@ -89,6 +94,7 @@ try:
             if not existing:
                 expected.append(("POST", "/repos/owner/repo/releases"))
             expected.append(("POST", "/upload"))
+            expected.append(("GET", "/repos/owner/repo/releases/tags/v1.2.3"))
             assert requests == expected, requests
 finally:
     server.shutdown()

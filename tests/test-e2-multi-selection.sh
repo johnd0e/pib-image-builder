@@ -58,5 +58,37 @@ with tempfile.TemporaryDirectory() as tmp:
     loader.exec_module(module)
     assert list(module.selected_images(run, "pib4edu,pib5edu")) == ["pib4edu", "pib5edu"]
     assert set(module.selected_images(run, "all")) == {"pib4edu", "pib5edu"}
+    from unittest.mock import patch
+    from contextlib import nullcontext
+    state = base / "publications.json"
+    previous = {"schema_version": 1, "current_run_id": "old",
+                "releases": {"old": {"os_list": {"os_list": []}, "files": {}}}}
+    state.write_text(json.dumps(previous))
+    module.STATE_FILE = state
+    status = logs / run / "build-pib4edu.status"
+    saved = status.read_bytes()
+    status.unlink()
+    class Health:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+    with patch.object(module, "publication_lock", side_effect=nullcontext), \
+         patch.object(module, "private_lan_ip", return_value="192.168.1.78"), \
+         patch.object(module.urllib.request, "urlopen", return_value=Health()):
+        before = state.read_bytes()
+        try:
+            module.publish(run, "pib4edu,pib5edu")
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("incomplete set was published")
+        assert state.read_bytes() == before
+        status.write_bytes(saved)
+        module.publish(run, "pib4edu,pib5edu")
+    published = json.loads(state.read_text())
+    assert published["current_run_id"] == run
+    assert published["releases"]["old"] == previous["releases"]["old"]
+    assert len(published["releases"][run]["os_list"]["os_list"]) == 2
+
 print("E2 multi-image selection and manifest checks passed.")
 PY

@@ -4,6 +4,7 @@ set -Eeuo pipefail
 : "${PIB_RUN_ID:?missing prepared run ID}"
 : "${PIB_VARIANT:?missing variant}"
 : "${MANIFEST_DIR:?missing manifest directory}"
+: "${PIB_EXPECTED_VARIANTS:?missing expected variants}"
 [[ "$PIB_RUN_ID" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || {
   echo 'Invalid prepared run ID.' >&2; exit 1;
 }

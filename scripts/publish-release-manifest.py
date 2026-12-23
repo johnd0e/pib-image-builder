@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 
 def fail(message: str) -> "NoReturn":
@@ -34,6 +35,30 @@ def request(method: str, url: str, token: str, data: bytes | None = None, conten
     except urllib.error.HTTPError as error:
         message = error.read().decode("utf-8", errors="replace")[:1200]
         return error.code, message
+
+
+def validate_selection(images, selection):
+    expected = selection.split(",")
+    supported = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
+    if not expected or len(set(expected)) != len(expected) or not set(expected) <= supported:
+        fail("invalid expected variant selection")
+    actual = []
+    for image in images:
+        filename = unquote(urlsplit(image["url"]).path.rsplit("/", 1)[-1])
+        match = re.search(r"-(pib[45](?:advanced|edu|museum))\.img\.zst\Z", filename)
+        if not match:
+            fail("image URL does not identify a PIB variant")
+        actual.append(match.group(1))
+    if len(actual) != len(expected) or set(actual) != set(expected):
+        fail("manifest variants do not match the requested selection")
+
+
+def verify_asset(release, name, content):
+    assets = [a for a in release.get("assets", []) if a.get("name") == name]
+    digest = "sha256:" + hashlib.sha256(content).hexdigest()
+    if (len(assets) != 1 or assets[0].get("state") != "uploaded"
+            or assets[0].get("size") != len(content) or assets[0].get("digest") != digest):
+        fail("release asset is missing or its size/SHA-256 does not match the manifest")
 
 
 def main() -> None:
@@ -83,6 +108,9 @@ def main() -> None:
     if not all(item["name"].endswith(f"— {tag}") for item in images):
         fail("manifest image version does not match the target release tag")
 
+    if os.environ.get("PIB_EXPECTED_VARIANTS"):
+        validate_selection(images, os.environ["PIB_EXPECTED_VARIANTS"])
+
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     repo_path = urllib.parse.quote(repo, safe="/")
     tag_path = urllib.parse.quote(tag, safe="")
@@ -117,6 +145,7 @@ def main() -> None:
     if matches:
         existing = matches[0]
         if existing.get("digest") == "sha256:" + hashlib.sha256(content).hexdigest():
+            verify_asset(release, name, content)
             print(f"PIB_RELEASE_MANIFEST_UPLOAD=PASS tag={tag} name={name} bytes={len(content)} unchanged=true")
             print("PIB_RELEASE_METADATA_EDITED=NO")
             return
@@ -145,6 +174,10 @@ def main() -> None:
             except Exception as restore_error:
                 fail(f"upload failed ({error}); inspect backup {backup_url}: {restore_error}")
         fail(str(error))
+    status, published = request("GET", f"{api}/repos/{repo_path}/releases/tags/{tag_path}", token)
+    if status != 200 or not isinstance(published, dict) or published.get("tag_name") != tag:
+        fail(f"could not verify published release: HTTP {status}; backup retained: {backup_url}")
+    verify_asset(published, name, content)
     if backup_url:
         try:
             status, detail = request("DELETE", backup_url, token)

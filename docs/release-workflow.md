@@ -4,13 +4,16 @@ Pull requests run the GitHub-hosted validation job only; image builds run on sta
 
 Input preparation and image building run in separate Actions jobs with independent time limits. Each run has its own concurrency key.
 
-Pushing a stable `vX.Y.Z` tag triggers the automatic `pib5edu` build. Push it after the matching backend and Cerebra tags are available. The workflow reuses the run selected by `$version.run` or, if absent, `$version.prepared.run`. With neither marker, it prepares the inputs and records `$version.prepared.run`. It records `$version.run` after the build passes. The runner publishes the verified candidate to the Imager catalog and creates the manifest with the direct image download link. A separate GitHub-hosted job creates the GitHub Release if needed and uploads the manifest.
+Pushing a stable `vX.Y.Z` tag triggers the automatic `pib4edu,pib5edu` build. Push it after the matching backend and Cerebra tags are available. The workflow reuses the run selected by `$version.run` or, if absent, `$version.prepared.run`. With neither marker, it prepares the inputs and records `$version.prepared.run`. It records `$version.run` after the build passes. The runner publishes the verified candidate to the Imager catalog and creates the manifest with the direct image download link. A separate GitHub-hosted job creates the GitHub Release if needed and uploads the manifest.
 
-The manifest has a fixed name for each variant and version, for example `pib5edu-vX.Y.Z.rpi-imager-manifest` or `pib-multi-vX.Y.Z.rpi-imager-manifest` when it contains multiple variants. The publisher preserves release metadata and existing assets. An upload fails if the target name is already in use.
+The manifest has a fixed name for each variant and version, for example `pib5edu-vX.Y.Z.rpi-imager-manifest` or `pib-multi-vX.Y.Z.rpi-imager-manifest` when it contains multiple variants. The publisher preserves release metadata and existing assets. An upload fails if the target name is already in use unless explicit replacement is enabled. The publisher verifies the selected variants and the uploaded asset size and SHA-256.
 
 Manual dispatch can build directly from a prepared `run_id`, prepare inputs from a supplied `version`, or fork a prepared `fork_run_id` into a fresh immutable run before building. Use the fork option to retry a build with the same verified inputs after correcting a recipe or runner issue; inputs and source trees are hard-linked within the configured run storage, so the fork does not download or duplicate those large files. The requested variant must be present in the source run's locked variant set. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets one standard manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation/fork and build are separate six-hour jobs and stream their logs into Actions.
 
-The one-variant release default is a deliberate current setting. The Imager manifest supports multiple `os_list` entries, so the release selector can expand later without introducing one manifest per variant.
+The default release and manual selection is `pib4edu,pib5edu`. A selected
+set is published as one catalog snapshot and one manifest. The current LAN
+catalog is replaced on publication; versioned run URLs remain available while
+their candidates are retained. Independent runs do not automatically merge.
 
 ## Use the Imager manifest
 
@@ -77,16 +80,15 @@ under the publication lock. It does not rebuild or reread the large image files.
 It relies on the worker preserving the verified candidates. A separate
 GitHub-hosted job creates the release when absent and uploads the manifests.
 For a new tag, the release points to the workflow's default-branch commit.
-Existing release metadata and assets are preserved. An existing asset with the
-same name causes the upload to fail; inspect it before removing or replacing it.
+Existing release metadata and unrelated assets are preserved. An identical asset is accepted; a different asset with the same name requires explicit replacement through the build workflow.
 
 From a shell with an authenticated GitHub CLI:
 
 ```bash
 gh workflow run publish-existing-images.yml --repo OWNER/REPO --ref main \
-  -f version=v0.7.24 -f variants=pib5edu,pib5advanced
+  -f version=v0.7.24 -f variants=pib4edu,pib5edu -f combined=true
 ```
 
 The publishing job uses the repository's automatic token with Contents write
 permission. The worker receives read access only. The existing LAN service
-continues to serve the image bytes.
+continues to serve the image bytes. This workflow exports a release manifest and does not change the current LAN catalog. Verify that every requested variant is present in the release asset after publication.

@@ -13,6 +13,7 @@ STUB
 chmod +x "$temporary/bin/python3"
 export PATH="$temporary/bin:$PATH" CALLS_FILE="$temporary/calls"
 export PIB_RUN_ID=20261211T150000Z-v1.2.3-12345 PIB_VARIANT=pib5edu
+export PIB_EXPECTED_VARIANTS=pib5edu
 export MANIFEST_DIR="$temporary/manifests" PIB_RELEASE_TAG=v1.2.3
 touch "$MANIFEST_DIR/pib5edu-v1.2.3.rpi-imager-manifest"
 bash "$root/scripts/publish-workflow-manifest.sh"

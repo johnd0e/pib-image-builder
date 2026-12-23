@@ -63,7 +63,7 @@ bash scripts/prepare-run.sh fork RUN_ID
 bash scripts/prepare-run.sh build RUN_ID --variant pib5edu
 ```
 
-`prepare` defaults to `pib5edu` if no variant is supplied; use `--all` to prepare all supported variants, or add `--direct-llm` to select that frozen profile. To prepare a stable release run manually before publishing its tag, prepare a run containing `pib5edu`, wait for `E2_INPUT_PREPARATION_PASS`, then record the prepared input selection with the staged helper:
+`prepare` defaults to `pib5edu` if no variant is supplied; use `--all` to prepare all supported variants, or add `--direct-llm` to select that frozen profile. To prepare a stable release run manually before publishing its tag, prepare a run containing `pib4edu,pib5edu`, wait for `E2_INPUT_PREPARATION_PASS`, then record the prepared input selection with the staged helper:
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
@@ -84,14 +84,14 @@ The host bootstrap enables `pib-e2-image-http.service` at boot and starts it imm
 
 Publishing the same run again may refresh its catalog display name and description only when the image path, download URL, compressed and extracted hashes and sizes, and target platform are unchanged. A candidate identity change for an already published run is refused.
 
-Every successful workflow build first checks this local service and publishes the verified candidate to its catalog. The catalog and release manifest use Raspberry Pi Imager's `cloudinit-rpi` customization format. The image preflight requires Raspberry Pi's cloud-init integration, NoCloud datasource and `/boot/firmware` seed path; `pib-e2-first-boot.service` is wanted by `cloud-init.target` and runs after `cloud-final.service`. This avoids the ordering cycle caused by placing the service under `multi-user.target`, which cloud-init itself starts after. Stable release builds do this for `pib5edu`; manual dispatch does it for the selected variant or `all`. The release asset is a single `.rpi-imager-manifest` with direct LAN URLs; download it and open it in Raspberry Pi Imager 2.x from a device on the same LAN. To publish manually outside Actions, use:
+Every successful workflow build first checks this local service and publishes the verified candidate to its catalog. The catalog and release manifest use Raspberry Pi Imager's `cloudinit-rpi` customization format. The image preflight requires Raspberry Pi's cloud-init integration, NoCloud datasource and `/boot/firmware` seed path; `pib-e2-first-boot.service` is wanted by `cloud-init.target` and runs after `cloud-final.service`. This avoids the ordering cycle caused by placing the service under `multi-user.target`, which cloud-init itself starts after. Stable release builds do this for `pib4edu,pib5edu`; manual dispatch does it for the selected variant or `all`. The release asset is a single `.rpi-imager-manifest` with direct LAN URLs; download it and open it in Raspberry Pi Imager 2.x from a device on the same LAN. To publish manually outside Actions, use:
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
-/usr/bin/python3 "$stage/recipe/pib-e2-ci-image-http-server" publish RUN_ID pib5edu
+/usr/bin/python3 "$stage/recipe/pib-e2-ci-image-http-server" publish RUN_ID pib4edu,pib5edu
 ```
 
-Use `all` instead of a variant only when all supported variants are present and passed in that prepared run. The command verifies each candidate and prints the LAN `os-list.json` URL and versioned catalog URL. The server remains running independently of that command. Check it with `systemctl status pib-e2-image-http.service --no-pager --full` and `curl --fail http://127.0.0.1:8765/healthz`.
+Use `all` instead of a variant only when all supported variants are present and passed in that prepared run. Publishing replaces the current catalog with the selected set; versioned catalogs remain available while their candidates are retained. The command verifies each candidate and prints the LAN `os-list.json` URL and versioned catalog URL. The server remains running independently of that command. Check it with `systemctl status pib-e2-image-http.service --no-pager --full` and `curl --fail http://127.0.0.1:8765/healthz`.
 
 ## Refresh the installed CI helpers
 
