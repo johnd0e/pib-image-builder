@@ -265,9 +265,16 @@ grep -qx 'Exec=/usr/local/bin/pib-e2-open-hardware-ids' "$rootfs/home/pib/.confi
 grep -Fq 'http://127.0.0.1/system/hardware-ids' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 grep -q -- '--password-store=basic' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 grep -q -- '--start-maximized' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
-[[ -f "$rootfs/home/pib/Desktop/Cerebra.desktop" && ! -x "$rootfs/home/pib/Desktop/Cerebra.desktop" ]]
-grep -qx 'Type=Link' "$rootfs/home/pib/Desktop/Cerebra.desktop"
-grep -qx 'URL=pib-cerebra://open' "$rootfs/home/pib/Desktop/Cerebra.desktop"
+shortcut="$rootfs/home/pib/Desktop/Cerebra.desktop"
+[[ -f "$shortcut" && ! -L "$shortcut" && -x "$shortcut" && "$(stat -c %a "$shortcut")" == 755 ]]
+grep -Fxq '[Desktop Entry]' "$shortcut"
+grep -Fxq 'Type=Application' "$shortcut"
+grep -Fxq 'Exec=/home/pib/.local/bin/pib-cerebra-launch' "$shortcut"
+grep -Fxq 'Terminal=false' "$shortcut"
+if grep -q '^URL=' "$shortcut"; then
+  echo 'Cerebra desktop shortcut must invoke the launcher directly.' >&2
+  exit 1
+fi
 grep -qx 'Exec=/home/pib/.local/bin/pib-cerebra-launch %u' "$rootfs/usr/share/applications/pib-cerebra.desktop"
 grep -Fq 'x-scheme-handler/pib-cerebra=pib-cerebra.desktop' "$rootfs/home/pib/.config/mimeapps.list"
 grep -Fq -- '--app="$url"' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"

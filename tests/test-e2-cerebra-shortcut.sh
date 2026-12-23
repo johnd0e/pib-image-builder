@@ -3,11 +3,15 @@ set -euo pipefail
 
 finalize=recipe/pib-e2-finalize
 preflight=recipe/pib-e2-image-preflight
-grep -Fq 'Type=Link' "$finalize"
-grep -Fqx 'URL=pib-cerebra://open' "$finalize"
+grep -Fqx 'Type=Application' "$finalize"
+grep -Fqx 'Exec=/home/pib/.local/bin/pib-cerebra-launch' "$finalize"
+grep -Fqx 'Terminal=false' "$finalize"
+grep -Fq 'chmod 0755 /home/pib/Desktop/Cerebra.desktop' "$finalize"
+grep -Fq 'stat -c %a "$shortcut"' "$preflight"
+grep -Fq "grep -Fxq 'Type=Application' " "$preflight"
+grep -Fq "grep -Fxq 'Exec=/home/pib/.local/bin/pib-cerebra-launch' " "$preflight"
 grep -Fqx 'Exec=/home/pib/.local/bin/pib-cerebra-launch %u' "$finalize"
 grep -Fqx 'MimeType=x-scheme-handler/pib-cerebra;' "$finalize"
-grep -Fq 'chmod 0644 /home/pib/Desktop/Cerebra.desktop' "$finalize"
 grep -Fq -- '--app="$url"' "$finalize"
 grep -Fq -- '--password-store=basic' "$finalize"
 grep -Fq -- '--start-maximized' "$finalize"
@@ -15,9 +19,24 @@ grep -Fq 'x-scheme-handler/pib-cerebra=pib-cerebra.desktop' "$preflight"
 grep -Fqx 'Exec=/usr/local/bin/pib-e2-open-hardware-ids' "$finalize"
 grep -Fq 'pib-cerebra://hardware-ids) url=http://127.0.0.1/system/hardware-ids' "$finalize"
 grep -Fq 'INSTALL 755 @@RECIPE_DIR@@/pib-e2-open-hardware-ids' recipe/pib-blockly-e2-locked.Pifile
+# Check the actual generated desktop entry and its finalizer permissions.
+shortcut_tmp=$(mktemp -d)
+trap 'rm -rf -- "$shortcut_tmp"' EXIT
+sed -n "/^cat >\/home\/pib\/Desktop\/Cerebra.desktop <<'DESKTOP'/,/^DESKTOP$/p" "$finalize" |
+  sed '1d;$d' >"$shortcut_tmp/Cerebra.desktop"
+chmod 0755 "$shortcut_tmp/Cerebra.desktop"
+# NTFS/Git Bash does not preserve POSIX execute bits for .desktop files.
+if [[ "$(uname -s)" == Linux ]]; then
+  [[ -x "$shortcut_tmp/Cerebra.desktop" && "$(stat -c %a "$shortcut_tmp/Cerebra.desktop")" == 755 ]]
+fi
+grep -Fxq 'Type=Application' "$shortcut_tmp/Cerebra.desktop"
+grep -Fxq 'Exec=/home/pib/.local/bin/pib-cerebra-launch' "$shortcut_tmp/Cerebra.desktop"
+grep -Fxq 'Icon=web-browser' "$shortcut_tmp/Cerebra.desktop"
+grep -Fxq 'Terminal=false' "$shortcut_tmp/Cerebra.desktop"
+if grep -q '^URL=' "$shortcut_tmp/Cerebra.desktop"; then exit 1; fi
 # Exercise the exact MIME registration code used by the image finalizer.
 temporary=$(mktemp -d)
-trap 'rm -rf -- "$temporary"' EXIT
+trap 'rm -rf -- "$temporary" "$shortcut_tmp"' EXIT
 sed -n "/<<'PY_MIME'/,/^PY_MIME$/p" "$finalize" | sed '1d;$d' >"$temporary/register.py"
 printf '%s\n' '[Default Applications]' 'text/plain=editor.desktop' \
   'x-scheme-handler/pib-cerebra=old.desktop' '[Added Associations]' 'text/plain=editor.desktop' >"$temporary/mimeapps.list"

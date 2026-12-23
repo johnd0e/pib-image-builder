@@ -81,8 +81,7 @@ PY
 )"
 install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/pib-eyes-animated.gif" \
   /home/pib/Desktop/pib-eyes-animated.gif
-# PCManFM prompts before launching application entries from the desktop.
-# A URI link delegates to the registered application handler without that prompt.
+# Keep the URI handler for other callers, and make the desktop shortcut executable.
 cat >/usr/share/applications/pib-cerebra.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -95,11 +94,12 @@ DESKTOP
 chmod 0644 /usr/share/applications/pib-cerebra.desktop
 cat >/home/pib/Desktop/Cerebra.desktop <<'DESKTOP'
 [Desktop Entry]
-Type=Link
+Type=Application
 Name=Cerebra
 Comment=Open Cerebra in a Chromium app window
-URL=pib-cerebra://open
+Exec=/home/pib/.local/bin/pib-cerebra-launch
 Icon=web-browser
+Terminal=false
 DESKTOP
 cat >/home/pib/Desktop/pib_data.html <<'HTML'
 <!doctype html>
@@ -174,9 +174,9 @@ LAUNCHER
 chown "pib:$pib_group" /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/bin/pib-cerebra-launch \
   /home/pib/.local/share/applications/x-www-browser.desktop
-chmod 0644 /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
+chmod 0644 /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop
-chmod 0755 /home/pib/.local/bin/pib-cerebra-launch
+chmod 0755 /home/pib/Desktop/Cerebra.desktop /home/pib/.local/bin/pib-cerebra-launch
 # PIMOD can create /home and the image user's home as root-only directories.
 # Make them searchable before installing the desktop configuration.
 chmod 0755 /home
