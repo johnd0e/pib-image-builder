@@ -4,9 +4,11 @@ set -euo pipefail
 finalize=recipe/pib-e2-finalize
 preflight=recipe/pib-e2-image-preflight
 grep -Fq 'chmod 0644 /home/pib/Desktop/Cerebra.desktop' "$finalize"
-grep -Fqx 'Exec=/home/pib/.local/lib/pib-cerebra/pib-cerebra-launcher.sh %u' "$finalize"
+grep -Fqx 'Exec=/usr/local/bin/pib-cerebra %u' "$finalize"
 grep -Fqx 'MimeType=x-scheme-handler/pib-cerebra;' "$finalize"
 grep -Fq 'x-scheme-handler/pib-cerebra=pib-cerebra.desktop' "$preflight"
+grep -Fq 'ln -sfn /usr/local/lib/pib-e2/pib-cerebra-launcher.sh /usr/local/bin/pib-cerebra' "$finalize"
+grep -Fq 'readlink "$uri_target"' "$preflight"
 grep -Fq 'Type=Link' "$preflight"
 grep -Fq 'URL=pib-cerebra://open' "$preflight"
 grep -Fqx 'Exec=/usr/local/bin/pib-e2-open-hardware-ids' "$finalize"

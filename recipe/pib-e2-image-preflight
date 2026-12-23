@@ -267,14 +267,16 @@ grep -q -- '--password-store=basic' "$rootfs/home/pib/.local/bin/pib-cerebra-lau
 grep -q -- '--start-maximized' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"
 shortcut="$rootfs/home/pib/Desktop/Cerebra.desktop"
 handler="$rootfs/home/pib/.local/share/applications/pib-cerebra.desktop"
-uri_launcher="$rootfs/home/pib/.local/lib/pib-cerebra/pib-cerebra-launcher.sh"
+uri_launcher="$rootfs/usr/local/lib/pib-e2/pib-cerebra-launcher.sh"
+uri_target="$rootfs/usr/local/bin/pib-cerebra"
 [[ -f "$shortcut" && ! -L "$shortcut" && "$(stat -c %a "$shortcut")" == 644 ]]
 grep -Fxq '[Desktop Entry]' "$shortcut"
 grep -Fxq 'Type=Link' "$shortcut"
 grep -Fxq 'URL=pib-cerebra://open' "$shortcut"
-[[ -f "$handler" && -x "$uri_launcher" ]]
+[[ -f "$handler" && -x "$uri_launcher" && -L "$uri_target" ]]
+[[ "$(readlink "$uri_target")" == /usr/local/lib/pib-e2/pib-cerebra-launcher.sh ]]
 grep -Fxq 'Type=Application' "$handler"
-grep -Fxq 'Exec=/home/pib/.local/lib/pib-cerebra/pib-cerebra-launcher.sh %u' "$handler"
+grep -Fxq 'Exec=/usr/local/bin/pib-cerebra %u' "$handler"
 grep -Fxq 'MimeType=x-scheme-handler/pib-cerebra;' "$handler"
 grep -Fq 'x-scheme-handler/pib-cerebra=pib-cerebra.desktop' "$rootfs/home/pib/.config/mimeapps.list"
 grep -Fq -- '--app="$url"' "$rootfs/home/pib/.local/bin/pib-cerebra-launch"

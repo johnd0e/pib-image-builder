@@ -83,12 +83,12 @@ install -o pib -g "$pib_group" -m 0644 "$backend/setup/setup_files/pib-eyes-anim
   /home/pib/Desktop/pib-eyes-animated.gif
 # PCManFM prompts for application entries even with mode 755. Use the
 # non-executable link and registered URI handler measured on the robot.
-install -d -o pib -g "$pib_group" -m 0755 /home/pib/.local/lib /home/pib/.local/lib/pib-cerebra
+install -d -m 0755 /usr/local/lib/pib-e2 /usr/local/bin
 cat >/home/pib/.local/share/applications/pib-cerebra.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Cerebra
-Exec=/home/pib/.local/lib/pib-cerebra/pib-cerebra-launcher.sh %u
+Exec=/usr/local/bin/pib-cerebra %u
 Icon=web-browser
 Terminal=false
 NoDisplay=true
@@ -174,7 +174,7 @@ exit 1
 LAUNCHER
 
 # Pinned to pib-backend b4b10db5, PR-2449. The desktop link uses this launcher.
-cat >/home/pib/.local/lib/pib-cerebra/pib-cerebra-launcher.sh <<'CEREBRA_URI_LAUNCHER'
+cat >/usr/local/lib/pib-e2/pib-cerebra-launcher.sh <<'CEREBRA_URI_LAUNCHER'
 #!/bin/bash
 #
 # Cerebra launcher behind the desktop shortcut and the pib-cerebra:// URL handler.
@@ -323,10 +323,12 @@ chown "pib:$pib_group" /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_d
   /home/pib/.local/share/applications/x-www-browser.desktop
 chmod 0644 /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop
-chown "pib:$pib_group" /home/pib/.local/share/applications/pib-cerebra.desktop \
-  /home/pib/.local/lib/pib-cerebra/pib-cerebra-launcher.sh
+chown "pib:$pib_group" /home/pib/.local/share/applications/pib-cerebra.desktop
+# Match the upstream handler target. The image carries the pinned launcher
+# separately because the selected backend release may predate PR-2449.
+ln -sfn /usr/local/lib/pib-e2/pib-cerebra-launcher.sh /usr/local/bin/pib-cerebra
 chmod 0644 /home/pib/Desktop/Cerebra.desktop
-chmod 0755 /home/pib/.local/bin/pib-cerebra-launch /home/pib/.local/lib/pib-cerebra/pib-cerebra-launcher.sh
+chmod 0755 /home/pib/.local/bin/pib-cerebra-launch /usr/local/lib/pib-e2/pib-cerebra-launcher.sh
 # PIMOD can create /home and the image user's home as root-only directories.
 # Make them searchable before installing the desktop configuration.
 chmod 0755 /home
