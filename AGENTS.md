@@ -29,3 +29,21 @@
 - Commit routine changes directly to `main` and push them after the applicable local checks pass. Use a short, descriptive commit message.
 - Create a pull request only when the user requests one or repository protection requires review. If direct push is rejected by a branch rule, report the rule and use the required review path.
 - Preserve unrelated work and never force-push. Check the remote tip before publishing and resolve concurrent changes without overwriting them.
+
+## One-off scripts
+
+- Put temporary, task-specific scripts in the ignored root directory .scratch/.
+- Put reusable tools in scripts/ and their checks in tests/. Review and move
+  a script out of .scratch/ before committing it if it becomes reusable.
+- Never store credentials or private keys in .scratch/ or the repository.
+
+## Existing working changes
+
+- When a repository has uncommitted changes, inspect the diff, staged files,
+  untracked files and relevant history before starting work. Explain the findings
+  to the user. Work in the existing checkout unless there is a concrete reason
+  to isolate work.
+- Identify the purpose and readiness of each change. Complete and validate work
+  within the authorized scope, then commit coherent, ready changes. Preserve
+  unrelated or unfinished work and report anything that remains.
+- Do not discard, overwrite or silently bypass existing changes.

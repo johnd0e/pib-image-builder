@@ -12,3 +12,4 @@ actions-runner/
 .service
 __pycache__/
 *.pyc
+/.scratch/
