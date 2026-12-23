@@ -64,7 +64,7 @@ case "$state" in
       exit 1
     fi
     ;;
-  RETRYABLE:LOCK_BUSY)
+  RETRYABLE:LOCK_BUSY|RETRYABLE:CAPACITY)
     start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds")"
     printf '%s\n' "$start_output"
     if grep -Fq "E2_CI_BUILD_STARTED run_id=$run_id " <<<"$start_output"; then
@@ -105,10 +105,10 @@ while :; do
       sudo -n "$runner" tail "$run_id"
       sleep 20
       ;;
-    RETRYABLE:LOCK_BUSY)
+    RETRYABLE:LOCK_BUSY|RETRYABLE:CAPACITY)
       : # No cancellation on observer exit.
       sudo -n "$runner" tail "$run_id" || true
-      echo "E2_CI_BUILD_RETRYABLE run_id=$run_id reason=lock-busy; rerun this workflow to retry the same prepared inputs." >&2
+      echo "E2_CI_BUILD_RETRYABLE run_id=$run_id reason=${state#RETRYABLE:}; rerun this workflow to retry the same prepared inputs." >&2
       exit 75
       ;;
     PASS)

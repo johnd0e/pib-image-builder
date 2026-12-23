@@ -210,6 +210,19 @@ retryable_file="$status_dir/$run_id.retryable"
 # This avoids persistent shells and makes an interrupted worker detectable.
 systemd_run_id="${run_id//./_}"
 systemd_unit="pib-e2-build-$systemd_run_id.service"
+# A seed capacity check runs before PIMOD creates an image. Only this
+# proven no-image failure may be retried with the same prepared inputs.
+capacity_retryable() {
+  local matrix="$logs_dir/matrix.status" work="/var/lib/pib-image-build/e2/work/$run_id"
+  local candidate="/var/lib/pib-image-build/e2/candidate/$run_id"
+  [[ -f "$matrix" && ! -L "$matrix" && "$(stat -c '%u:%a' "$matrix")" == 0:644 ]] || return 1
+  grep -Fxq "run_id=$run_id" "$matrix" && grep -qx 'result=FAIL' "$matrix" \
+    && grep -qx 'failed_stage=capacity_check_seed' "$matrix" && grep -qx 'exit_code=44' "$matrix" || return 1
+  [[ -d "$work" && ! -L "$work" && -d "$candidate" && ! -L "$candidate" ]] || return 1
+  [[ -z "$(find "$work" "$candidate" -mindepth 1 -print -quit)" ]] || return 1
+  ! compgen -G "$logs_dir/build-*.status" >/dev/null || return 1
+  [[ ! -e "$logs_dir/seed.status" && ! -L "$logs_dir/seed.status" ]]
+}
 readonly validator='/usr/local/sbin/pib-e2-validate-build-lock'
 [[ -d "$run_dir" && ! -L "$run_dir" ]] || die "prepared run directory is missing or unsafe: $run_dir"
 [[ -f "$lock_file" && ! -L "$lock_file" ]] || die "prepared run lock is missing: $lock_file"
@@ -259,6 +272,12 @@ case "$action" in
         || die "worker unit is active without this run's start marker: $systemd_unit"
       printf 'E2_CI_BUILD_ALREADY_ACTIVE run_id=%s unit=%s\n' "$run_id" "$systemd_unit"
       exit 0
+    fi
+    if [[ -f "$status_file" && ! -L "$status_file" && "$(cat "$status_file")" == 44 ]] \
+      && [[ -f "$started_file" && ! -L "$started_file" && "$(cat "$started_file")" == "$run_id" ]] \
+      && capacity_retryable; then
+      rm -f -- "$status_file" "$started_file"
+      printf 'E2_CI_BUILD_RETRY_PREVIOUS run_id=%s reason=capacity\n' "$run_id"
     fi
     if [[ -s "$retryable_file" ]]; then
       [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'
@@ -312,6 +331,10 @@ case "$action" in
       rc="$(head -n 1 "$status_file")"
       [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
       worker_finished=true
+      if [[ "$rc" == 44 ]]; then
+        if systemctl is-active --quiet "$systemd_unit"; then echo RUNNING; exit 0; fi
+        if capacity_retryable; then echo 'RETRYABLE:CAPACITY'; exit 0; fi
+      fi
       if [[ "$rc" != 0 ]]; then echo "FAIL:$rc"; exit 0; fi
     elif [[ -s "$retryable_file" ]]; then
       [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'

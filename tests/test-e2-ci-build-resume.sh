@@ -143,6 +143,14 @@ fi
 grep -Fq 'E2_CI_BUILD_RETRYABLE' "$temporary/retryable-lock.log"
 [[ ! -s "$PIB_E2_TEST_CANCELS" ]] || { echo 'A retryable no-write worker was incorrectly cancelled.' >&2; exit 1; }
 
+# A capacity refusal before image creation can retry the same prepared run.
+rm -f "$PIB_E2_TEST_STARTS" "$PIB_E2_TEST_POLLS"
+printf RETRYABLE:CAPACITY >"$PIB_E2_TEST_STATE"
+export PIB_E2_TEST_MODE=retryable-once
+output="$(bash "$build_helper" "$run_id" "$variant")"
+grep -Fq "E2_CI_BUILD_VERIFIED run_id=$run_id variants=$variant" <<<"$output"
+[[ "$(wc -l <"$PIB_E2_TEST_STARTS" | tr -d ' ')" == 1 ]] || { echo 'Capacity retry did not start exactly once.' >&2; exit 1; }
+
 # A completed failure remains visible and is never silently restarted.
 printf FAIL:1 >"$PIB_E2_TEST_STATE"
 rm -f "$PIB_E2_TEST_STARTS"

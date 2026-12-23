@@ -149,5 +149,25 @@ for expected_rc in 0 7 75; do
   )
 done
 
+# Exercise the read-only capacity classification against an isolated tree.
+fixture="$(mktemp -d)"
+trap 'rm -rf -- "$fixture"' EXIT
+run_id=20261223T094115Z-v0.7.24-288722
+logs_dir="$fixture/logs/$run_id"
+mkdir -p "$logs_dir" "$fixture/work/$run_id" "$fixture/candidate/$run_id" "$fixture/bin"
+printf '#!/bin/sh\necho 0:644\n' >"$fixture/bin/stat"
+chmod +x "$fixture/bin/stat"
+sed -n '/^capacity_retryable() {/,/^}/p' "$wrapper" \
+  | sed "s|/var/lib/pib-image-build/e2|$fixture|g" >"$fixture/classifier"
+source "$fixture/classifier"
+export PATH="$fixture/bin:$PATH"
+printf 'result=FAIL\nrun_id=%s\nfailed_stage=capacity_check_seed\nexit_code=44\n' "$run_id" >"$logs_dir/matrix.status"
+capacity_retryable
+touch "$fixture/work/$run_id/partial.raw.img"
+if capacity_retryable; then echo 'Capacity retry accepted a partial image.' >&2; exit 1; fi
+rm -- "$fixture/work/$run_id/partial.raw.img"
+printf 'result=FAIL\nrun_id=%s\nfailed_stage=pimod_build\nexit_code=44\n' "$run_id" >"$logs_dir/matrix.status"
+if capacity_retryable; then echo 'Capacity retry accepted a different failure.' >&2; exit 1; fi
+
 echo 'E2 CI privilege wrapper checks passed.'
 
