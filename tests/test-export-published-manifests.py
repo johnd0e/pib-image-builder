@@ -66,7 +66,7 @@ class ExportTests(unittest.TestCase):
         second = "20261222T011054Z-v0.7.24-167302"
         self.add_run(second)
         state = json.loads(imager.STATE_FILE.read_text())
-        state["releases"][second]["os_list"]["os_list"][0]["devices"] = ["pi5-64bit"]
+        state["releases"][second]["os_list"]["os_list"][0]["devices"] = ["pi4-64bit"]
         imager.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
         image = self.root / "candidate" / second / "pib.img.zst"
         manifest = Path(str(image) + ".manifest.json")

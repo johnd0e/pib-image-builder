@@ -76,7 +76,10 @@ def export(version, variants, run_ids, output):
             for key, value in (("extract_sha256", raw_sha), ("extract_size_bytes", raw_size)):
                 if key in artifact:
                     require(artifact[key] == value, "extracted image identity mismatch")
-            require(entry.get("devices") == [device] and entry.get("architecture") == "armv8" and
+            # Older publication indexes label PIB 4 Edu as Pi 4. Its board is Pi 5.
+            published_devices = entry.get("devices")
+            allowed_devices = [[device]] + ([["pi4-64bit"]] if variant == "pib4edu" else [])
+            require(published_devices in allowed_devices and entry.get("architecture") == "armv8" and
                     entry.get("init_format") == "cloudinit-rpi", "device metadata mismatch")
             item = {
                 "name": f"PIB — {model} — {version}",
