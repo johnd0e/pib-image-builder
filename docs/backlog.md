@@ -287,3 +287,15 @@ Acceptance criteria
 - Assess which procedures belong in skills and which guidance should remain in
   documentation, including how to avoid duplication.
 - Record the recommended changes for review before restructuring.
+
+## Simplify redundant builder names
+
+Review the use of `e2` in recipe, script, workflow and configuration names.
+The repository currently has one primary build workflow, so the prefix or
+suffix may add no useful distinction. Also audit other naming suffixes for
+values that are constant across all uses.
+
+Remove redundant names where they carry no meaning. Keep names that distinguish
+real variants or roles. Check references, installed helper paths and existing
+worker compatibility before renaming, and update documentation and tests with
+the implementation.
