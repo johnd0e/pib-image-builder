@@ -80,7 +80,8 @@ Acceptance criteria for the assessment
   deployment-specific operations.
 - Propose common script interfaces, execution modes and ownership of configuration.
 - Describe staged migration and validation for both paths, including offline
-  first boot, and record a first pilot with measurable benefits.
+  first boot and physical acceptance boundaries. Record a first pilot with
+  measurable benefits.
 
 ## Parameterize image publication and the manifest download URL
 
@@ -93,6 +94,7 @@ outside the repository and logs.
 Acceptance criteria
 
 - Define publisher inputs, URL output and failure behavior.
+- Preserve the current worker-hosted workflow as an example publisher.
 - Allow selecting a production publisher without changing image construction
   or manifest generation.
 - Failed uploads or invalid URLs prevent manifest publication.
@@ -131,8 +133,9 @@ contention, while accounting for GitHub Actions job limits.
 
 Run recipe synchronization after the previous operation finishes and before
 freshness checks and preparation. Preserve the existing lock order. Keep waiting
-visible and cancellable. Handle worker failure and abandoned operations without
-starting duplicate builds or modifying active inputs.
+visible and cancellable, and report interrupted waits clearly. Handle worker
+failure and abandoned operations without starting duplicate builds or modifying
+active inputs.
 
 This is a prerequisite for automatic recipe synchronization and for validating
 the privilege-separation migration. Coordinate tests with the cache, concurrency
