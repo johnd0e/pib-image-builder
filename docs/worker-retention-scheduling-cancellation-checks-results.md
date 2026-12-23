@@ -1,0 +1,40 @@
+# Worker retention, scheduling and cancellation check results
+
+## Scope
+
+Read-only observations on the dedicated ARM64 builder at 2026-12-23 23:09–23:10 UTC. The pinned SSH connection verified host `pib`, `aarch64`, root `/dev/nvme0n1p2` (ext4), PARTUUID `33b0dc54-02`. Source checkout `15c9da5`. No production cache, build or runner was modified. A separate, nonprivileged temporary fixture on the same filesystem was created and removed as described below.
+
+## Storage and retention
+
+`findmnt -T`, `df -B1` and the selected path settings in `/etc/pib-image-builder/host.json` showed stage, cache and data all on the root ext4 filesystem. Available space was 250452578304 bytes. Configured retention was 30 days, 20 GiB maximum cache, 110 GiB free-space target and 7 days for partials. These are configuration values, not proof of automatic cleanup under pressure.
+
+A bounded `stat` / `find -xdev -mindepth 1 -maxdepth 1` sample showed cache objects and retained run directories on device 66306. Sampling was limited to 25 entries per directory; it cannot establish complete cache size or last use. No production prune or preview was run.
+
+The cache program on the worker matched checkout SHA-256 `e83ec239debdb32aa8e24dc5e60e576e8415335cf5ead3a59a8b7b11ccdc0799`. A unique directory under the build user's home on the verified filesystem held two independent 64 MiB random-data fixtures. Each used the actual cache CLI with a fixture-only root:
+
+```bash
+python3 "$tool" --root "$fixture/cache" put "$digest" "$source" --size 67108864
+python3 "$tool" --root "$fixture/cache" prune --max-size-bytes 0
+python3 "$tool" --root "$fixture/cache" prune --max-size-bytes 0 --apply
+```
+
+The source was unlinked before pruning. In the shared case a retained hard link was created first. File and directory identity, `df -B1`, preview output and retained digest were checked.
+
+| Case | Estimated reclaim | Observed free-space delta | Result |
+| --- | ---: | ---: | --- |
+| Unshared, one link | 67112960 B | 67117056 B | Cache object removed |
+| Shared, two links | 0 B | 4096 B | Retained link and digest intact |
+
+Preview left the object intact in both cases. Free-space counters describe the whole filesystem and may include unrelated metadata or activity. The shared payload remained allocated. The temporary directory was removed with an ownership and containment guard; the command exited 0.
+
+## Scheduling and cancellation
+
+Read-only `gh run list -R johnd0e/pib-image-builder -w pib-image-builder.yml --limit 30` and `gh api repos/johnd0e/pib-image-builder/actions/runs/ID/jobs?per_page=100` supplied the latest attempts' job timestamps. Of 30 runs, none had a cancelled conclusion. The 60 prepare/build job intervals showed no cross-run overlap of prepare and build on the same named runner. This does not prove that worker phases never overlap or that queue fairness is guaranteed.
+
+For run 51406746719, attempt 1, preparation took 325 s, build 1357 s and the job-to-job gap was 2 s. Runs 50942048813 and 50942040331 had gaps of 1218 s and 313 s respectively. Job gaps can include scheduling and dependency delays. Historical worker locks and resource peaks were not measured.
+
+The live `systemctl list-units` snapshot showed two active runner services and no matching preparation/build unit. `lslocks -o COMMAND,PID,TYPE,MODE,PATH --notruncate` showed no stage/build lock at that instant. No cancellation was issued. A snapshot cannot establish behavior during active work.
+
+## Remaining checks
+
+Use a separately authorized disposable runner and lab repository for queued/running cancellation, interleaved jobs, worker shutdown, lock release, retries and memory peaks. Compare actual queue policies on the same workload. Verify retention under real pressure and active/partial entries in an isolated filesystem. The small fixture establishes only the tested unshared and hard-linked object behavior.
