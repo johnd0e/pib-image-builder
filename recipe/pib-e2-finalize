@@ -173,8 +173,27 @@ logger -t pib-cerebra-launch 'Cerebra did not become ready within 15 minutes.'
 exit 1
 LAUNCHER
 
-# Pinned to pib-backend b4b10db5, PR-2449. The desktop link uses this launcher.
-cat >/usr/local/lib/pib-e2/pib-cerebra-launcher.sh <<'CEREBRA_URI_LAUNCHER'
+# A shallow backend checkout may predate PR-2449. Detect the implementation
+# in the selected source rather than relying on commit ancestry.
+select_cerebra_launcher() {
+  local source="$1/setup/pib-cerebra-launcher.sh" installer="$1/setup/setup-pib.sh"
+  if [[ -f "$source" && -f "$installer" ]] &&
+    grep -Eq '^function install_cerebra_desktop_shortcut\(\) *\{' "$installer" &&
+    grep -Eq '^[[:space:]]*run_step .* install_cerebra_desktop_shortcut([[:space:]]|$)' "$installer"; then
+    bash -n "$source" || return 1
+    printf '%s\n' "$source"
+  else
+    printf '%s\n' fallback
+  fi
+}
+
+cerebra_source=$(select_cerebra_launcher "$backend")
+if [[ "$cerebra_source" != fallback ]]; then
+  install -m 0755 "$cerebra_source" /usr/local/lib/pib-e2/pib-cerebra-launcher.sh
+  echo 'CEREBRA_LAUNCHER_SOURCE=backend'
+else
+  echo 'CEREBRA_LAUNCHER_SOURCE=fallback'
+  cat >/usr/local/lib/pib-e2/pib-cerebra-launcher.sh <<'CEREBRA_URI_LAUNCHER'
 #!/bin/bash
 #
 # Cerebra launcher behind the desktop shortcut and the pib-cerebra:// URL handler.
@@ -318,14 +337,14 @@ fi
 
 start_browser "$URL"
 CEREBRA_URI_LAUNCHER
+fi
 chown "pib:$pib_group" /home/pib/Desktop/Cerebra.desktop /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/bin/pib-cerebra-launch \
   /home/pib/.local/share/applications/x-www-browser.desktop
 chmod 0644 /home/pib/Desktop/pib_data.html \
   /home/pib/Desktop/pib-eyes-animated.gif /home/pib/.local/share/applications/x-www-browser.desktop
 chown "pib:$pib_group" /home/pib/.local/share/applications/pib-cerebra.desktop
-# Match the upstream handler target. The image carries the pinned launcher
-# separately because the selected backend release may predate PR-2449.
+# Keep the handler target stable for both the backend launcher and the fallback.
 ln -sfn /usr/local/lib/pib-e2/pib-cerebra-launcher.sh /usr/local/bin/pib-cerebra
 chmod 0644 /home/pib/Desktop/Cerebra.desktop
 chmod 0755 /home/pib/.local/bin/pib-cerebra-launch /usr/local/lib/pib-e2/pib-cerebra-launcher.sh

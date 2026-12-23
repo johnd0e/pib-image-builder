@@ -26,6 +26,23 @@ sed -n "/<<'CEREBRA_URI_LAUNCHER'/,/^CEREBRA_URI_LAUNCHER$/p" "$finalize" |
 bash -n "$shortcut_tmp/uri-launcher.sh"
 # The copied launcher is pinned to the tested upstream implementation.
 [[ "$(sha256sum "$shortcut_tmp/uri-launcher.sh" | cut -d' ' -f1)" == 675ec38b059aefdf21772750ffc8f131718371b318da5044a137aa25fac37c88 ]]
+# Exercise selection against old, complete, partial and malformed backend sources.
+sed -n '/^select_cerebra_launcher() {/,/^}/p' "$finalize" >"$shortcut_tmp/select.sh"
+source "$shortcut_tmp/select.sh"
+fake_backend="$shortcut_tmp/backend"
+mkdir -p "$fake_backend/setup"
+[[ "$(select_cerebra_launcher "$fake_backend")" == fallback ]]
+printf '%s\n' '#!/bin/bash' 'exit 0' >"$fake_backend/setup/pib-cerebra-launcher.sh"
+printf '%s\n' 'function install_cerebra_desktop_shortcut() {' '  : ' '}' >"$fake_backend/setup/setup-pib.sh"
+[[ "$(select_cerebra_launcher "$fake_backend")" == fallback ]]
+printf '%s\n' 'run_step "Install Cerebra desktop shortcut" install_cerebra_desktop_shortcut || true' >>"$fake_backend/setup/setup-pib.sh"
+[[ "$(select_cerebra_launcher "$fake_backend")" == "$fake_backend/setup/pib-cerebra-launcher.sh" ]]
+printf '%s\n' 'if then' >"$fake_backend/setup/pib-cerebra-launcher.sh"
+if select_cerebra_launcher "$fake_backend" 2>/dev/null; then
+  echo 'A malformed upstream launcher must fail selection.' >&2
+  exit 1
+fi
+
 # Exercise the exact MIME registration code used by the image finalizer.
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary" "$shortcut_tmp"' EXIT
