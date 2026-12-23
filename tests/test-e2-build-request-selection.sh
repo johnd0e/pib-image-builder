@@ -9,7 +9,7 @@ prepare="$repo_root/scripts/prepare-run.sh"
 release_output="$(bash "$resolver" release v1.2.3 '' '' '' '')"
 grep -qx 'run_id=' <<<"$release_output"
 grep -qx 'version=v1.2.3' <<<"$release_output"
-grep -qx 'variant=pib5edu' <<<"$release_output"
+grep -Fxq 'variant=pib4edu,pib5edu' <<<"$release_output"
 grep -qx 'prepare=true' <<<"$release_output"
 grep -qx 'release=true' <<<"$release_output"
 
@@ -48,6 +48,8 @@ check_rejected workflow_dispatch '' '' '' pib5edu ''
 check_rejected workflow_dispatch '' "$manual_run" v2.4.0 pib5advanced ''
 check_rejected workflow_dispatch '' '' v2.4 pib5edu ''
 check_rejected workflow_dispatch '' '' v2.4.0 unknown ''
+check_rejected workflow_dispatch '' '' v2.4.0 pib4edu,pib4edu ''
+check_rejected workflow_dispatch '' '' v2.4.0 pib4edu,unknown ''
 check_rejected workflow_dispatch '' "$manual_run" '' pib5edu "$manual_run"
 check_rejected workflow_dispatch '' '' v2.4.0 pib5edu "$manual_run"
 

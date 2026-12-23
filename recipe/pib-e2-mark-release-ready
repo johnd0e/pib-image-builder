@@ -26,8 +26,8 @@ if lock.get("release_match") != "same_tag_in_both_repositories" or any(
     sources.get(name, {}).get("tag") != version for name in ("pib-backend", "cerebra")
 ):
     raise SystemExit("run backend and Cerebra tags must match the stable software version")
-if "pib5edu" not in lock.get("variants", []):
-    raise SystemExit("release-ready runs must contain the automatic pib5edu release image")
+if not {"pib4edu", "pib5edu"}.issubset(lock.get("variants", [])):
+    raise SystemExit("automatic release runs require both pib4edu and pib5edu")
 print(version)
 PY
 )"

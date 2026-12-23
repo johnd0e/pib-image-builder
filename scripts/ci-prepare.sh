@@ -4,8 +4,10 @@ set -Eeuo pipefail
 id=$1 version=$2 variant=$3
 min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
 [[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || { echo 'Invalid minimum free GiB.' >&2; exit 2; }
-case "$variant" in all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) exit 2 ;; esac
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+if [[ "$variant" != all ]]; then
+  bash "$script_dir/../recipe/pib-e2-select-variants" --variant "$variant" >/dev/null
+fi
 stage_root="${PIB_E2_STAGE_ROOT:-$(python3 "$script_dir/host-settings.py" get stage_root)}"
 directory="$stage_root/ci-prepare"
 log="$directory/$id.log"

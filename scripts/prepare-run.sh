@@ -4,12 +4,12 @@ set -Eeuo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/prepare-run.sh prepare --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
-  scripts/prepare-run.sh prepare --ci --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
+  scripts/prepare-run.sh prepare --version vX.Y.Z [--variant NAME[,NAME...] | --all] [--direct-llm]
+  scripts/prepare-run.sh prepare --ci --version vX.Y.Z [--variant NAME[,NAME...] | --all] [--direct-llm]
   scripts/prepare-run.sh resume RUN_ID
   scripts/prepare-run.sh fork RUN_ID
   scripts/prepare-run.sh fork --ci RUN_ID
-  scripts/prepare-run.sh build RUN_ID [--variant NAME | --all]
+  scripts/prepare-run.sh build RUN_ID [--variant NAME[,NAME...] | --all]
 
 Run as the `pib` account from a checkout of this repository on the prepared
 ARM64 PIB build host. The checked-out recipe is staged atomically before the
@@ -65,7 +65,7 @@ case "$operation" in
       esac
     done
     [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'supply an explicit release version with --version'
-    [[ ${#variant_args[@]} -gt 0 ]] || variant_args=(--variant pib5edu)
+    [[ ${#variant_args[@]} -gt 0 ]] || variant_args=(--variant pib4edu,pib5edu)
     ;;
   resume)
     (($# == 1)) || { usage >&2; die "$operation requires exactly one RUN_ID"; }
@@ -83,7 +83,7 @@ case "$operation" in
     run_id=$1; shift
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || die 'malformed RUN_ID'
     case "$#" in
-      0) build_args=(--variant pib5edu) ;;
+      0) build_args=(--all) ;;
       1) [[ "$1" == --all ]] || die 'expected --all or --variant NAME'; build_args=(--all) ;;
       2) [[ "$1" == --variant ]] || die 'expected --variant NAME'; build_args=(--variant "$2") ;;
       *) usage >&2; die 'too many build arguments' ;;

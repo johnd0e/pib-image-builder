@@ -38,8 +38,8 @@ grep -Fq 'timeout-minutes: 360' "$workflow"
 grep -Fq '  push:' "$workflow"
 grep -Fq "    tags: ['v*']" "$workflow"
 grep -Fq "github.event.deleted == false" "$workflow"
-grep -Fq 'variant=pib5edu' "$repo_root/scripts/resolve-build-request.sh"
-grep -Fq 'default: pib5edu' "$workflow"
+grep -Fq 'variant=pib4edu,pib5edu' "$repo_root/scripts/resolve-build-request.sh"
+grep -Fq 'default: pib4edu,pib5edu' "$workflow"
 grep -Fq 'bash scripts/check-build-host.sh' "$workflow"
 grep -Fq "if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch" "$inspect_workflow"
 grep -Fq 'group: pib-e2-image-builder-${{ github.run_id }}' "$workflow"
@@ -105,6 +105,17 @@ grep -Fqx 'variant=pib5edu' "$calls"
 grep -Fqx 'publish_manifest=false' "$calls"
 grep -Fqx 'version=v0.7.19' "$calls"
 
+: >"$calls"
+"$script" --version v0.7.19 >/dev/null
+grep -Fqx 'variant=pib4edu,pib5edu' "$calls"
+: >"$calls"
+"$script" --version v0.7.19 --variants pib4edu,pib5advanced >/dev/null
+grep -Fqx 'variant=pib4edu,pib5advanced' "$calls"
+: >"$calls"
+if "$script" --version v0.7.19 --variants pib4edu,pib4edu >/dev/null 2>&1; then
+  echo 'expected duplicate variants to fail' >&2; exit 1
+fi
+[[ ! -s "$calls" ]]
 : >"$calls"
 source_run_id='20260101T000000Z-v0.7.19-10001'
 "$script" --fork-run-id "$source_run_id" --variant all --publish-manifest >/dev/null

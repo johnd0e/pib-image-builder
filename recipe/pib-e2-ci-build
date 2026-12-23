@@ -13,10 +13,9 @@ else
   run_id=$run_selector
   [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
 fi
-case "$2" in
-  all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;;
-  *) exit 2 ;;
-esac
+if [[ "$2" != all ]]; then
+  bash "$(dirname -- "$0")/pib-e2-select-variants" --variant "$2" >/dev/null
+fi
 [[ "$(id -un)" == pib && "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]]
 run_root="${PIB_E2_RUNS_ROOT:-/home/pib/e2-stage/runs}"
 logs_root="${PIB_E2_LOGS_ROOT:-/var/lib/pib-image-build/e2/logs}"
@@ -139,7 +138,7 @@ print(*json.load(open(sys.argv[1], encoding="utf-8"))["variants"], sep="\n")
 PY
 )
 else
-  variants=("$2")
+  IFS=, read -r -a variants <<<"$2"
 fi
 for variant in "${variants[@]}"; do
   status="$logs/build-$variant.status"

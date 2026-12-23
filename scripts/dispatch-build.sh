@@ -9,7 +9,8 @@ Usage:
   scripts/dispatch-build.sh --fork-run-id RUN_ID [OPTIONS]
 
 Options:
-  --variant NAME       Image variant or all (default: pib5edu)
+  --variants NAMES     Comma-separated variants or all (default: pib4edu,pib5edu)
+  --variant NAMES      Alias for --variants
   --repo OWNER/REPO    GitHub repository (default: detected from this checkout)
   --min-free-gib N     Minimum free GiB before preparation (default: 100)
   --publish-manifest   Upload the generated manifest to an existing matching
@@ -28,7 +29,7 @@ EOF
 
 die() { printf 'dispatch-build: %s\n' "$*" >&2; exit 2; }
 
-variant='pib5edu'
+variant='pib4edu,pib5edu'
 repo=''
 run_id=''
 fork_run_id=''
@@ -40,7 +41,7 @@ cleanup_run_ids_csv=''
 
 while (($#)); do
   case "$1" in
-    --variant) (($# >= 2)) || die '--variant requires a value'; variant=$2; shift 2 ;;
+    --variant|--variants) (($# >= 2)) || die '--variant requires a value'; variant=$2; shift 2 ;;
     --repo) (($# >= 2)) || die '--repo requires OWNER/REPO'; repo=$2; shift 2 ;;
     --run-id) (($# >= 2)) || die '--run-id requires a value'; run_id=$2; shift 2 ;;
     --fork-run-id) (($# >= 2)) || die '--fork-run-id requires a value'; fork_run_id=$2; shift 2 ;;
@@ -55,7 +56,7 @@ while (($#)); do
 done
 
 [[ "$replace_manifest" != true || "$publish_manifest" == true ]] || die "--replace-manifest requires --publish-manifest"
-[[ "$variant" =~ ^(all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum)$ ]] || die "unsupported variant: $variant"
+
 source_count=0
 [[ -z "$run_id" ]] || ((source_count+=1))
 [[ -z "$fork_run_id" ]] || ((source_count+=1))
@@ -81,6 +82,9 @@ fi
 command -v gh >/dev/null 2>&1 || die 'GitHub CLI (gh) is required'
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd -- "$repo_root"
+if [[ "$variant" != all ]]; then
+  bash recipe/pib-e2-select-variants --variant "$variant" >/dev/null
+fi
 
 if [[ -z "$repo" ]]; then
   repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || die 'could not detect the GitHub repository from this checkout'

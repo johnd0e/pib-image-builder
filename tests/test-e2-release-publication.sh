@@ -49,6 +49,7 @@ fi
 grep -Fq 'actions/upload-artifact@v4' "$temporary/build"
 grep -Fq 'contents: write' "$temporary/publish"
 grep -Fq 'actions/download-artifact@v4' "$temporary/publish"
+grep -Fq 'recipe/pib-e2-select-variants' "$temporary/publish"
 grep -Fq 'secrets.PIB_RELEASE_TOKEN || github.token' "$temporary/publish"
 grep -Fq 'runs-on: ubuntu-latest' "$temporary/publish"
 echo 'Release publication separation checks passed.'

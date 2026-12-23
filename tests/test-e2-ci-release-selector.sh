@@ -44,13 +44,13 @@ recovered_actual="$(bash "$recipe_dir/../scripts/resolve-release-recovery.sh" v0
 printf '%s\n' "$run_id" >"$releases/v0.7.20.run"
 printf '%s\n' "$run_id" >"$releases/v0.7.20.prepared.run"
 
-# Release tags automatically build only pib5edu, so a valid release-ready run may contain that one variant.
+# Automatic release runs must contain both education variants.
 python3 - "$run_dir/build-lock.json" <<'PY'
 import json, sys
 from pathlib import Path
 path = Path(sys.argv[1])
 lock = json.loads(path.read_text(encoding="utf-8"))
-lock["variants"] = ["pib5edu"]
+lock["variants"] = ["pib4edu", "pib5edu"]
 path.write_text(json.dumps(lock), encoding="utf-8")
 PY
 (cd "$run_dir" && sha256sum build-lock.json > build-lock.json.sha256)
@@ -61,16 +61,16 @@ import json, sys
 from pathlib import Path
 path = Path(sys.argv[1])
 lock = json.loads(path.read_text(encoding="utf-8"))
-lock["variants"] = ["pib5advanced"]
+lock["variants"] = ["pib5edu"]
 path.write_text(json.dumps(lock), encoding="utf-8")
 PY
 (cd "$run_dir" && sha256sum build-lock.json > build-lock.json.sha256)
 if bash "$recipe_dir/pib-e2-resolve-release-run" v0.7.20 "$releases" "$runs" >/dev/null 2>&1; then
-  echo 'Release tag without pib5edu was accepted.' >&2
+  echo 'Release tag without both education variants was accepted.' >&2
   exit 1
 fi
 if bash "$recipe_dir/pib-e2-resolve-release-prepared-run" v0.7.20 "$releases" "$runs" >/dev/null 2>&1; then
-  echo 'Prepared release marker without pib5edu was accepted.' >&2
+  echo 'Prepared release marker without both education variants was accepted.' >&2
   exit 1
 fi
 

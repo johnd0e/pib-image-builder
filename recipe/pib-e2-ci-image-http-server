@@ -46,8 +46,18 @@ def private_lan_ip() -> str:
 def selected_images(run_id: str, selection: str) -> dict[str, Path]:
     if not RUN_ID_RE.fullmatch(run_id):
         fail("run ID is not a valid immutable E2 run ID")
-    variants = sorted(VARIANTS) if selection == "all" else [selection]
-    if any(variant not in VARIANTS for variant in variants):
+    if selection == "all":
+        runs = Path(os.environ.get("PIB_E2_RUNS_ROOT", "/home/pib/e2-stage/runs"))
+        try:
+            lock = json.loads((runs / run_id / "build-lock.json").read_text(encoding="utf-8"))
+            if lock.get("run_id") != run_id or lock.get("state") != "prepared":
+                fail("build lock is not prepared for this run")
+            variants = lock["variants"]
+        except (OSError, KeyError, ValueError) as error:
+            fail(f"cannot read prepared variants: {error}")
+    else:
+        variants = selection.split(",")
+    if not isinstance(variants, list) or not variants or any(not isinstance(variant, str) or variant not in VARIANTS for variant in variants) or len(set(variants)) != len(variants):
         fail("unknown hardware variant")
     logs = Path(os.environ.get("PIB_E2_LOGS_ROOT", "/var/lib/pib-image-build/e2/logs")) / run_id
     candidates = Path(os.environ.get("PIB_E2_CANDIDATE_ROOT", "/var/lib/pib-image-build/e2/candidate")) / run_id
@@ -122,7 +132,7 @@ def make_os_list(run_id: str, images: dict[str, Path], base_url: str, raw_identi
     items = []
     device_names = {
         "pib4advanced": "Raspberry Pi 4 Advanced",
-        "pib4edu": "Raspberry Pi 4 Edu",
+        "pib4edu": "PIB 4 Edu",
         "pib5advanced": "Raspberry Pi 5 Advanced",
         "pib5edu": "Raspberry Pi 5 Edu",
         "pib5museum": "Raspberry Pi 5 Museum",
@@ -135,7 +145,7 @@ def make_os_list(run_id: str, images: dict[str, Path], base_url: str, raw_identi
             date = datetime.fromisoformat(provenance["completed_at"].replace("Z", "+00:00")).date().isoformat()
         except (ValueError, KeyError) as error:
             fail(f"build provenance has no valid completion date for {variant}: {error}")
-        devices = ["pi4-64bit"] if variant.startswith("pib4") else ["pi5-64bit"]
+        devices = ["pi4-64bit"] if variant == "pib4advanced" else ["pi5-64bit"]
         url_root = f"{base_url}/v/{run_id}"
         profile_name = "Smart Chats" if provenance.get("smart_chats") == "enabled" else "Direct LLM"
         device_name = device_names.get(variant, variant)
@@ -357,7 +367,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     publish_parser = sub.add_parser("publish")
     publish_parser.add_argument("run_id")
-    publish_parser.add_argument("variant", choices=["all", *sorted(VARIANTS)])
+    publish_parser.add_argument("variant", help="Comma-separated variants or all")
     sub.add_parser("serve")
     args = parser.parse_args()
     if args.command == "publish":

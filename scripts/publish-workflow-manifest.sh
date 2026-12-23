@@ -15,6 +15,10 @@ tag="${tag%-*}"
 case "$PIB_VARIANT" in
   all) prefixes=(pib-multi pib4advanced pib4edu pib5advanced pib5edu pib5museum) ;;
   pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) prefixes=("$PIB_VARIANT") ;;
+  *,*)
+    repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+    bash "$repo_root/recipe/pib-e2-select-variants" --variant "$PIB_VARIANT" >/dev/null
+    prefixes=(pib-multi) ;;
   *) echo 'Invalid image variant.' >&2; exit 1 ;;
 esac
 manifests=()

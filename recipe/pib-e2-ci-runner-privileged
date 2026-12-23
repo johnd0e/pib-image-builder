@@ -7,12 +7,25 @@ usage() {
 }
 die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
 
+valid_selection() {
+  local value=$1 item
+  local -a items
+  local -A seen=()
+  [[ "$value" == all ]] && return 0
+  [[ "$value" =~ ^[a-z0-9,]+$ && "$value" != ,* && "$value" != *, && "$value" != *,,* ]] || return 1
+  IFS=, read -r -a items <<<"$value"
+  for item in "${items[@]}"; do
+    case "$item" in pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) return 1 ;; esac
+    [[ -z "${seen[$item]:-}" ]] || return 1
+    seen[$item]=1
+  done
+}
 action=${1:-}
 case "$action" in
   prepare-start)
     [[ $# == 4 && $2 =~ ^[0-9]+$ && $3 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || usage
     prepare_id=$2 prepare_version=$3 prepare_variant=$4
-    case "$prepare_variant" in all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) usage ;; esac
+    valid_selection "$prepare_variant" || usage
     ;;
   start)
     [[ $# == 3 || $# == 4 ]] || usage
@@ -22,11 +35,8 @@ case "$action" in
     [[ "$runtime_limit_seconds" =~ ^[0-9]+$ ]] \
       && (( runtime_limit_seconds > 0 && runtime_limit_seconds <= 21600 )) || usage
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
-    case "$selection_name" in
-      all) selection=(--all) ;;
-      pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) selection=(--variant "$selection_name") ;;
-      *) usage ;;
-    esac
+    valid_selection "$selection_name" || usage
+    if [[ "$selection_name" == all ]]; then selection=(--all); else selection=(--variant "$selection_name"); fi
     ;;
   status|tail|cancel|verify-prepared)
     [[ $# == 2 || $# == 3 ]] || usage
@@ -34,11 +44,8 @@ case "$action" in
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
     if [[ "$action" == status ]]; then
       selection_name=${3:-all}
-      case "$selection_name" in
-        all) selection=(--all) ;;
-        pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) selection=(--variant "$selection_name") ;;
-        *) usage ;;
-      esac
+      valid_selection "$selection_name" || usage
+      if [[ "$selection_name" == all ]]; then selection=(--all); else selection=(--variant "$selection_name"); fi
     fi
     ;;
   repair-publication)
@@ -245,10 +252,8 @@ if lock.get("schema_version") != 1 or lock.get("state") != "prepared":
     raise SystemExit("runner requires a prepared schema-1 run")
 if lock.get("run_id") != run_id:
     raise SystemExit("build-lock run ID does not match the requested run")
-if action == "start" and selected != "all" and selected not in lock.get("variants", []):
-    raise SystemExit("requested variant is not present in the prepared run")
-if action == "status" and selected != "all" and selected not in lock.get("variants", []):
-    raise SystemExit("requested variant is not present in the prepared run")
+if action in ("start", "status") and selected != "all" and not set(selected.split(",")).issubset(lock.get("variants", [])):
+    raise SystemExit("requested variants are not present in the prepared run")
 PY
 if [[ "$action" == start ]]; then
   # Hash all multi-gigabyte inputs once at launch. Status polling must stay cheap.
@@ -380,7 +385,7 @@ print(*json.load(open(sys.argv[1], encoding="utf-8"))["variants"], sep="\n")
 PY
 )
       else
-        required_variants=("$selection_name")
+        IFS=, read -r -a required_variants <<<"$selection_name"
       fi
       complete=true
       for variant in "${required_variants[@]}"; do

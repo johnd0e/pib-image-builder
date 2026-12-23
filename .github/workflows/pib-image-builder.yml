@@ -19,11 +19,10 @@ on:
         required: false
         type: string
       variant:
-        description: Variant to build from the selected run or newly prepared version
+        description: Comma-separated image variants, or all
         required: true
-        type: choice
-        default: pib5edu
-        options: [all, pib4advanced, pib4edu, pib5advanced, pib5edu, pib5museum]
+        type: string
+        default: pib4edu,pib5edu
       min_free_gib:
         description: Minimum free GiB before preparation (default 100)
         required: false
@@ -273,6 +272,7 @@ jobs:
           sparse-checkout: |
             scripts/publish-release-manifest.py
             scripts/publish-workflow-manifest.sh
+            recipe/pib-e2-select-variants
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:

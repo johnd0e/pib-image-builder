@@ -34,7 +34,7 @@ if lock.get("release_match") != "same_tag_in_both_repositories" or any(
     sources.get(name, {}).get("tag") != tag for name in ("pib-backend", "cerebra")
 ):
     raise SystemExit("backend and Cerebra source tags do not match release tag")
-if "pib5edu" not in lock.get("variants", []):
-    raise SystemExit("release tag must point to a prepared run containing pib5edu")
+if not {"pib4edu", "pib5edu"}.issubset(lock.get("variants", [])):
+    raise SystemExit("automatic release run must contain both pib4edu and pib5edu")
 PY
 printf '%s\n' "$run_id"

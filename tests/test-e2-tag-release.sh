@@ -7,7 +7,7 @@ grep -Fq "tags: ['v*']" "$workflow"
 grep -Fq "github.event_name == 'push'" "$workflow"
 grep -Fq "PIB_ENSURE_RELEASE:" "$workflow"
 request="$(bash "$root/scripts/resolve-build-request.sh" push v1.2.3 '' '' pib4edu '')"
-grep -Fxq 'variant=pib5edu' <<<"$request"
+grep -Fxq 'variant=pib4edu,pib5edu' <<<"$request"
 grep -Fxq 'version=v1.2.3' <<<"$request"
 grep -Fxq 'release=true' <<<"$request"
 if bash "$root/scripts/resolve-build-request.sh" push v1.2.3-rc1 '' '' '' '' >/dev/null 2>&1; then

@@ -10,7 +10,7 @@ smart_chats='enabled'
 
 usage() {
   cat <<'EOF'
-Usage: pib-e2-resolve-version --version vX.Y.Z [--variant NAME | --all] [--direct-llm]
+Usage: pib-e2-resolve-version --version vX.Y.Z [--variant NAME[,NAME...] | --all] [--direct-llm]
 
 Resolve the exact same public PIB release tag in pib-backend and cerebra.
 Create source checkouts and a source-resolved lock under the Pi NVMe build root.

@@ -3,7 +3,9 @@ set -Eeuo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d /tmp/pib-prepare-test.XXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
-mkdir -p "$tmp/scripts" "$tmp/stage/recipe" "$tmp/bin"
+mkdir -p "$tmp/scripts" "$tmp/recipe" "$tmp/stage/recipe" "$tmp/bin"
+cp "$root/recipe/pib-e2-select-variants" "$tmp/recipe/"
+cp "$root/recipe/pib-e2-select-variants" "$tmp/stage/recipe/"
 sed "s|/home/pib/e2-stage|$tmp/stage|g" "$root/recipe/pib-e2-ci-prepare-worker" >"$tmp/worker"
 sed "s|/home/pib/e2-stage|$tmp/stage|g" "$root/scripts/ci-prepare.sh" >"$tmp/scripts/ci-prepare.sh"
 cat >"$tmp/bin/id" <<'EOF'

@@ -16,13 +16,13 @@ Use this skill when an operator or agent needs to start an image build, inspect 
    - `--version vX.Y.Z` to prepare immutable inputs from matching backend and Cerebra tags, then build;
    - `--run-id RUN_ID` to build an existing prepared run;
    - `--fork-run-id RUN_ID` to fork a prepared run into a new immutable run before building.
-5. Choose `--variant pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum|all`. The default is `pib5edu`.
+5. Choose `--variants NAME[,NAME...]` from `pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, or `pib5museum`. Use `all` for every variant. The default is `pib4edu,pib5edu`. All selected images appear in one manifest. `--variant` remains an alias.
 6. Add `--publish-manifest` only when a matching stable release already exists and the manifest should be uploaded there. This does not create a release or change release notes.
 
 Examples:
 
 ```bash
-scripts/dispatch-build.sh --version v0.7.19 --variant pib5edu
+scripts/dispatch-build.sh --version v0.7.19 --variants pib4edu,pib5edu
 scripts/dispatch-build.sh --run-id 20261211T223126Z-v0.7.19-80678 --variant pib5edu
 scripts/dispatch-build.sh --fork-run-id 20261211T223126Z-v0.7.19-80678 --variant pib5edu
 scripts/dispatch-build.sh --version v0.7.19 --variant pib5edu --publish-manifest
@@ -60,7 +60,7 @@ A runner inspection reports Pi state at its recorded time; it does not prove tha
 
 ## Release-triggered build
 
-Pushing a stable `vX.Y.Z` tag triggers the automatic `pib5edu` path. Confirm the Actions run is a `push` event on that tag, that it builds that version, and that it uploads the generated Imager manifest asset. The workflow creates the release if needed. Verify any existing release title and body remain unchanged. The manifest's direct image URL is served by the always-on build-host LAN service; it is not a public GitHub-hosted image download.
+Pushing a stable `vX.Y.Z` tag triggers the automatic `pib4edu,pib5edu` path. Confirm the Actions run is a `push` event on that tag, that it builds that version, and that it uploads the generated Imager manifest asset. The workflow creates the release if needed. Verify any existing release title and body remain unchanged. The manifest's direct image URL is served by the always-on build-host LAN service; it is not a public GitHub-hosted image download.
 
 ## Authentication and safety
 

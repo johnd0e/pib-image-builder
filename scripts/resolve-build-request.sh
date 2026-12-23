@@ -13,7 +13,7 @@ input_run_id=$3
 input_version=$4
 variant=$5
 input_fork_run_id=$6
-allowed_variants='|all|pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum|'
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
 case "$event" in
   push|release)
@@ -22,7 +22,7 @@ case "$event" in
     run_id=''
     fork_from_run_id=''
     version=$release_tag
-    variant=pib5edu
+    variant=pib4edu,pib5edu
     prepare=true
     release=true
     ;;
@@ -49,7 +49,7 @@ case "$event" in
       version=$input_version
       prepare=true
     fi
-    variant=$5
+    variant=${5:-pib4edu,pib5edu}
     release=false
     ;;
   *)
@@ -58,7 +58,9 @@ case "$event" in
     ;;
 esac
 
-[[ "$allowed_variants" == *"|$variant|"* ]] || { echo "Unsupported image variant: $variant" >&2; exit 2; }
+if [[ "$variant" != all ]]; then
+  bash "$script_dir/../recipe/pib-e2-select-variants" --variant "$variant" >/dev/null
+fi
 
 printf 'run_id=%s\nversion=%s\nvariant=%s\nprepare=%s\nrelease=%s\nfork_from_run_id=%s\n' \
   "$run_id" "$version" "$variant" "$prepare" "$release" "$fork_from_run_id"

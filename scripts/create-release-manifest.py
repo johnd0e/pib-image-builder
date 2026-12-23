@@ -105,10 +105,10 @@ def main() -> None:
         fail("matrix status is not PASS for this run")
 
     locked_variants = lock.get("variants")
-    variants = locked_variants if selection == "all" else [selection]
+    variants = locked_variants if selection == "all" else selection.split(",")
     if not isinstance(locked_variants, list) or not isinstance(variants, list) or not variants:
         fail("build lock contains no variants")
-    if any(v not in VARIANTS or v not in locked_variants for v in variants):
+    if len(set(variants)) != len(variants) or any(v not in VARIANTS or v not in locked_variants for v in variants):
         fail("selected variants are not present in the immutable run lock")
 
     imager_base_url = os.environ.get("PIB_E2_IMAGER_BASE_URL", "").rstrip("/")

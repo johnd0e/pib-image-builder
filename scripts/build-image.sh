@@ -9,5 +9,7 @@ stage_root="$(python3 "$script_dir/host-settings.py" get stage_root)"
 recipe_dir="${PIB_E2_RECIPE_DIR:-$stage_root/recipe}"
 builder="$recipe_dir/pib-e2-ci-build"
 [[ -x "$builder" ]] || { echo "Prepared PIB builder is missing: $builder" >&2; exit 1; }
-[[ "$selection" == all || "$selection" =~ ^pib(4|5)(advanced|edu|museum)$ ]] || { echo 'Unknown PIB variant selection.' >&2; exit 2; }
+if [[ "$selection" != all ]]; then
+  bash "$recipe_dir/pib-e2-select-variants" --variant "$selection" >/dev/null
+fi
 exec bash "$builder" "$selector" "$selection" "${3:-21600}"

@@ -10,7 +10,7 @@ expected_root_partuuid='33b0dc54-02'
 seed_headroom=48318382080
 variant_headroom=32212254720
 
-usage() { echo 'Usage: pib-build-e2-locked-variants BUILD_LOCK.json [--variant NAME | --all]' >&2; }
+usage() { echo 'Usage: pib-build-e2-locked-variants BUILD_LOCK.json [--variant NAME[,NAME...] | --all]' >&2; }
 die() {
   local message="E2 locked variant build refused: $*"
   echo "$message" >&2
@@ -24,7 +24,7 @@ lock_run_dir="$(dirname -- "$lock_file")"
 locked_recipe_dir="${PIB_E2_TRUSTED_RECIPE_DIR:?root-owned recipe snapshot required}"
 shift
 case "$#" in
-  0) selection=(--variant pib5edu) ;;
+  0) selection=(--all) ;;
   1) [[ "$1" == --all ]] || { usage; exit 2; }; selection=(--all) ;;
   2) [[ "$1" == --variant ]] || { usage; exit 2; }; selection=(--variant "$2") ;;
   *) usage; exit 2 ;;

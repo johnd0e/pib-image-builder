@@ -1,39 +1,24 @@
 #!/bin/bash
 set -euo pipefail
 
-usage() {
-  echo 'Usage: pib-e2-select-variants [--variant NAME | --all]' >&2
-}
-
+usage() { echo 'Usage: pib-e2-select-variants [--variant NAME[,NAME...] | --all]' >&2; }
+all=(pib4advanced pib4edu pib5advanced pib5edu pib5museum)
 case "$#" in
-  0)
-    printf '%s\n' pib5edu
-    ;;
-  1)
-    if [[ "$1" == --all ]]; then
-      printf '%s\n' pib4advanced pib4edu pib5advanced pib5edu pib5museum
-    else
-      usage
-      exit 2
-    fi
-    ;;
-  2)
-    if [[ "$1" != --variant ]]; then
-      usage
-      exit 2
-    fi
-    case "$2" in
-      pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum)
-        printf '%s\n' "$2"
-        ;;
-      *)
-        echo "Unsupported PIB hardware variant: $2" >&2
-        exit 2
-        ;;
-    esac
-    ;;
-  *)
-    usage
-    exit 2
-    ;;
+  0) printf '%s\n' pib4edu pib5edu; exit 0 ;;
+  1) [[ "$1" == --all ]] || { usage; exit 2; }; printf '%s\n' "${all[@]}"; exit 0 ;;
+  2) [[ "$1" == --variant ]] || { usage; exit 2; } ;;
+  *) usage; exit 2 ;;
 esac
+value=$2
+[[ "$value" =~ ^[a-z0-9,]+$ && "$value" != ,* && "$value" != *, && "$value" != *,,* ]] || { usage; exit 2; }
+IFS=, read -r -a selected <<<"$value"
+declare -A seen=()
+for variant in "${selected[@]}"; do
+  case "$variant" in
+    pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;;
+    *) echo "Unsupported PIB hardware variant: $variant" >&2; exit 2 ;;
+  esac
+  [[ -z "${seen[$variant]:-}" ]] || { echo "Duplicate PIB hardware variant: $variant" >&2; exit 2; }
+  seen[$variant]=1
+done
+printf '%s\n' "${selected[@]}"
