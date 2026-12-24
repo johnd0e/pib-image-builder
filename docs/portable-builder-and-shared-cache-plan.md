@@ -25,7 +25,7 @@ Remove dependencies on a predefined host account and reuse verified downloads ac
 - Add a host-wide cache outside immutable run directories. Use content-addressed SHA-256 objects, metadata, per-object locks and partial downloads. Allow the cache root to be selected during host setup.
 - Implement lookup, verification, resumable transfer where supported, atomic publication and explicit last-used timestamps. Serialize concurrent downloads of the same object.
 - Start with the base OS archive and GHCR blobs, then integrate pinned model assets and other downloads. Existing Whisper caching is a migration starting point.
-- Use upstream hashes or OCI digests when available. For mutable URLs or missing hashes, record provenance and observed hashes and apply an explicit freshness policy. Do not assume a URL is immutable.
+- Use upstream hashes or OCI digests when available. Resolve mutable catalogs and tags at each new preparation, then reuse content by identity. Record observed hashes as provenance without assuming a URL is immutable.
 - Keep immutable runs self-contained using verified copies or safe hard links. Avoid modifying linked cache objects. Preserve frozen locks and the ability to resume or fork after cache eviction.
 - Record cache hits, misses, transferred bytes and verification failures. Preserve offline use of prepared inputs.
 
@@ -80,9 +80,9 @@ Replace hardcoded workflow paths with a host-side unprivileged discovery command
 
 Introduce a single cache helper with fetch, inspect and prune operations. Proposed commands are `pib-cache inspect`, `pib-cache prune --older-than 30d --dry-run`, `pib-cache prune --max-size 50G --apply`, and `pib-cache clear --dry-run`. These limits are examples; automatic pruning is disabled until configured.
 
-Use objects/sha256 for immutable content, metadata for provenance and last use, and separate locks and partial files. Use per-key exclusive locks for download and publication; readers hold a compatible lock until the object has been linked or copied. Pruning must acquire the same lock without waiting and recheck eligibility after acquisition. Never unlink lock files while they may be in use. Publish by atomic rename on the same filesystem. Verify content before reuse and reject unsafe file types.
+Use objects/sha256 for immutable content, metadata for provenance and last use, and separate locks and partial files. Use per-key exclusive locks for download and publication; readers hold a compatible lock until the object has been linked or copied. Pruning must acquire the same lock without waiting and recheck eligibility after acquisition. Never unlink lock files while they may be in use. Publish by atomic rename on the same filesystem. Reject unsafe file types. Apply the consumer-specific integrity decisions below, including Docker output checks and no additional model cache-hit verification.
 
-Integrate recipe/pib-e2-acquire-base-os first. If upstream omits a compressed digest, validate extracted identity against official metadata and record the observed compressed digest with its provenance; define revalidation before reuse. Adapt recipe/pib-e2-fetch-ghcr-image.py and acquire-containers to retain verified blobs across successful imports. Reuse the existing Whisper content-addressed entries through a guarded migration. Audit upstream model installers before redirecting their caches; unsupported installers remain isolated until their integrity contract is understood.
+Integrate recipe/pib-e2-acquire-base-os first. If upstream omits a compressed digest, validate extracted identity against official metadata and record the observed compressed digest with its provenance and retain it on cache hits without rehashing the compressed file. Adapt recipe/pib-e2-fetch-ghcr-image.py and acquire-containers to retain verified blobs across successful imports. Reuse the existing Whisper content-addressed entries through a guarded migration. Audit upstream model installers before redirecting their caches; unsupported installers remain isolated until their integrity contract is understood.
 
 Prune by explicit last-use metadata rather than filesystem atime. Select eligible oldest entries until the requested limit is met. Distinguish logical bytes from blocks actually reclaimed, especially for hard-linked run inputs. Skip unknown files and active partial transfers. Restrict deletion to validated cache descendants, without following symlinks. Report unmet space targets without deleting runs.
 
@@ -98,7 +98,7 @@ Prune by explicit last-use metadata rather than filesystem atime. Select eligibl
 
 - Add fixtures for account discovery, explicit override, missing sudo caller, root account rejection, paths with spaces, unsafe permissions and symlink substitution.
 - Extend privilege-wrapper, self-healing host, publication, workflow dispatch and space recovery tests. Verify the wrapper cannot be redirected by environment variables.
-- Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, missing digest freshness and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
+- Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, catalog and tag resolution, and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
 - Exercise a non-default host account on a disposable compatible ARM64 Linux host. Compare cold and warm runs with identical pinned inputs and verify manifests and offline reuse after cache eviction.
 - Run the shell suite in [portable builder validation](portable-builder-validation.md) and tests/test-ghcr-docker-load.py. Record exact outcomes and separate static checks from physical boot acceptance.
 ## Cache integrity assessment, 2026-12-24
@@ -172,3 +172,35 @@ archives or trees. Existing upstream installer checks remain in place.
 This decision can be revisited if failures or requirements change.
 
 These are planning decisions. The working recipe remains unchanged.
+
+## Source freshness and optimization documentation decisions
+
+Resolve the Raspberry Pi Imager catalog and tagged GHCR manifests for each
+new preparation. Reuse base OS archives by the official extracted-image
+SHA-256 and GHCR blobs by their descriptor digests under the Docker handling
+decision above. Preserve frozen inputs for prepared runs and forks.
+
+Keep the observed compressed Base OS SHA-256 as historical provenance on
+cache hits. Retain the official extracted-image size and digest check.
+Record the original archive provenance accurately. If the catalog changes
+the compressed size for the same extracted digest, treat the size mismatch
+as a cache miss and fetch the current archive.
+
+Keep small installers and signing keys, including Hermes and the Docker,
+Tinkerforge and Rospian APT keys, outside the shared cache. Fetch them live
+where the existing installation requires them. Pinned model release assets
+need no URL freshness timer. Do not introduce a generic TTL or stale-source
+fallback. Revisit this policy if a real cache consumer requires it.
+
+### Documentation deliverable
+
+Add docs/build-optimizations.md before completing the cache rollout. List
+the optimizations actually used, their rationale and expected benefits,
+their applicability and limitations, and the checks that remain in place.
+Cover content reuse, source resolution, historical hashes, Docker output
+handling, model cache policy, and any implemented Base OS read reduction.
+Describe failure and recovery behavior, including stale sources, partial
+imports and cache eviction. Separate measured results from estimates and
+link to the validation evidence and this plan. Update the documentation
+index where applicable. Keep proposed optimizations clearly marked until
+implemented and verified.
