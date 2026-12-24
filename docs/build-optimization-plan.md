@@ -120,3 +120,41 @@ disposable filesystem. The zstd prototype needs further profiling before
 adoption. Full contention, storage-pressure and boot acceptance remain open.
 
 Scratch scripts are in the local ignored `.scratch/` directory.
+## Follow-up: compression and hash pipelines
+
+The builder records both the compressed artifact SHA-256 and the extracted
+raw image SHA-256 in the manifest. The current path compresses the raw file,
+then separately reads each file for its digest. Hashing both streams during
+compression could avoid those two producer-side reads. Independent
+verification at publication and other trust boundaries still applies.
+
+A follow-up compared file compression plus two hashes with Python stream
+filters and native tee/sha256sum streams. Each used the same synthetic
+256 MiB input, zstd level 3 and two compression threads. Three rounds
+alternated execution order. All compressed and extracted digests passed
+independent verification. The stream frame was three bytes larger.
+
+| Environment | File baseline seconds | Python stream seconds | Native stream seconds |
+| --- | --- | --- | --- |
+| WSL tmpfs | 0.593, 0.403, 0.451 | 0.510, 0.463, 0.557 | 0.333, 0.299, 0.315 |
+| ARM64 tmpfs | 0.977, 0.969, 0.977 | 1.208, 1.075, 1.068 | 1.178, 1.154, 1.140 |
+| ARM64 NVMe temporary files | 1.368, 1.387, 1.417 | 1.413, 1.383, 1.635 | 1.466, 1.447, 1.444 |
+
+The ARM64 NVMe test used a unique temporary directory on the verified root
+filesystem, low CPU and I/O priority, a 240-second timeout and no active
+build units at start. The test synchronized output and advised eviction of
+the input file before each timed round. The kernel may retain cached pages.
+No global cache settings were changed. Temporary files were removed.
+
+The native stream median was about 4.3% slower than the file baseline on
+ARM64 NVMe. The Python stream median was about 1.9% slower. These small,
+synthetic trials do not establish production savings. Keep the existing
+compression path until a representative image and physical I/O measurements
+show a benefit. The native pipeline also needs explicit failure and
+publication handling before any production use.
+
+The local scratch script is `.scratch/builder-zstd-hash-followup.py`.
+Its default mode uses the system temporary directory. The opt-in
+`PIB_LAB_DISK=1` mode also synchronizes files and advises input eviction.
+Run disk experiments only after checking host identity, free space and
+active workers.
