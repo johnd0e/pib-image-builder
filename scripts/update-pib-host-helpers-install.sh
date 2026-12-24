@@ -161,10 +161,9 @@ if [[ "$lock_only" != true ]]; then
   # END HTTP ACTIVATION
   activate_http_unit "$unit_source" /etc/systemd/system/pib-image-http.service \
     /etc/systemd/system/.pib-image-http-enable-pending
-  # Validate the effective configuration before restarting a running service.
-  http_port="$(/usr/local/libexec/pib-host-settings http-port)"
-  # Always reload and restart on refresh, including retries after a failed restart.
-  systemctl daemon-reload
+  # The outer updater validated the candidate and rejected systemd overrides before installation.
+  http_port="$(/usr/local/libexec/pib-host-settings http-candidate-port "$unit_source")"
+  # Activation already reloaded systemd. Retry restart on every refresh.
   systemctl restart pib-image-http.service
   [[ "$(systemctl is-enabled pib-image-http.service)" == enabled ]] \
     || die 'HTTP service is disabled; restore its intended enablement during cutover'

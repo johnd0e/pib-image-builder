@@ -57,6 +57,26 @@ class HostPaths(unittest.TestCase):
             with patch.object(host, "command", side_effect=settings), self.assertRaises(ValueError):
                 host.http_port()
 
+    def test_http_candidate_rejects_overrides_before_install(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unit = root / "candidate.service"
+            unit.write_text("[Service]\nEnvironment=PIB_IMAGE_HTTP_PORT=9123\n")
+            with patch.object(host, "command", return_value=str(root)):
+                self.assertEqual(host.http_candidate_port(unit), 9123)
+                for name in ("service.d", "pib-.service.d", "pib-image-.service.d",
+                             "pib-image-http.service.d", "pib-image-http.service"):
+                    override = root / name
+                    override.mkdir()
+                    with self.assertRaisesRegex(ValueError, "manual review"):
+                        host.http_candidate_port(unit)
+                    override.rmdir()
+                for directive in ("EnvironmentFile=/etc/example", "UnsetEnvironment=PIB_IMAGE_HTTP_PORT",
+                                  "PassEnvironment=PIB_IMAGE_HTTP_PORT", "Environment=PIB_IMAGE_HTTP_PORT=70000"):
+                    unit.write_text("[Service]\n" + directive + "\n")
+                    with self.assertRaises(ValueError):
+                        host.http_candidate_port(unit)
+
     def test_storage_checks_configured_http_device_and_access(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

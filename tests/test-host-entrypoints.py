@@ -20,8 +20,8 @@ class HostEntrypoints(unittest.TestCase):
     def test_http_policy_checked_before_install_and_restart(self):
         outer = (ROOT / "scripts/update-pib-image-builder-helpers.sh").read_text()
         inner = (ROOT / "scripts/update-pib-host-helpers-install.sh").read_text()
-        self.assertLess(outer.index('host-settings.py" http-port'), outer.index('settings_source='))
-        self.assertLess(inner.index('pib-host-settings http-port'), inner.index('systemctl restart pib-image-http.service'))
+        self.assertLess(outer.index('host-settings.py" http-candidate-port'), outer.index('settings_source='))
+        self.assertLess(inner.index('pib-host-settings http-candidate-port'), inner.index('systemctl restart pib-image-http.service'))
 
 
 if __name__ == "__main__":

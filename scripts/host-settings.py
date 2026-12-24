@@ -243,6 +243,39 @@ def validate(config):
     return config
 
 
+def http_candidate_port(unit):
+    # Reject overrides rather than interpreting arbitrary systemd syntax.
+    for directory in command("systemd-analyze", "unit-paths").splitlines():
+        base = Path(directory)
+        for name in ("service.d", "pib-.service.d", "pib-image-.service.d", "pib-image-http.service.d"):
+            path = base / name
+            if path.exists() or path.is_symlink():
+                raise ValueError(f"HTTP unit overrides require manual review: {path}")
+        alternative = base / "pib-image-http.service"
+        if base != Path("/etc/systemd/system") and (alternative.exists() or alternative.is_symlink()):
+            raise ValueError(f"alternative HTTP unit requires manual review: {alternative}")
+    lines = Path(unit).read_text(encoding="utf-8").splitlines()
+    if any(line.rstrip().endswith(chr(92)) for line in lines):
+        raise ValueError("continued HTTP unit directives require manual review")
+    ports = []
+    section = ""
+    for line in lines:
+        line = line.strip()
+        if line.startswith("["):
+            section = line
+        if section == "[Service]":
+            key, _, value = line.partition("=")
+            if key.strip() in ("EnvironmentFile", "UnsetEnvironment", "PassEnvironment"):
+                raise ValueError("unsupported HTTP unit environment directive")
+            if key.strip() == "Environment":
+                for item in shlex.split(value):
+                    if item.startswith("PIB_IMAGE_HTTP_PORT="):
+                        ports.append(item.split("=", 1)[1])
+    if len(ports) != 1 or not ports[0].isdigit() or not 1 <= int(ports[0]) <= 65535:
+        raise ValueError("HTTP unit must specify one valid port")
+    return int(ports[0])
+
+
 def http_port():
     # EnvironmentFile overrides Environment and may contain unrelated secrets.
     # Require the port to be set explicitly in the unit or a reviewed drop-in.
@@ -507,6 +540,7 @@ def main():
     sub.add_parser("export-upgraded-config").add_argument("--http-device", default=None)
     sub.add_parser("check-storage")
     sub.add_parser("http-port")
+    sub.add_parser("http-candidate-port").add_argument("unit")
     sub.add_parser("check-http-storage")
     g = sub.add_parser("get")
     g.add_argument("key")
@@ -535,6 +569,8 @@ def main():
             raise ValueError("HTTP filesystem does not match the supplied device")
         if args.action == "check-http-storage":
             check_http_storage(cfg)
+        elif args.action == "http-candidate-port":
+            print(http_candidate_port(args.unit))
         elif args.action == "http-port":
             print(http_port())
         elif args.action == "check-storage":
