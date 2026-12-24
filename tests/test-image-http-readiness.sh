@@ -36,7 +36,10 @@ if FAIL_PORT=true bash "$root/scripts/restart-image-http.sh" >"$tmp/output" 2>&1
   echo 'Expected invalid port failure' >&2
   exit 1
 fi
-! grep -q '^restart ' "$PROBE_STATE.systemctl"
+if grep -q '^restart ' "$PROBE_STATE.systemctl"; then
+  echo 'Service restarted before port validation' >&2
+  exit 1
+fi
 rm "$PROBE_STATE"
 if PROBE_MODE=never bash "$root/scripts/restart-image-http.sh" >"$tmp/output" 2>&1; then
   echo 'Expected readiness failure' >&2

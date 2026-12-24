@@ -173,7 +173,7 @@ limits unset until cold and warm runs establish a safe limit.
 
 Bootstrap accepts existing settings only when the newly resolved
 `host.json` is byte-for-byte identical. The refresh command reads existing
-settings, and the legacy migration helper requires settings to be absent.
+settings.
 Passing different account, path or cache-policy flags to an installed host
 therefore requires a planned migration. Use the maintenance window and
 backup above. Plan for storage and ownership changes, re-render the

@@ -69,8 +69,8 @@ sudo bash scripts/update-pib-image-builder-helpers.sh --expected-root-partuuid P
 
 Use the PARTUUID of the mounted root device. The command checks it against
 the recorded identity and validates the configured storage. It renders and
-installs the root-owned trusted recipe selector and snapshot. It then
-acquires the shared build lock and refreshes the installed wrapper, lock
+acquires the shared build lock, installs the root-owned trusted recipe
+selector and snapshot, and refreshes the installed wrapper, lock
 validator, health checker and failed-raw cleanup helper under
 `/usr/local/sbin`. It installs the tmpfiles rule and sets
 `/run/lock/pib-image-build.lock` to mode `0660` with the build account's
