@@ -2,7 +2,7 @@
 
 ## Goal
 
-Reduce preparation and build time, NVMe traffic, and peak disk use on the dedicated ARM64 builder. Preserve the frozen-run contract, image preflight, compressed and extracted image identity, and Raspberry Pi Imager compatibility. The changes and numeric gates below are proposals. No timings or savings have been measured for this plan.
+Reduce preparation and build time, NVMe traffic, and peak disk use on the dedicated ARM64 builder. Preserve the frozen-run contract, image preflight, compressed and extracted image identity, and Raspberry Pi Imager compatibility. The changes and numeric gates below are proposals. The initial plan contained no measurements. See the synthetic experiment results below.
 
 ## Current behavior
 
@@ -79,3 +79,44 @@ Verify independent decoding, content-size handling, seek-table integrity, Imager
 ## Source revisions
 
 Source inspected at builder `174274f654689e5e9090b78b87a6a953533f4920` and SD pipeline `6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb`. Both local clones were indexed and searched with JCodeMunch, with source checks against the working trees. DeepWiki index dates and source revisions could not be verified on 2026-12-24. The baseline uses the checked-out source.
+
+## Synthetic experiment results, 2026-12-24
+
+The [v0.7.24 pib5edu run](https://github.com/johnd0e/pib-image-builder/actions/runs/51591396660)
+provided one normal build trace. Its matrix log recorded 830 s in
+`pimod_build`, 135 s in `pishrink_in_place` and 118 s in `zstd_compress`.
+These are individual stage durations from one run. They do not establish a
+baseline distribution or the cost of individual PIMOD substeps.
+
+Two local scratch scripts exercised synthetic 128 MiB inputs in three
+alternating baseline/stream rounds. The WSL run used /tmp tmpfs on x86_64.
+The ARM64 run used /dev/shm on the worker, with nice 15 and a 120-second
+timeout per script. Temporary directories were removed after each run.
+The compression test used zstd level 3 with two threads and a stream size
+hint. The XZ test used two decoder threads. The cache test used the actual
+cache get operation and a private single-pass copy/hash prototype under
+the same cache lock.
+
+| Platform | Operation | Baseline seconds | Stream seconds | Median change |
+| --- | --- | --- | --- | --- |
+| WSL x86_64 | zstd and hashes | 0.258, 0.236, 0.249 | 0.250, 0.296, 0.248 | +0.4% |
+| ARM64 | zstd and hashes | 0.482, 0.534, 0.491 | 0.668, 0.583, 0.549 | +18.7% |
+| WSL x86_64 | XZ and hash | 0.449, 0.442, 0.441 | 0.496, 0.458, 0.470 | +6.3% |
+| ARM64 | XZ and hash | 0.902, 0.901, 0.907 | 0.807, 0.808, 0.810 | -10.4% |
+| WSL x86_64 | cache copy and hash | 0.213, 0.207, 0.225 | 0.236, 0.200, 0.186 | -6.1% |
+| ARM64 | cache copy and hash | 0.157, 0.162, 0.162 | 0.141, 0.143, 0.143 | -11.7% |
+
+Both platforms preserved the decoded SHA-256. The compressed output differed
+by three bytes in size. Truncated XZ was rejected. Cache checks confirmed
+busy entries and locked partials were retained, stale unlocked partials
+were removed, and corrupt content did not replace the destination.
+
+These are memory-backed microbenchmarks with synthetic data, no fsync and
+no physical I/O accounting. They do not measure NVMe savings, production
+thread settings, real image compressibility or full build time. Keep the
+current recipe unchanged. Prioritize a representative isolated ARM64 test of
+XZ and cache materialization, followed by paired storage measurements on a
+disposable filesystem. The zstd prototype needs further profiling before
+adoption. Full contention, storage-pressure and boot acceptance remain open.
+
+Scratch scripts are in the local ignored `.scratch/` directory.
