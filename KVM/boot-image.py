@@ -212,7 +212,7 @@ def main():
                 "-device", "virtio-blk-pci,drive=os",
                 "-drive", f"if=none,id=modules,format=raw,readonly=on,file={modules}",
                 "-device", "virtio-blk-pci,drive=modules",
-                "-netdev", "user,id=net,restrict=on", "-device", "virtio-net-pci,netdev=net",
+                "-netdev", "user,id=net,restrict=on", "-device", "virtio-net-pci,netdev=net,romfile=",
                 "-no-reboot"]
         print("BOOT_STAGE=guest", flush=True)
         with (job / "qemu.log").open("wb") as log:
