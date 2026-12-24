@@ -29,9 +29,8 @@ Start with the active build-time files below. The destination replaces
 | `pib-build-e2-locked-variants` | `pib-build-locked-variants` |
 | `pib-blockly-e2-locked.Pifile` | `pib-locked.Pifile` |
 
-Keep the unlocked legacy route and image-side files in this pass. Review them
-separately once their consumers are identified. Keep `locked` and `variants`
-because they distinguish behavior.
+The unlocked route has been retired. Image-side files and installed host
+helpers retain their names for compatibility.
 
 ## Implementation and rollout
 
@@ -58,8 +57,8 @@ because they distinguish behavior.
    recipe. Validate the build and offline first boot on authorized hardware.
    Do not rewrite old locks, manifests or snapshots.
 
-Keep old support until no retained prepared run needs it and the rollback
-window has closed. Remove it only after checking the retained run inventory.
+Keep support for both frozen locked naming schemes while retained prepared runs
+need it. The retired unlocked route does not participate in frozen runs.
 
 ## Deployment status
 
@@ -68,3 +67,6 @@ root-owned host helpers and trusted snapshot from the updated checkout before
 preparing or starting new runs. Host preflight checks the trusted snapshot and
 installed helper versions. This source change does not update a running host.
 Retain old snapshots while any prepared run references them.
+
+The unlocked build, payload, rendering and legacy flash entry points were removed.
+Use the locked build and run-specific flash interlock for new artifacts.

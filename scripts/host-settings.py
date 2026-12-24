@@ -193,8 +193,7 @@ HOST_USER_FILES = {
     "pib-e2-ci-prepare-worker", "pib-e2-ci-build",
     "pib-e2-set-build-password", "pib-e2-mark-release-prepared",
     "pib-e2-mark-release-ready", "pib-e2-run-locked-variants",
-    "pib-build-locked-variants", "pib-build-e2-variants",
-    "pib-build-e2-image", "pib-e2-run-payload",
+    "pib-build-locked-variants",
     "pib-finalize-inputs", "pib-prepare-inputs",
     "pib-e2-ci-image-http-server",
     "bootstrap-pib-e2-host.sh",
@@ -216,7 +215,7 @@ def render(text, name, cfg):
     ):
         text = text.replace(old, new)
     text = text.replace(cfg["stage_root"] + "/tools/pishrink-", "/usr/local/lib/pib-image-build/pishrink-")
-    if name in ("pib-build-locked-variants", "pib-build-e2-variants", "pib-build-e2-image"):
+    if name == "pib-build-locked-variants":
         text = text.replace("/home/pib/.ssh/authorized_keys", cfg["authorized_keys"])
     if name == "pib-e2-image-http.service":
         text = text.replace("WorkingDirectory=/home/pib", f'WorkingDirectory={cfg["home"]}')

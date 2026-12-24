@@ -36,7 +36,7 @@ The ordinary installer configures a running Pi. The image builder also owns the 
 
 | Image step | Difference from the running installer | Owner |
 | --- | --- | --- |
-| Resolve and freeze inputs | Pin backend and Cerebra commits, base OS, container identities, assets and recipe hashes for an immutable run. | `pib-resolve-version`, `pib-e2-acquire-*`, `pib-finalize-inputs` |
+| Resolve and freeze inputs | Pin backend and Cerebra commits, base OS, container identities, assets and recipe hashes for an immutable run. | `pib-resolve-version`, `pib-acquire-*`, `pib-finalize-inputs` |
 | Build the root filesystem | Apply the Pifile to the base disk image with PIMOD and a private mount namespace. Install OS packages and configure the offline filesystem, adapting live-system operations. | `pib-locked.Pifile`, `pib-e2-os-packages`, `pib-e2-configure-base`, `pib-e2-build-apps` |
 | Configure Chromium and Cerebra | Install Chromium through APT and mirror the installer's `--password-store=basic` desktop override for Trixie. Install the non-executable PR-2449 desktop link and user-local URI handler targeting /usr/local/bin/pib-cerebra, a symlink to the selected backend launcher or the embedded PR-2449 fallback. Keep the image-specific readiness launcher for Hardware IDs. App mode does not guarantee kiosk fullscreen. | `pib-e2-os-packages`, `pib-e2-finalize`, `pib-e2-image-preflight` |
 | Prepare offline startup | Stage container archives, model assets, service units and first-boot logic. On the device, load and verify the pinned images, start Compose without pulling or building, and check readiness. | `pib-acquire-containers`, `pib-e2-finalize`, `pib-e2-first-boot` |

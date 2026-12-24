@@ -267,7 +267,7 @@ Acceptance criteria
 
 ## Simplify redundant builder names
 
-Test fixture names no longer use the redundant `e2` marker. The [recipe naming migration plan](recipe-naming-migration-plan.md) covers build-time files. Installed helper names require a separate compatibility review.
+Test fixtures and active build-time recipes have been renamed. The unlocked route was removed. See the [recipe naming migration plan](recipe-naming-migration-plan.md). Installed helper names require a separate compatibility review.
 
 Review the use of `e2` in recipe, script, workflow and configuration names.
 The repository currently has one primary build workflow, so the prefix or
