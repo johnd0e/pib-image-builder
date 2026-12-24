@@ -57,6 +57,25 @@ for path in /boot/vmlinuz* /boot/initrd* /boot/firmware/kernel*; do
   [[ ! -f "$path" ]] || printf 'BOOT_KERNEL_FILE=%s\n' "$path"
 done
 
+echo '== virtual boot kernel and base inventory =='
+for config in /boot/config-"$(uname -r)" /boot/firmware/config.txt; do
+  if [[ -r "$config" ]]; then
+    printf 'BOOT_CONFIG=%s\n' "$config"
+    grep -E '^CONFIG_(ARCH_VIRT|VIRTIO_BLK|VIRTIO_PCI|VIRTIO_NET|EXT4_FS|OVERLAY_FS)=' "$config" || true
+  fi
+done
+if [[ -r /proc/config.gz ]]; then
+  zcat /proc/config.gz | grep -E '^CONFIG_(ARCH_VIRT|VIRTIO_BLK|VIRTIO_PCI|VIRTIO_NET|EXT4_FS|OVERLAY_FS)=' || true
+fi
+for base in "$host_home" /srv/pib; do
+  if [[ -d "$base" ]]; then
+    find "$base" -maxdepth 5 -type f -name '*.qcow2' -printf 'BOOT_BASE=%p bytes=%s\n' 2>/dev/null | head -n 20 || true
+  fi
+done
+for firmware in /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/AAVMF/AAVMF_VARS.fd; do
+  [[ ! -r "$firmware" ]] || printf 'BOOT_FIRMWARE=%s\n' "$firmware"
+done
+
 echo '== filesystem capacity =='
 df -B1 --output=avail,size,target /
 
