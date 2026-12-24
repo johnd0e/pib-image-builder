@@ -52,36 +52,6 @@ flock -w 600 8 || { echo 'Build is active; helper refresh timed out.' >&2; exit 
 lock_identity="$(stat -Lc '%d:%i' /proc/$$/fd/8)"
 [[ "$lock_identity" == "$(stat -c '%d:%i' "$build_lock")" ]] || die 'Build lock changed.'
 build_lock_file="$build_lock"
-if [[ "$lock_only" != true ]]; then
-  visudo -c -f "$temporary/tree/recipe/pib-build-control.sudoers"
-  settings_source="$project/scripts/host-settings.py"
-  python3 -c 'import sys; p=sys.argv[1]; compile(open(p, encoding="utf-8").read(), p, "exec")' "$settings_source"
-  settings_target=/usr/local/libexec/pib-host-settings
-  [[ -d /usr/local/libexec && ! -L /usr/local/libexec && "$(stat -c '%U:%G:%a' /usr/local/libexec)" == root:root:755 ]] || { echo 'Unsafe settings directory.' >&2; exit 1; }
-  if [[ -e "$settings_target" || -L "$settings_target" ]]; then
-    [[ -f "$settings_target" && ! -L "$settings_target" && "$(stat -c '%U:%G:%a' "$settings_target")" == root:root:755 ]] || { echo 'Unsafe settings helper.' >&2; exit 1; }
-  fi
-  settings_tmp="$(mktemp /usr/local/libexec/.pib-host-settings.XXXXXX)"
-  install -o root -g root -m 0755 "$settings_source" "$settings_tmp"
-  cmp -s "$settings_source" "$settings_tmp" || { rm -f -- "$settings_tmp"; exit 1; }
-  mv -fT -- "$settings_tmp" "$settings_target"
-  selector=/usr/local/libexec/pib-trusted-recipe
-  source="$project/scripts/install-trusted-recipe.py"
-  [[ -f "$source" && ! -L "$source" ]] || { echo 'Unsafe selector source.' >&2; exit 1; }
-  [[ -d /usr/local/libexec && ! -L /usr/local/libexec && "$(stat -c '%U:%G:%a' /usr/local/libexec)" == root:root:755 ]] \
-    || { echo 'Unsafe selector installation directory.' >&2; exit 1; }
-  if [[ -e "$selector" || -L "$selector" ]]; then
-    [[ -f "$selector" && ! -L "$selector" && "$(stat -c '%U:%G:%a' "$selector")" == root:root:755 ]] \
-      || { echo 'Unsafe installed selector.' >&2; exit 1; }
-  fi
-  python3 -c 'import sys; p=sys.argv[1]; compile(open(p, encoding="utf-8").read(), p, "exec")' "$source"
-  selector_tmp="$(mktemp /usr/local/libexec/.pib-trusted-recipe.XXXXXX)"
-  install -o root -g root -m 0755 "$source" "$selector_tmp"
-  cmp -s -- "$source" "$selector_tmp" || { echo 'Selector copy changed.' >&2; exit 1; }
-  mv -fT -- "$selector_tmp" "$selector"
-  selector_tmp=''
-  "$selector" install "$temporary/tree/recipe" >/dev/null
-fi
 repo_root="$temporary/tree"
 declare -A helpers=(
   [pib-build-control]="$repo_root/recipe/pib-build-control"
@@ -110,6 +80,41 @@ fi
   || die "shared build-lock tmpfiles rule is missing or unsafe: $lock_rule_source"
 if [[ -e "$lock_rule_target" || -L "$lock_rule_target" ]]; then
   [[ -f "$lock_rule_target" && ! -L "$lock_rule_target" ]] || die "installed tmpfiles rule is not a regular file: $lock_rule_target"
+fi
+if [[ "$lock_only" != true ]]; then
+  sudoers_target=/etc/sudoers.d/pib-build-control
+  if [[ -e "$sudoers_target" || -L "$sudoers_target" ]]; then
+    [[ -f "$sudoers_target" && ! -L "$sudoers_target" && "$(stat -c '%U:%G' "$sudoers_target")" == root:root ]] \
+      || die "unsafe destination: $sudoers_target"
+  fi
+fi
+if [[ "$lock_only" != true ]]; then
+  visudo -c -f "$temporary/tree/recipe/pib-build-control.sudoers"
+  settings_source="$project/scripts/host-settings.py"
+  python3 -c 'import sys; p=sys.argv[1]; compile(open(p, encoding="utf-8").read(), p, "exec")' "$settings_source"
+  settings_target=/usr/local/libexec/pib-host-settings
+  [[ -d /usr/local/libexec && ! -L /usr/local/libexec && "$(stat -c '%U:%G:%a' /usr/local/libexec)" == root:root:755 ]] || { echo 'Unsafe settings directory.' >&2; exit 1; }
+  if [[ -e "$settings_target" || -L "$settings_target" ]]; then
+    [[ -f "$settings_target" && ! -L "$settings_target" && "$(stat -c '%U:%G:%a' "$settings_target")" == root:root:755 ]] || { echo 'Unsafe settings helper.' >&2; exit 1; }
+  fi
+  selector=/usr/local/libexec/pib-trusted-recipe
+  source="$project/scripts/install-trusted-recipe.py"
+  [[ -f "$source" && ! -L "$source" ]] || die 'Unsafe selector source.'
+  if [[ -e "$selector" || -L "$selector" ]]; then
+    [[ -f "$selector" && ! -L "$selector" && "$(stat -c '%U:%G:%a' "$selector")" == root:root:755 ]] \
+      || die 'Unsafe installed selector.'
+  fi
+  python3 -c 'import sys; p=sys.argv[1]; compile(open(p, encoding="utf-8").read(), p, "exec")' "$source"
+  settings_tmp="$(mktemp /usr/local/libexec/.pib-host-settings.XXXXXX)"
+  install -o root -g root -m 0755 "$settings_source" "$settings_tmp"
+  cmp -s "$settings_source" "$settings_tmp" || { rm -f -- "$settings_tmp"; exit 1; }
+  mv -fT -- "$settings_tmp" "$settings_target"
+  selector_tmp="$(mktemp /usr/local/libexec/.pib-trusted-recipe.XXXXXX)"
+  install -o root -g root -m 0755 "$source" "$selector_tmp"
+  cmp -s -- "$source" "$selector_tmp" || { echo 'Selector copy changed.' >&2; exit 1; }
+  mv -fT -- "$selector_tmp" "$selector"
+  selector_tmp=''
+  "$selector" install "$temporary/tree/recipe" >/dev/null
 fi
 if [[ "$lock_only" != true ]]; then
 for name in "${!helpers[@]}"; do
@@ -155,4 +160,4 @@ chown "root:$group" "$build_lock_file"
 chmod 0660 "$build_lock_file"
 [[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == "root:$group:660" ]] || die 'shared build lock has unexpected ownership or mode'
 printf 'HOST_HELPER_UPDATED name=pib-image-build-lock.conf sha256=%s\n' "$(sha256sum "$lock_rule_target" | awk '{print $1}')"
-printf 'PIB_HOST_HELPERS_UPDATE=PASS root=%s partuuid=%s\n' "$root_source" "$actual_partuuid"
+printf 'PIB_HOST_HELPERS_UPDATE=PASS root=%s partuuid=%s\n' "$device" "$expected"
