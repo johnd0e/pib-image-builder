@@ -18,7 +18,7 @@ The workflow and installed build wrapper currently cap normal waits at 600 secon
 
 Extend tests/test-e2-self-healing-build-host.sh, tests/test-e2-ci-build-resume.sh, tests/test-e2-ci-prepare-detached.sh and tests/test-e2-prepare-worker-startup.sh. Use controlled clock/wait fixtures for the real deadline, already-expired budget, remaining runtime, stage-before-build order, worker failure, same-run reconciliation and clean recovery after interrupted waiting. Exercise both distinct requests and two observers of one request. A third request should remain eligible once active work releases the locks.
 
-Use a separately authorized disposable runner for one real wait beyond 600 seconds with a successful continuation and one case where the job budget expires before launch. Assert zero duplicate units, no writes to the predecessor's recipe, and observable wait/recovery. The old check plan contains setup details. There is no need to remeasure idle production locks before implementing.
+Use a controlled clock to verify that waiting can cross the former 600-second cap, and short-wait fixtures to check continuation after lock release and safe expiry before launch. Assert zero duplicate units, no writes to another run's recipe, and visible wait/recovery markers. Do not spend ten minutes reproducing the current timeout. Then use a separately authorized disposable worker for the backlog-required concurrency, cancellation, failure and recovery checks, all with short waits. There is no need to remeasure idle production locks before implementing.
 
 ## Dependencies
 

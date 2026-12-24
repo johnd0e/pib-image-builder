@@ -10,11 +10,61 @@ At 2026-12-23 23:10 UTC, strict pinned SSH verified `pib`, ARM64, root `/dev/nvm
 
 ## Source review
 
-- The workflow sets `PIB_E2_LOCK_WAIT_MAX_SECONDS=600` for preparation and build. `scripts/check-build-host.sh` uses that cap and the Actions deadline minus a publication reserve. It reports a heartbeat and exits 75 on timeout.
-- `scripts/prepare-run.sh` takes the stage lock first and a shared build lock second. Its wait uses the configured maximum and job deadline. The build worker takes the stage lock shared and the build lock exclusively in `recipe/pib-build-e2-locked-variants`.
+- The prepare preflight and the build step set a 600-second lock-wait cap. `scripts/check-build-host.sh` applies the 300-second publication reserve only when `PIB_E2_JOB_DEADLINE_EPOCH` is supplied. The prepare preflight does not receive that variable. The build step does.
+- `scripts/prepare-run.sh` takes the stage lock first and a shared build lock second. It defaults its wait cap and job deadline to 21,600 seconds. The prepare workflow does not pass an absolute job deadline, so this is not tied to elapsed time remaining in that Actions job. The build worker takes the stage lock shared and the build lock exclusively in `recipe/pib-build-e2-locked-variants`.
 - The privileged build wrapper sets the 600-second limit for the detached worker. A lock-wait exit 75 becomes `RETRYABLE:LOCK_BUSY`. Observer exit does not stop that worker. Preparation and build can reconnect to existing work through their respective status paths.
 - The separate 600-second lock in the maintenance wrapper serves a different operation. Review it independently of the normal build queue.
 
-## Pending controlled checks
+## What remains to verify after implementation
 
-No artificial lock contention, service stop, cancellation, build dispatch, or fault injection was performed on the live worker. The [verification plan](builder-serialization-checks-plan.md) requires a disposable compatible host and lab runner for a reproduced wait beyond 600 seconds, real deadline and interrupted-wait cases, lock release, failure recovery, duplicate prevention and synchronization ordering. Decide the implementation after those observations and the scheduling assessment. The live snapshot cannot establish behavior under contention.
+No artificial lock contention, service stop, cancellation, build dispatch, or fault injection was performed on the live worker. The source review and local fixtures are enough to establish the existing 600-second cap; reproducing that timeout on a separate host would add no useful evidence. The implementation direction is recorded in the [admission plan](builder-admission-plan.md). After implementation, controlled local fixtures should cover deadline propagation, simulated time beyond the old cap, continuation after lock release, safe expiry and lock order. The backlog also requires concurrency, cancellation, failure, lock release, recovery and duplicate-prevention checks on a separately authorized disposable worker; these can use short waits rather than a ten-minute lock hold. The live snapshot alone does not establish behavior under contention.
+
+## Checkout review at `ff0ccf9`
+
+Reviewed the Windows checkout with JCodeMunch and local source inspection. The earlier live observations above remain tied to their recorded revision.
+
+| Phase | Current budget and reconciliation |
+| --- | --- |
+| Runner preflight | `scripts/check-build-host.sh` starts with a 600-second wait cap. It applies the 300-second publication reserve only when `PIB_E2_JOB_DEADLINE_EPOCH` is passed. The prepare preflight step does not pass that variable, so it currently uses the 600-second cap alone. |
+| Staging | `scripts/prepare-run.sh` takes the stage lock exclusively before the shared build lock. Without `PIB_E2_JOB_DEADLINE_EPOCH`, it defaults both the job deadline and wait cap to 21,600 seconds. The prepare workflow has a six-hour job timeout but does not pass its absolute deadline to staging. |
+| Prepared inputs and forks | `recipe/pib-e2-prepare-inputs` and `recipe/pib-e2-fork-prepared-run` take the shared stage lock before the shared build lock. |
+| Detached build | `recipe/pib-build-e2-locked-variants` takes the shared stage lock before the exclusive build lock. The privileged wrapper starts the runtime deadline before launching the transient unit and supplies a 600-second cap. It records worker exit 75 as `RETRYABLE:LOCK_BUSY`. Status reconciliation can return `FAIL:125` when a start marker remains and no terminal record can be recovered. |
+
+Source queries: `rg -n 'LOCK_WAIT_MAX_SECONDS|PUBLICATION_RESERVE|RETRYABLE:LOCK_BUSY|FAIL:125' scripts recipe .github/workflows/pib-image-builder.yml` and `rg -n 'deadline|LOCK_WAIT|lock_wait|lock-wait' scripts/check-build-host.sh scripts/prepare-run.sh recipe/pib-e2-ci-runner-privileged`.
+
+The host preflight fixture checks for the timeout marker. The privilege-wrapper fixture checks marker handling and a stubbed exit 75, and the resume fixture models retryable worker state. These assertions establish source-level behavior and status handling, not real elapsed-time behavior. All five shell fixtures and the Python suite now pass in Ubuntu WSL 26.04.1 x86_64 at `d4ca57e`, as recorded below. A future implementation should use controlled time or short waits. A ten-minute lock-holding test is not required. Disposable-worker lifecycle cases remain pending after implementation.
+
+The preparation workflow has a 360-minute Actions timeout and no propagated absolute job deadline. The detached preparation unit has its own 21,600-second runtime. The staging script releases its locks before the detached unit starts, so staging and detached admission are separate phases today. The build workflow sets a 300-second publication reserve in its own deadline and passes the remaining runtime to the privileged worker wrapper.
+
+## Local synthetic fixture baseline at `ff0ccf9`
+
+Five existing fixture scripts passed from the Windows checkout under Git Bash. These tests use source assertions, temporary directories and command stubs. They did not contact the Pi, use the production runner, acquire production locks, start systemd workers, or modify recipes.
+
+The repository Bash instructions say to use the installed Git Bash when WSL Linux utilities fail. At this baseline, the Ubuntu 26.04.1 Rust Coreutils hard-linked payload was empty, so external commands failed and the fixture suite was run with Git Bash. The package was later restored to version 0.10.0-1ubuntu2~26.04.2. The post-repair WSL results follow below. This is a local synthetic baseline for source assertions and stubbed status handling; no real ten-minute lock wait was needed.
+
+```powershell
+& 'C:\Program Files\Git\bin\bash.exe' -lc 'set -euo pipefail; cd /c/Repos/pib-image-builder; test "$(pwd)" = /c/Repos/pib-image-builder; mkdir -p ../../CodexTemp/tmp; export TMPDIR=../../CodexTemp/tmp; checks=(tests/test-e2-self-healing-build-host.sh tests/test-e2-ci-build-resume.sh tests/test-e2-ci-prepare-detached.sh tests/test-e2-ci-privilege-wrapper.sh tests/test-e2-prepare-worker-startup.sh); for check in "${checks[@]}"; do test -f "$check"; done; printf "Repository: %s\nChecks: %s\n" "$PWD" "${#checks[@]}"; for check in "${checks[@]}"; do printf "\n=== %s ===\n" "$check"; bash "$check"; done'
+```
+
+All five passed: `test-e2-self-healing-build-host.sh`, `test-e2-ci-build-resume.sh`, `test-e2-ci-prepare-detached.sh`, `test-e2-ci-privilege-wrapper.sh`, and `test-e2-prepare-worker-startup.sh`. They used source checks and stubs, not a held lock or real ten-minute wait.
+
+## Post-repair Ubuntu WSL baseline at `d4ca57e`
+
+After reinstalling `rust-coreutils` 0.10.0-1ubuntu2~26.04.2, package verification was clean and direct execution of `ls`, `printf`, `echo` and `true` through WSL succeeded. The five shell fixture scripts and `tests/test-portable-builder.py` were then run in Ubuntu 26.04.1 LTS on x86_64. All five shell scripts passed. The Python suite ran 28 tests and passed.
+
+The WSL checkout is mounted at `/mnt/c/Repos/pib-image-builder`. These tests use temporary fixture data and stubs. The Python cache tests operate only under their test temporary directories. This is local Linux test evidence. It does not establish ARM64, real worker or systemd lifecycle behavior.
+
+~~~bash
+set -euo pipefail
+cd /mnt/c/Repos/pib-image-builder
+for check in \
+  tests/test-e2-self-healing-build-host.sh \
+  tests/test-e2-ci-build-resume.sh \
+  tests/test-e2-ci-prepare-detached.sh \
+  tests/test-e2-ci-privilege-wrapper.sh \
+  tests/test-e2-prepare-worker-startup.sh; do
+  printf '=== %s ===\n' "$check"
+  /bin/bash "$check"
+done
+/usr/bin/python3 tests/test-portable-builder.py
+~~~
