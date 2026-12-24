@@ -50,6 +50,9 @@ printf 'datasource_list: [NoCloud, None]\nnetwork: {config: disabled}\n' > /newr
 /bin/busybox mount --move /proc /newroot/proc
 /bin/busybox mount --move /sys /newroot/sys
 /bin/busybox mount --move /dev /newroot/dev
+# The Pi firmware normally runs the SD-card expansion step. The direct
+# kernel boot used here needs the same filesystem growth on the test copy.
+/bin/busybox chroot /newroot /usr/sbin/resize2fs /dev/vda@PART@
 exec /bin/busybox switch_root /newroot /sbin/init
 """
 SERVICE = """[Unit]
@@ -59,9 +62,8 @@ Wants=cloud-init.target
 [Service]
 Type=simple
 ExecStart=/usr/local/lib/pib-boot-test
-StandardOutput=tty
-StandardError=tty
-TTYPath=/dev/ttyAMA0
+StandardOutput=append:/dev/ttyAMA0
+StandardError=append:/dev/ttyAMA0
 [Install]
 WantedBy=multi-user.target
 """
@@ -88,6 +90,19 @@ for ((i=0; i<@SECONDS@; i+=10)); do
   fi
   if [[ -s /var/lib/pib-image/firstboot-complete && ! -e /opt/pib-image/oci/containers.tar ]]; then
     echo PIB_BOOT_TEST=FIRSTBOOT_COMPLETE
+    for path in /usr/local/sbin/pib-first-boot /etc/NetworkManager/dispatcher.d/99-pib-update-ip; do
+      [[ -x "$path" ]] || { echo PIB_BOOT_TEST=RENAMED_PATH_MISSING; systemctl poweroff --no-block; exit 1; }
+    done
+    [[ -d /opt/pib-image && -d /usr/local/lib/pib-image ]] || {
+      echo PIB_BOOT_TEST=RENAMED_PATH_MISSING; systemctl poweroff --no-block; exit 1;
+    }
+    [[ "$(systemctl show pib-first-boot.service -p FragmentPath --value)" == /etc/systemd/system/pib-first-boot.service ]] || {
+      echo PIB_BOOT_TEST=RENAMED_UNIT_MISSING; systemctl poweroff --no-block; exit 1;
+    }
+    for old in /opt/pib-e2 /usr/local/lib/pib-e2 /usr/local/sbin/pib-e2-first-boot /etc/systemd/system/pib-e2-first-boot.service; do
+      [[ ! -e "$old" ]] || { echo PIB_BOOT_TEST=OLD_PATH_PRESENT; systemctl poweroff --no-block; exit 1; }
+    done
+    echo PIB_BOOT_TEST=RENAMED_PATHS_OK
     cat /var/lib/pib-image/firstboot-complete
     systemctl show pib-first-boot.service -p ActiveState -p ExecMainStatus
     docker ps --format '{{.Names}}' || true
@@ -225,6 +240,21 @@ def main():
                 candidates.append((part["size"], number))
         require(candidates, "no ext4 root partition")
         partition = max(candidates)[1]
+        parts = table["partitions"]
+        root_part = parts[partition - 1]
+        require(all(p["start"] <= root_part["start"] for p in parts),
+                "root partition must be last to expand")
+        # Grow only the private decompressed copy. Reserve the final MiB for
+        # partition-table metadata and keep the original start and identity.
+        disk_bytes = max(raw.stat().st_size, 48 * 1024**3)
+        with raw.open("r+b") as disk:
+            disk.truncate(disk_bytes)
+        new_size = disk_bytes // sector - root_part["start"] - 1024**2 // sector
+        require(new_size >= root_part["size"], "invalid expanded partition size")
+        subprocess.run(["sfdisk", "--no-reread", "--no-tell-kernel", "-N",
+                        str(partition), str(raw)],
+                       input=f"start={root_part['start']}, size={new_size}\n",
+                       text=True, check=True, stdout=subprocess.DEVNULL)
         print(f"BOOT_STAGE=prepare_kernel root_partition={partition}", flush=True)
         kernel, initrd, modules = prepare_kit(job, partition, args.timeout)
         overlay = job / "guest.qcow2"
@@ -232,7 +262,7 @@ def main():
         console = job / "console.log"
         cmd = machine_args(4, 6144, console)
         cmd += ["-kernel", str(kernel), "-initrd", str(initrd),
-                "-append", "console=ttyAMA0 panic=30 ds=nocloud",
+                "-append", "console=ttyAMA0 panic=30 ds=nocloud systemd.mask=serial-getty@ttyAMA0.service",
                 "-drive", f"if=none,id=os,format=qcow2,file={overlay}",
                 "-device", "virtio-blk-pci,drive=os",
                 "-drive", f"if=none,id=modules,format=raw,readonly=on,file={modules}",
@@ -252,7 +282,9 @@ def main():
                             recent = stream.read()
                         if any(marker in recent for marker in (
                                 b"PIB_BOOT_TEST=PASS", b"PIB_BOOT_TEST=UI_UNAVAILABLE",
-                                b"PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED", b"PIB_BOOT_TEST=TIMEOUT")):
+                                b"PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED", b"PIB_BOOT_TEST=TIMEOUT",
+                                b"PIB_BOOT_TEST=RENAMED_PATH_MISSING", b"PIB_BOOT_TEST=RENAMED_UNIT_MISSING",
+                                b"PIB_BOOT_TEST=OLD_PATH_PRESENT")):
                             terminal_at = terminal_at or time.monotonic()
                             if time.monotonic() - terminal_at > 20:
                                 break
