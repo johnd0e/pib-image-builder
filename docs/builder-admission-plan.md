@@ -16,7 +16,7 @@ The workflow and installed build wrapper currently cap normal waits at 600 secon
 
 ## Tests and acceptance
 
-Extend tests/test-e2-self-healing-build-host.sh, tests/test-e2-ci-build-resume.sh, tests/test-e2-ci-prepare-detached.sh and tests/test-e2-prepare-worker-startup.sh. Use controlled clock/wait fixtures for the real deadline, already-expired budget, remaining runtime, stage-before-build order, worker failure, same-run reconciliation and clean recovery after interrupted waiting. Exercise both distinct requests and two observers of one request. A third request should remain eligible once active work releases the locks.
+Extend tests/test-self-healing-build-host.sh, tests/test-ci-build-resume.sh, tests/test-ci-prepare-detached.sh and tests/test-prepare-worker-startup.sh. Use controlled clock/wait fixtures for the real deadline, already-expired budget, remaining runtime, stage-before-build order, worker failure, same-run reconciliation and clean recovery after interrupted waiting. Exercise both distinct requests and two observers of one request. A third request should remain eligible once active work releases the locks.
 
 Use a controlled clock to verify that waiting can cross the former 600-second cap, and short-wait fixtures to check continuation after lock release and safe expiry before launch. Assert zero duplicate units, no writes to another run's recipe, and visible wait/recovery markers. Do not spend ten minutes reproducing the current timeout. Then use a separately authorized disposable worker for the backlog-required concurrency, cancellation, failure and recovery checks, all with short waits. There is no need to remeasure idle production locks before implementing.
 
@@ -24,10 +24,15 @@ Use a controlled clock to verify that waiting can cross the former 600-second ca
 
 Coordinate the admission section with the trusted-recipe plan. Explicit stopping of an active worker is covered by the cancellation plan. Any future workflow-wide queue or tighter short-budget admission policy needs separate operator approval if it changes how accepted jobs wait.
 
-## Local candidate
+## Deployment and acceptance
 
-The local candidate implements deadline propagation, bounded lock waiting and
-staged recipe verification. See the [verification results](builder-serialization-checks-results.md)
-for local checks and remaining integration limits. The worker and deployed
-helpers require separate rollout. New prepared runs or forks are needed to
-use the new frozen recipe.
+Deadline propagation, bounded lock waiting and staged recipe verification were
+deployed to the ARM64 worker on 2026-12-24 in commit 7117066. The trusted
+recipe and installed helpers passed host preflight. A fresh pib5edu build
+for v0.7.24 passed through Actions, including image preflight and LAN
+publication. See the [verification results](builder-serialization-checks-results.md).
+
+New prepared runs or forks are needed to use the new frozen recipe. Concurrent
+requests, cancellation and recovery under real systemd contention remain
+separate acceptance checks. Use an authorized disposable worker or a controlled
+isolated experiment before exercising failure paths on a shared host.

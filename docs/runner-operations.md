@@ -76,9 +76,9 @@ before forking.
 
 Use the `pib-e2-image-builder` label for image builds. A second runner needs its own installation directory and systemd service. Never configure it inside an existing runner directory. Keep self-hosted jobs inaccessible to untrusted pull requests.
 
-## Local admission candidate
+## Admission deadlines
 
-Each candidate job passes its absolute worker cutoff through staging and
+Each job passes its absolute worker cutoff through staging and
 build admission. The workflow subtracts five minutes from the six-hour job
 budget once. A waiting worker reports `E2_LOCK_WAIT` and exits with code 75
 when its cutoff expires. Check the observer and worker status before retrying.
@@ -92,5 +92,6 @@ the stage lock before the build lock. Older frozen recipes retain their own
 implementation. Fork a prepared run after refreshing the trusted snapshot to
 use the new recipe.
 
-These changes require the matching host helpers and trusted recipe snapshot
-before deployment. The local candidate has not been installed on the worker.
+Keep installed helpers and the trusted recipe snapshot synchronized with the
+checkout using the [host refresh procedure](host-setup.md#refresh-the-installed-ci-helpers).
+The ARM64 worker was refreshed and passed host preflight on 2026-12-24.

@@ -118,4 +118,24 @@ sandbox allowed the complete rerun to pass.
 
 This establishes ARM64 userland behavior for the tested fixtures. Real
 systemd worker lifecycle, Actions cancellation, production contention and
-physical storage pressure remain unverified. The candidate is uninstalled.
+physical storage pressure were unverified by this synthetic smoke.
+
+## Deployment and live build, 2026-12-24
+
+Commit 71170665837de2d36ec0acb319ba33c3fdd176d2 was published to main
+and installed on the ARM64 worker. The recipe was staged and the root-owned
+helpers and trusted snapshot refreshed through the host update procedure.
+HOST_TRUSTED_RECIPE, BUILD_HOST_PREFLIGHT and RUNNER_CHECK all passed.
+
+[Actions run 51591396660](https://github.com/johnd0e/pib-image-builder/actions/runs/51591396660)
+completed successfully for v0.7.24, pib5edu. Validation took 27 seconds,
+preparation 7 minutes 9 seconds, and build and LAN publication 21 minutes
+1 second. The immutable run ID was 20261224T130819Z-v0.7.24-389513.
+Image preflight and the locked matrix passed. The current and run-specific
+LAN catalogs and the image URL returned HTTP 200 from the worker. The image
+response was sampled without downloading the full file. GitHub Release
+publication was disabled.
+
+The live run exercised normal preparation and build lifecycle. Contention,
+cancellation and failure recovery under systemd remain unverified. Manual
+verification in the Raspberry Pi Imager UI remains pending.
