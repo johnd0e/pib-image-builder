@@ -161,11 +161,11 @@ class HostTests(unittest.TestCase):
                 self.assertIn('== /dev/sdb1 ]]', payload)
 
     def test_refresh_uses_configured_group(self):
-        rendered = host.render((ROOT / "scripts/update-pib-host-helpers-install.sh").read_text(),
-                               "update-pib-host-helpers-install.sh", self.config)
-        self.assertIn("getent group builders", rendered)
-        self.assertIn("chown root:builders", rendered)
-        self.assertIn("root:builders:660", rendered)
+        rendered = host.render((ROOT / "scripts/update-pib-image-builder-helpers.sh").read_text(),
+                               "update-pib-image-builder-helpers.sh", self.config)
+        self.assertIn('getent group "$group"', rendered)
+        self.assertIn('chown "root:$group"', rendered)
+        self.assertIn('"root:$group:660"', rendered)
 
     def test_service_and_policy(self):
         self.assertIn("User=operator", self.render("pib-image-http.service"))
@@ -198,10 +198,10 @@ class HostTests(unittest.TestCase):
         self.assertIn('/usr/local/sbin/pib-check-builder', rendered)
         self.assertIn('id operator', rendered)
         self.assertNotIn('id pib ', rendered)
-        updater = host.render((ROOT / "scripts/update-pib-host-helpers-install.sh").read_text(encoding="utf-8"),
-                              "update-pib-host-helpers-install.sh", self.config)
-        self.assertIn('getent group builders', updater)
-        self.assertIn('root:builders:660', updater)
+        updater = host.render((ROOT / "scripts/update-pib-image-builder-helpers.sh").read_text(encoding="utf-8"),
+                              "update-pib-image-builder-helpers.sh", self.config)
+        self.assertIn('getent group "$group"', updater)
+        self.assertIn('"root:$group:660"', updater)
         self.assertNotIn('root:pib', updater)
         recovery = host.render((ROOT / "scripts/recover-build-host-space-install.sh").read_text(encoding="utf-8"),
                                "recover-build-host-space-install.sh", self.config)

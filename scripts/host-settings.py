@@ -294,7 +294,7 @@ def load_config(http_device=None):
 
 
 HOST_USER_FILES = {
-    "bootstrap-pib-host-install.sh", "update-pib-host-helpers-install.sh",
+    "bootstrap-pib-host-install.sh",
     "recover-build-host-space-install.sh",
     "pib-bootstrap-builder", "pib-check-builder",
     "pib-build-control", "pib-build-control.sudoers",
@@ -355,7 +355,7 @@ HOST_PATH_BINDINGS = {'Invoke-PibBuilderHostSetup.ps1': ['root_device', 'root_pa
  'pib-set-image-variant': ['root_device', 'root_partuuid'],
  'pib-validate-build-lock': ['stage_root'],
  'recover-build-host-space-install.sh': ['data_root', 'http_state_root', 'root_device'],
- 'update-pib-host-helpers-install.sh': ['root_device']}
+ }
 
 
 def bind_host_paths(text, name, cfg):

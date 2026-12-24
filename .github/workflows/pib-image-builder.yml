@@ -54,7 +54,7 @@ jobs:
       - name: Check shell and Python syntax
         run: |
           set -euo pipefail
-          for file in scripts/recover-build-host-space.sh scripts/check-trusted-recipe.sh scripts/pib-cache.sh scripts/bootstrap-pib-host-install.sh scripts/recover-build-host-space-install.sh scripts/update-pib-host-helpers-install.sh; do bash -n "$file"; done
+          for file in scripts/recover-build-host-space.sh scripts/check-trusted-recipe.sh scripts/pib-cache.sh scripts/bootstrap-pib-host-install.sh scripts/recover-build-host-space-install.sh scripts/update-pib-image-builder-helpers.sh; do bash -n "$file"; done
           for file in scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/resolve-release-recovery.sh scripts/bootstrap-pib-image-builder.sh scripts/update-pib-image-builder-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh; do bash -n "$file"; done
           python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py scripts/host-settings.py scripts/install-trusted-recipe.py recipe/pib_download_cache.py recipe/pib-prefetch-models.py recipe/pib-public-keys.py
       - name: Run builder checks
