@@ -25,7 +25,7 @@ Remove dependencies on a predefined host account and reuse verified downloads ac
 - Add a host-wide cache outside immutable run directories. Use content-addressed SHA-256 objects, metadata, per-object locks and partial downloads. Allow the cache root to be selected during host setup.
 - Implement lookup, verification, resumable transfer where supported, atomic publication and explicit last-used timestamps. Serialize concurrent downloads of the same object.
 - Start with the base OS archive and GHCR blobs, then integrate pinned model assets and other downloads. Existing Whisper caching is a migration starting point.
-- Use upstream hashes or OCI digests when available. For mutable URLs or missing hashes, record provenance and observed hashes and apply an explicit freshness policy. Do not assume a URL is immutable.
+- Use upstream hashes or OCI digests when available. Resolve mutable catalogs and tags at each new preparation, then reuse content by identity. Record observed hashes as provenance without assuming a URL is immutable.
 - Keep immutable runs self-contained using verified copies or safe hard links. Avoid modifying linked cache objects. Preserve frozen locks and the ability to resume or fork after cache eviction.
 - Record cache hits, misses, transferred bytes and verification failures. Preserve offline use of prepared inputs.
 
@@ -40,9 +40,9 @@ Remove dependencies on a predefined host account and reuse verified downloads ac
 ## 5. Verification
 
 - Test bootstrap with a non-pib account, non-default paths, invalid settings and unsafe permissions. Confirm target-image account paths remain unchanged.
-- Test cache hits, corruption, interrupted downloads, concurrent requests, freshness policy and offline prepared-run reuse.
+- Test cache hits, corruption, interrupted downloads, concurrent requests, source resolution and offline prepared-run reuse.
 - Test dry-run and applied pruning by age, size and free space, including active readers, hard links and attempts to escape the cache root.
-- Run the canonical repository checks and record results. Validate provisioning on a disposable compatible Linux host, then compare cold and warm builds. Physical boot acceptance remains a separate operator-authorized test.
+- Run the canonical repository checks and record results. Validate provisioning on a disposable compatible Linux host. Verify cache reuse with targeted fixtures and operation timings. Full cold/warm build comparison is optional post-implementation validation. Physical boot acceptance remains a separate operator-authorized test.
 
 ## Delivery order
 
@@ -80,9 +80,9 @@ Replace hardcoded workflow paths with a host-side unprivileged discovery command
 
 Introduce a single cache helper with fetch, inspect and prune operations. Proposed commands are `pib-cache inspect`, `pib-cache prune --older-than 30d --dry-run`, `pib-cache prune --max-size 50G --apply`, and `pib-cache clear --dry-run`. These limits are examples; automatic pruning is disabled until configured.
 
-Use objects/sha256 for immutable content, metadata for provenance and last use, and separate locks and partial files. Use per-key exclusive locks for download and publication; readers hold a compatible lock until the object has been linked or copied. Pruning must acquire the same lock without waiting and recheck eligibility after acquisition. Never unlink lock files while they may be in use. Publish by atomic rename on the same filesystem. Verify content before reuse and reject unsafe file types.
+Use objects/sha256 for immutable content, metadata for provenance and last use, and separate locks and partial files. Use per-key exclusive locks for download and publication; readers hold a compatible lock until the object has been linked or copied. Pruning must acquire the same lock without waiting and recheck eligibility after acquisition. Never unlink lock files while they may be in use. Publish by atomic rename on the same filesystem. Reject unsafe file types. Apply the consumer-specific integrity decisions below, including Docker output checks and no additional model cache-hit verification.
 
-Integrate recipe/pib-e2-acquire-base-os first. If upstream omits a compressed digest, validate extracted identity against official metadata and record the observed compressed digest with its provenance; define revalidation before reuse. Adapt recipe/pib-e2-fetch-ghcr-image.py and acquire-containers to retain verified blobs across successful imports. Reuse the existing Whisper content-addressed entries through a guarded migration. Audit upstream model installers before redirecting their caches; unsupported installers remain isolated until their integrity contract is understood.
+Integrate recipe/pib-e2-acquire-base-os first. If upstream omits a compressed digest, validate extracted identity against official metadata and record the observed compressed digest with its provenance and retain it on cache hits without rehashing the compressed file. Adapt recipe/pib-e2-fetch-ghcr-image.py and acquire-containers to retain verified blobs across successful imports. Reuse the existing Whisper content-addressed entries through a guarded migration. Audit upstream model installers before redirecting their caches; unsupported installers remain isolated until their integrity contract is understood.
 
 Prune by explicit last-use metadata rather than filesystem atime. Select eligible oldest entries until the requested limit is met. Distinguish logical bytes from blocks actually reclaimed, especially for hard-linked run inputs. Skip unknown files and active partial transfers. Restrict deletion to validated cache descendants, without following symlinks. Report unmet space targets without deleting runs.
 
@@ -98,8 +98,8 @@ Prune by explicit last-use metadata rather than filesystem atime. Select eligibl
 
 - Add fixtures for account discovery, explicit override, missing sudo caller, root account rejection, paths with spaces, unsafe permissions and symlink substitution.
 - Extend privilege-wrapper, self-healing host, publication, workflow dispatch and space recovery tests. Verify the wrapper cannot be redirected by environment variables.
-- Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, missing digest freshness and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
-- Exercise a non-default host account on a disposable compatible ARM64 Linux host. Compare cold and warm runs with identical pinned inputs and verify manifests and offline reuse after cache eviction.
+- Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, catalog and tag resolution, and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
+- Exercise a non-default host account on a disposable compatible ARM64 Linux host. Verify manifests and offline reuse after cache eviction. Measure individual operations only when their results inform an open decision; do not require a cold/warm build comparison.
 - Run the shell suite in [portable builder validation](portable-builder-validation.md) and tests/test-ghcr-docker-load.py. Record exact outcomes and separate static checks from physical boot acceptance.
 ## Cache integrity assessment, 2026-12-24
 
@@ -112,11 +112,11 @@ hard links can share an inode with the cache.
 | Object | Downstream check | Decision |
 | --- | --- | --- |
 | Base OS XZ | Full XZ decode checks block CRC64; the extracted image is checked against the official size and SHA-256. | Candidate for removing a redundant compressed-object verification on a cache hit, with mandatory extracted verification and bounded temporary output. |
-| GHCR OCI blobs | The fetch helper checks descriptor size and SHA-256 before passing blobs to docker load. The later saved archive and config checks serve different identities. | Keep blob verification. Docker import behavior for corrupt descriptors has not been independently established here. |
-| Whisper and Supertone files | Prefetch checks pinned file hashes. Files are consumed as model data without a general archive integrity check. | Keep verification of each pinned file. |
-| Robot model ZIP | The selected backend installer verifies the pinned archive SHA-256 before extraction. | Keep one check against the pin before extraction. Consider eliminating an earlier duplicate cache check only where the later check is guaranteed. |
-| OAK tar.gz | The backend verifies the archive SHA-256 before extraction and verifies extracted files against its manifest. | Keep the pre-extraction archive check and manifest checks. An existing verified model tree can avoid extraction. |
-| Cached model trees | tree-run holds a lock and passes the tree path to the backend. OAK checks its manifest; other or older installers may differ. | Retain consumer-specific validation. Do not treat the tree key as a digest of its current contents. |
+| GHCR OCI blobs | The fetch helper checks descriptor size and SHA-256 before passing blobs to docker load. The later saved archive and config checks serve different identities. | Decision superseded below by the operator decision on Docker output. |
+| Whisper and Supertone files | Prefetch checks pinned file hashes. Files are consumed as model data without a general archive integrity check. | No additional cache-hit model verification is planned. |
+| Robot model ZIP | The selected backend installer verifies the pinned archive SHA-256 before extraction. | No additional cache-hit model verification is planned. Existing installer checks remain unchanged. |
+| OAK tar.gz | The backend verifies the archive SHA-256 before extraction and verifies extracted files against its manifest. | No additional cache-hit model verification is planned. Existing installer checks remain unchanged. |
+| Cached model trees | tree-run holds a lock and passes the tree path to the backend. OAK checks its manifest; other or older installers may differ. | No additional cache-tree verification is planned. Existing consumer checks remain unchanged. |
 
 The base OS archive for the recorded build had no official compressed SHA-256.
 The observed compressed digest is used for cache addressing. The official raw
@@ -138,3 +138,112 @@ interrupted writes and atomic promotion. Keep the official raw digest check.
 For pinned model archives, preserve verification before parsing untrusted
 archive contents. Benchmark any change against the complete acquisition path
 before rollout. The working recipe remains unchanged.
+### Docker import experiment, 2026-12-24
+
+The working ARM64 Docker daemon (overlayfs) was tested with three small,
+uniquely tagged synthetic OCI archives. No containers were started.
+The valid control loaded and saved successfully. Two other archives retained
+the original layer descriptor and supplied a bit-flipped layer or a different
+valid gzip layer of the same size.
+
+| Case | docker load exit | docker save exit | Expected layer present in export |
+| --- | ---: | ---: | --- |
+| Valid | 0 | 0 | Yes |
+| Bit flip | 0 | 0 | No |
+| Wrong valid layer | 0 | 0 | No |
+
+For both corrupt cases the daemon reported `Error unpacking image` and
+`content digest ... not found` while still reporting a loaded tag and returning
+zero. The saved archive lacked the expected compressed and raw layer hashes.
+The uniquely labeled test images were removed by verified ID after the test.
+
+
+### Operator decision, 2026-12-24
+
+For future implementation, inspect Docker load output for errors as well
+as checking its exit status. Treat reported unpacking or content digest
+errors as failure even when Docker returns zero. The operator accepts the
+limitations of relying on Docker's output and elects to forgo a separate
+full cache-hit OCI hash pass. Validate output handling with the corrupt
+fixtures above and ensure failed imports cannot be promoted or reused.
+
+Do not add independent cache-hit integrity checks for model files,
+archives or trees. Existing upstream installer checks remain in place.
+This decision can be revisited if failures or requirements change.
+
+These are planning decisions. The working recipe remains unchanged.
+
+## Source freshness and optimization documentation decisions
+
+Resolve the Raspberry Pi Imager catalog and tagged GHCR manifests for each
+new preparation. Reuse base OS archives by the official extracted-image
+SHA-256 and GHCR blobs by their descriptor digests under the Docker handling
+decision above. Preserve frozen inputs for prepared runs and forks.
+
+Keep the observed compressed Base OS SHA-256 as historical provenance on
+cache hits. Retain the official extracted-image size and digest check.
+Record the original archive provenance accurately. If the catalog changes
+the compressed size for the same extracted digest, treat the size mismatch
+as a cache miss and fetch the current archive.
+
+Keep small installers and signing keys, including Hermes and the Docker,
+Tinkerforge and Rospian APT keys, outside the shared cache. Fetch them live
+where the existing installation requires them. Pinned model release assets
+need no URL freshness timer. Do not introduce a generic TTL or stale-source
+fallback. Revisit this policy if a real cache consumer requires it.
+
+### Documentation deliverable
+
+Add docs/build-optimizations.md before completing the cache rollout. List
+the optimizations actually used, their rationale and expected benefits,
+their applicability and limitations, and the checks that remain in place.
+Cover content reuse, source resolution, historical hashes, Docker output
+handling, model cache policy, and any implemented Base OS read reduction.
+Describe failure and recovery behavior, including stale sources, partial
+imports and cache eviction. Separate measured results from estimates and
+link to the validation evidence and this plan. Update the documentation
+index where applicable. Keep proposed optimizations clearly marked until
+implemented and verified.
+
+## Measurement scope
+
+Do not repeat full-build comparisons to demonstrate that cache reuse saves downloads. Time the remaining Base OS compressed-file hash and required extraction/verification on representative files, recording size, environment and cache effects. Docker output handling and model verification decisions are already accepted; test their behavior during implementation without repeating performance benchmarks. Record results here and distinguish observed timings from estimated savings.
+
+### Base OS targeted measurement, 2026-12-24
+
+Measured the official 2026-12-24 Raspberry Pi OS 64-bit archive in WSL
+(xz 5.8.3, Windows NTFS via /mnt/c). The archive was 1,186,986,032 bytes
+and the extracted image was 5,821,693,952 bytes. The raw SHA-256 matched
+the official catalog.
+
+| Operation | Elapsed |
+| --- | ---: |
+| Compressed SHA-256, first read | 6.108 s |
+| Compressed SHA-256, second read | 6.231 s |
+| xz -T0 extraction to temporary file | 97.917 s |
+| Extracted image SHA-256 | 46.366 s |
+
+These are workstation measurements with OS caching uncontrolled. They do
+not predict ARM64 or Linux-native filesystem timings. Avoiding one separate
+compressed hash pass could save roughly 6 seconds in this environment.
+Cache helper verification may perform additional reads and needs separate
+accounting when implementing the change. The temporary raw image was removed.
+No full build comparison was performed.
+
+### Base OS cache-hit validation experiment, 2026-12-24
+
+An isolated WSL fixture used an 8 MiB payload and XZ with CRC64. The
+prototype skipped compressed SHA-256, extracted to a temporary file with an
+output-size bound, then checked the exact raw size and SHA-256 before atomic
+promotion. The valid archive passed. A bit flip and truncation failed in
+XZ, a valid wrong archive failed the raw SHA-256 check, and oversized and
+undersized output were rejected. The prior destination survived every
+failure and temporary files were removed.
+
+Decision: a cache hit can skip the compressed-file hash if the official raw
+size and digest remain mandatory before promotion. Preserve the observed
+compressed hash as historical provenance. Retain safe cache path and size
+checks. Implement and test bounded temporary output and cleanup in the
+actual acquisition path before rollout. This fixture establishes behavior,
+not production performance; the separate full-size timing above measures
+the cost of the redundant read. The working recipe is unchanged.
