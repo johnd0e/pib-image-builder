@@ -244,13 +244,20 @@ def validate(config):
 
 
 def http_candidate_port(unit):
-    # Reject overrides rather than interpreting arbitrary systemd syntax.
+    # Support the documented service-specific port override. Refuse other
+    # effective drop-ins instead of interpreting arbitrary systemd syntax.
+    overrides = {}
     for directory in command("systemd-analyze", "unit-paths").splitlines():
         base = Path(directory)
-        for name in ("service.d", "pib-.service.d", "pib-image-.service.d", "pib-image-http.service.d"):
+        for name in ("service.d", "pib-.service.d", "pib-image-.service.d",
+                     "pib-image-http.service.d"):
             path = base / name
-            if path.exists() or path.is_symlink():
-                raise ValueError(f"HTTP unit overrides require manual review: {path}")
+            if not path.exists():
+                continue
+            for entry in path.glob("*.conf"):
+                if name != "pib-image-http.service.d" or entry.is_symlink() or not entry.is_file():
+                    raise ValueError(f"HTTP unit override requires manual review: {entry}")
+                overrides.setdefault(entry.name, entry)
         alternative = base / "pib-image-http.service"
         if base != Path("/etc/systemd/system") and (alternative.exists() or alternative.is_symlink()):
             raise ValueError(f"alternative HTTP unit requires manual review: {alternative}")
@@ -273,7 +280,21 @@ def http_candidate_port(unit):
                         ports.append(item.split("=", 1)[1])
     if len(ports) != 1 or not ports[0].isdigit() or not 1 <= int(ports[0]) <= 65535:
         raise ValueError("HTTP unit must specify one valid port")
-    return int(ports[0])
+    port = int(ports[0])
+    for name in sorted(overrides):
+        section = ""
+        for line in overrides[name].read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line == "[Service]":
+                section = line
+                continue
+            match = re.fullmatch(r"Environment=PIB_IMAGE_HTTP_PORT=([0-9]+)", line)
+            if section != "[Service]" or not match or not 1 <= int(match[1]) <= 65535:
+                raise ValueError(f"HTTP unit override requires manual review: {overrides[name]}")
+            port = int(match[1])
+    return port
 
 
 def http_port():

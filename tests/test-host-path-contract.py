@@ -68,9 +68,20 @@ class HostPaths(unittest.TestCase):
                              "pib-image-http.service.d", "pib-image-http.service"):
                     override = root / name
                     override.mkdir()
-                    with self.assertRaisesRegex(ValueError, "manual review"):
-                        host.http_candidate_port(unit)
-                    override.rmdir()
+                    if name.endswith(".d"):
+                        self.assertEqual(host.http_candidate_port(unit), 9123)
+                        (override / "10-test.conf").write_text("[Service]\nEnvironment=PIB_IMAGE_HTTP_PORT=9234\n")
+                        if name == "pib-image-http.service.d":
+                            self.assertEqual(host.http_candidate_port(unit), 9234)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "manual review"):
+                                host.http_candidate_port(unit)
+                        (override / "10-test.conf").unlink()
+                        override.rmdir()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "manual review"):
+                            host.http_candidate_port(unit)
+                        override.rmdir()
                 for directive in ("EnvironmentFile=/etc/example", "UnsetEnvironment=PIB_IMAGE_HTTP_PORT",
                                   "PassEnvironment=PIB_IMAGE_HTTP_PORT", "Environment=PIB_IMAGE_HTTP_PORT=70000"):
                     unit.write_text("[Service]\n" + directive + "\n")
