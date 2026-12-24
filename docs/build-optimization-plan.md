@@ -80,6 +80,28 @@ Verify independent decoding, content-size handling, seek-table integrity, Imager
 
 Source inspected at builder `174274f654689e5e9090b78b87a6a953533f4920` and SD pipeline `6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb`. Both local clones were indexed and searched with JCodeMunch, with source checks against the working trees. DeepWiki index dates and source revisions could not be verified on 2026-12-24. The baseline uses the checked-out source.
 
+## Observed PIMOD build durations, 2026-12-24
+
+The following successful Actions runs provide a preliminary range for
+`pimod_build`. Durations were calculated from the first stage heartbeat
+(timestamp minus elapsed seconds) and the stage end timestamp. Repeated log
+lines were counted once.
+
+| Date | Variant | PIMOD duration | Actions run |
+| --- | --- | ---: | --- |
+| 2026-12-24 | pib5edu | 13 min 50 s | [51591396660](https://github.com/johnd0e/pib-image-builder/actions/runs/51591396660) |
+| 2026-12-23 | pib5edu | 14 min 58 s | [51406746719](https://github.com/johnd0e/pib-image-builder/actions/runs/51406746719) |
+| 2026-12-23 | pib5edu | 11 min 39 s | [51340964992](https://github.com/johnd0e/pib-image-builder/actions/runs/51340964992) |
+| 2026-12-23 | pib4edu | 17 min 16 s | [51306610420](https://github.com/johnd0e/pib-image-builder/actions/runs/51306610420) |
+| 2026-12-22 | pib5edu | 14 min 06 s | [51086037481](https://github.com/johnd0e/pib-image-builder/actions/runs/51086037481) |
+| 2026-12-22 | pib5advanced | 11 min 06 s | [51077772400](https://github.com/johnd0e/pib-image-builder/actions/runs/51077772400) |
+
+The mean is approximately 13 min 49 s, with a range of 11 min 06 s to
+17 min 16 s. These runs differ in variant and conditions, so the figures
+are not a controlled comparison. They support profiling PIMOD's internal
+steps before selecting an optimization. They do not measure those steps
+individually.
+
 ## Synthetic experiment results, 2026-12-24
 
 The [v0.7.24 pib5edu run](https://github.com/johnd0e/pib-image-builder/actions/runs/51591396660)
