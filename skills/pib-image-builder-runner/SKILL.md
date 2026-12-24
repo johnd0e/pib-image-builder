@@ -14,7 +14,13 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
    installed host, review `python3 scripts/host-settings.py show` and confirm
    the account and storage. Require the
    [host checks](../../docs/host-setup.md#verify-the-build-host), including the
-   Docker OCI probe, before scheduling builds.
+   Docker OCI probe, before scheduling builds. Resolve paths from the host
+   settings. The naming cutover targets `HOME/pib-image-stage`,
+   `STAGE/cache/downloads`, `/var/lib/pib-image-build/data` and
+   `HOME/.local/state/pib-image-http`. Until the cutover is implemented and
+   authorized, use the installed settings. For existing hosts follow the
+   [cutover plan](../../docs/e2-host-cutover-plan.md); preserve custom roots,
+   data and publication records.
 3. Follow [runner operations](../../docs/runner-operations.md) for registration
    or transfer. Use a distinct installation directory for an additional
    runner. Preserve other registrations and check the displayed identity
