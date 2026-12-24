@@ -101,3 +101,40 @@ Prune by explicit last-use metadata rather than filesystem atime. Select eligibl
 - Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, missing digest freshness and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
 - Exercise a non-default host account on a disposable compatible ARM64 Linux host. Compare cold and warm runs with identical pinned inputs and verify manifests and offline reuse after cache eviction.
 - Run the shell suite in [portable builder validation](portable-builder-validation.md) and tests/test-ghcr-docker-load.py. Record exact outcomes and separate static checks from physical boot acceptance.
+## Cache integrity assessment, 2026-12-24
+
+Reviewed cache consumers and the selected backend's v0.7.24 installers.
+The stored digest identifies the expected object. It cannot establish that
+the current bytes still match. Cache locks coordinate cooperating processes
+and do not prevent arbitrary writes to the underlying files. OCI run-local
+hard links can share an inode with the cache.
+
+| Object | Downstream check | Decision |
+| --- | --- | --- |
+| Base OS XZ | Full XZ decode checks block CRC64; the extracted image is checked against the official size and SHA-256. | Candidate for removing a redundant compressed-object verification on a cache hit, with mandatory extracted verification and bounded temporary output. |
+| GHCR OCI blobs | The fetch helper checks descriptor size and SHA-256 before passing blobs to docker load. The later saved archive and config checks serve different identities. | Keep blob verification. Docker import behavior for corrupt descriptors has not been independently established here. |
+| Whisper and Supertone files | Prefetch checks pinned file hashes. Files are consumed as model data without a general archive integrity check. | Keep verification of each pinned file. |
+| Robot model ZIP | The selected backend installer verifies the pinned archive SHA-256 before extraction. | Keep one check against the pin before extraction. Consider eliminating an earlier duplicate cache check only where the later check is guaranteed. |
+| OAK tar.gz | The backend verifies the archive SHA-256 before extraction and verifies extracted files against its manifest. | Keep the pre-extraction archive check and manifest checks. An existing verified model tree can avoid extraction. |
+| Cached model trees | tree-run holds a lock and passes the tree path to the backend. OAK checks its manifest; other or older installers may differ. | Retain consumer-specific validation. Do not treat the tree key as a digest of its current contents. |
+
+The base OS archive for the recorded build had no official compressed SHA-256.
+The observed compressed digest is used for cache addressing. The official raw
+image digest remains mandatory. The acquisition script also computes the
+compressed digest for provenance, so bypassing Cache.get verification alone
+would leave another full compressed read. Any change must specify whether
+that field is a fresh observation or historical provenance.
+
+An isolated WSL fixture confirmed that Cache.get rejects a same-size
+corruption and preserves its destination. XZ, gzip and ZIP fixtures detected
+a flipped payload byte when fully decoded or tested. A different valid XZ
+or gzip file decoded successfully and had a different SHA-256. These fixtures
+do not establish Docker's handling of corrupt OCI descriptors.
+
+Prioritize removing duplicate checks only along a path with a guaranteed
+later check of the same identity. For base OS, test hit and miss paths with
+same-size corruption, a valid wrong archive, truncation, bounded expansion,
+interrupted writes and atomic promotion. Keep the official raw digest check.
+For pinned model archives, preserve verification before parsing untrusted
+archive contents. Benchmark any change against the complete acquisition path
+before rollout. The working recipe remains unchanged.
