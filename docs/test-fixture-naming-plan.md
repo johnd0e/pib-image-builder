@@ -1,6 +1,6 @@
 # Test Fixture Naming Implementation Plan
 
-**Status:** Rename implemented. Local checks passed except the Docker-backed GHCR check, which remains pending for a suitable disposable Docker daemon.
+**Status:** Rename implemented. The Docker-backed GHCR check passed on an isolated containerd-snapshotter daemon on 2026-12-24. See [the recorded results](portable-builder-validation.md#ghcr-docker-load-acceptance-2026-12-24). The optional portable-account container check remains separate.
 
 At base `ff92287`, all 36 renamed files retained their Git blob and executable mode. The original and renamed shell suites and workflow-dispatch check passed in Ubuntu WSL x86_64. All renamed files were LF-only and passed `bash -n`.
 

@@ -38,3 +38,20 @@ image prerequisites. Verify physical boot and device readiness separately on
 authorized hardware. Use the [first-boot guide](first-boot.md) for status and
 recovery checks, and record the precise image, variant, boot results and any
 intervention.
+
+## GHCR Docker load acceptance, 2026-12-24
+
+The isolated ARM64 test ran `python3 tests/test-ghcr-docker-load.py` against
+two temporary Docker daemons with separate data, execution and socket paths.
+The fixture simulates registry responses and creates a small OCI image.
+It checks load, inspect and the saved config digest. It does not test live
+GHCR connectivity or import a full production image.
+
+| Docker storage | Result |
+| --- | --- |
+| overlay2, containerd snapshotter disabled | FAIL: archive does not contain manifest.json |
+| containerd snapshotter enabled (overlayfs) | PASS: GHCR_DOCKER_LOAD=PASS |
+
+The temporary daemons had no bridge or iptables configuration. Their
+directories were removed after the test. The worker's original Docker daemon
+still reported overlayfs afterwards. No production Docker configuration changed.
