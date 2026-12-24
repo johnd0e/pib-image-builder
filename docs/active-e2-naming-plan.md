@@ -13,10 +13,40 @@
 ## Constraints and contracts
 
 - Support exactly one current frozen naming set. Remove branches for historical file sets, historical worker names and legacy staged layout. Keep the existing lock schema version and `urn:pib-image-builder:build-lock:v1` identifier because the JSON format stays the same. Historical artifacts can age out under the existing retention policy.
-- Keep the configured account, mount/device identities, stage lock basename and configuration schema. Adopt neutral default storage paths: `HOME/pib-image-stage`, `STAGE/cache/downloads`, and `/var/lib/pib-image-build/data`. Use `HOME/.local/state/pib-image-http` for HTTP publication state. Move matching old defaults during the controlled host cutover; retain explicitly configured custom roots unless the operator supplies a reviewed mapping. Preserve data and publication records.
+- Keep the configured account, mount/device identities, stage lock basename and existing configuration fields. Extend the schema only for required configurable paths. Adopt neutral default storage paths: `HOME/pib-image-stage`, `STAGE/cache/downloads`, and `/var/lib/pib-image-build/data`. Use `HOME/.local/state/pib-image-http` for HTTP publication state. Move matching old defaults during the controlled host cutover; retain explicitly configured custom roots unless the operator supplies a reviewed mapping. Preserve data and publication records.
 - Rename the global mutex to `/run/lock/pib-image-build.lock` with `/etc/tmpfiles.d/pib-image-build-lock.conf`. Retain the same inode while processes are using a given lock and across same-version helper refresh. Switch to the new inode only after draining all old lock users. Preserve root ownership, configured build group, mode `0660`, lock order, lock modes and deadlines.
 - Keep the configured Imager origin, TCP port, bind/access policy, request paths, existing icon URL `pib-e2-icon.svg`, artifact names. Move the default publication state as described in the host cutover plan while preserving its records and public URLs. Preserve the records and behavior of live feeds, including publication and cleanup synchronization. The service and server executable can have neutral names independently of those addresses.
 - Preserve workflow file path, dispatch inputs, job outputs, public release naming, build status file schema and like-for-like release semantics. No alias is needed for removed historical helper, marker, environment or unit names. Coordinate changes to actively used documented interfaces with their consumers before cutover.
+
+## Host configuration and optional multiple instances
+
+- Make the root-owned host configuration the source of deployment paths for
+  bootstrap, workers, privileged helpers, cleanup, HTTP and KVM. Keep fixed OS
+  installation locations and paths inside the produced image as separate
+  contracts. Replace deployment-path text substitutions with explicit values
+  or a generated, validated configuration consumed by the relevant scripts.
+- Preflight must verify the intended filesystem is mounted and writable by
+  the required account before creating data. Record expected filesystem
+  identity during provisioning; do not silently use the parent filesystem
+  when a required mount is absent. Check permissions, ownership, path overlap
+  and available space. Keep the publication state path configurable.
+- Evaluate multiple pipelines on one host as an optional design. Inventory
+  collisions in configuration, stage/data/cache roots, trusted snapshots,
+  service units and ports, runner labels, sudo policy, locks, transient units
+  and cleanup. Estimate the changes and operational burden against using
+  separate hosts. Adopt instance identifiers only if isolation stays simple
+  and the benefit justifies the cost. Otherwise keep one instance per host
+  and document the limitation.
+- If adopted, give each instance distinct mutable paths, service identity,
+  HTTP port and job namespace. Explicitly decide which resources remain
+  host-wide: Docker, privileged installation, shared cache and build admission.
+  Preserve host-wide serialization where resources require it; share caches
+  only through the existing locking and validation protocol. Do not treat
+  instance names as a security boundary. Restrict privileged helpers to
+  root-owned instance mappings and authorized accounts.
+- Test default and custom paths, missing mounts and denied access. If multiple
+  instances are adopted, test concurrent operations, conflicting configuration
+  rejection, cleanup and rollback without affecting the other instance.
 
 ## Naming decisions
 
@@ -57,7 +87,8 @@ The locked flash interlock and its worker must still agree on `pib-flash-…` tm
 
 ## Task 2 — Update shared runtime and tooling
 
-- [ ] Rename the active host and staged helper sources as mapped. Update every literal basename branch and literal substitution in `scripts/host-settings.py`; use the neutral defaults above, derive the default cache from the stage root, and verify default and custom user/group, stage, cache, data and HTTP state paths. Update bootstrap, cleanup, inspection, export, service and KVM consumers together. Do not combine this with a renderer redesign.
+- [ ] First evaluate the host configuration and optional multiple-instance design above. Record the decision before implementing it. Verify all deployment-path consumers, including privileged helpers, HTTP state, cleanup and KVM, against the same validated configuration.
+- [ ] Rename the active host and staged helper sources as mapped. Update every literal basename branch and literal substitution in `scripts/host-settings.py`; use the neutral defaults above, derive the default cache from the stage root, and verify default and custom user/group, stage, cache, data and HTTP state paths. Update bootstrap, cleanup, inspection, export, service and KVM consumers together. Limit renderer changes to the deployment-path contract; avoid an unrelated redesign.
 - [ ] Include the storage migration in the administrative cutover, not ordinary helper refresh. Inventory actual configured roots and publication index paths. Preserve existing data, permissions, ownership and hard links; use a same-filesystem rename when safe. Refuse mount-point or cross-filesystem moves without a separately verified migration procedure. Test default and custom roots, publication records, rollback and interrupted transitions. Follow the [host cutover plan](e2-host-cutover-plan.md).
 - [ ] Update all global mutex callers and tmpfiles rule in one patch. Verify the staging lock is acquired in the existing order relative to the build lock. Cover build, cleanup, publication, preflight and refresh. Keep the separate per-run locks and candidate/download cache locks.
 - [ ] Update machine contracts end to end, including `PIB_IMAGE_INPUT_PREPARATION_PASS`, `PIB_IMAGE_RECIPE_STAGE_SHA256`, `PIB_IMAGE_BUILD_STARTED` and `PIB_IMAGE_BUILD_ALREADY_ACTIVE`. Audit prepare and build lifecycle marker variants, shell and Python literals, and workflow expressions for both producers and readers. Update `PIB_E2_TRUSTED_RECIPE_DIR` and both deadline variables on both sides of the launch boundary. Keep exit codes, retry markers and required tags consistent.
