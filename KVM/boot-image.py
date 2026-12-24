@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -59,8 +60,24 @@ WantedBy=multi-user.target
 """
 OBSERVER = r"""#!/bin/bash
 set -u
+shopt -s extglob
 echo PIB_BOOT_TEST=OBSERVER_STARTED
 for ((i=0; i<@SECONDS@; i+=10)); do
+  if (( i % 60 == 0 )); then
+    echo "PIB_BOOT_PROGRESS=uptime_$i"
+    systemctl show pib-first-boot.service cloud-init.target cloud-final.service -p Id -p ActiveState -p SubState -p ExecMainStatus
+    if [[ -r /var/log/pib-firstboot.log ]]; then
+      grep -E '^Stage:|^PIB_IMAGE_FIRSTBOOT_READY' /var/log/pib-firstboot.log | tail -n 3 || true
+    fi
+  fi
+  if (( i >= 300 )) && [[ ! -s /var/lib/pib-image/firstboot-complete ]] &&
+     [[ "$(systemctl show pib-first-boot.service -p ActiveState --value)" != @(active|activating) ]]; then
+    echo PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED
+    systemctl show pib-first-boot.service -p LoadState -p ActiveState -p SubState -p UnitFileState -p ExecMainStatus
+    systemctl list-jobs --no-pager || true
+    systemctl poweroff --no-block
+    exit 1
+  fi
   if [[ -s /var/lib/pib-image/firstboot-complete && ! -e /opt/pib-image/oci/containers.tar ]]; then
     echo PIB_BOOT_TEST=FIRSTBOOT_COMPLETE
     cat /var/lib/pib-image/firstboot-complete
@@ -207,7 +224,7 @@ def main():
         console = job / "console.log"
         cmd = machine_args(4, 6144, console)
         cmd += ["-kernel", str(kernel), "-initrd", str(initrd),
-                "-append", "console=ttyAMA0 panic=30 systemd.unit=multi-user.target",
+                "-append", "console=ttyAMA0 panic=30",
                 "-drive", f"if=none,id=os,format=qcow2,file={overlay}",
                 "-device", "virtio-blk-pci,drive=os",
                 "-drive", f"if=none,id=modules,format=raw,readonly=on,file={modules}",
@@ -228,7 +245,8 @@ def main():
                         proc.kill()
                         proc.wait()
         text = console.read_text(errors="replace") if console.exists() else ""
-        markers = [line.strip() for line in text.splitlines() if line.startswith("PIB_BOOT_TEST=")]
+        markers = [line.strip() for line in text.splitlines()
+                   if line.startswith(("PIB_BOOT_TEST=", "PIB_BOOT_PROGRESS="))]
         print("\n".join(markers), flush=True)
         require(proc.returncode == 0 and "PIB_BOOT_TEST=PASS" in markers,
                 "guest did not pass; inspect private console.log and qemu.log")
@@ -242,7 +260,12 @@ def main():
                 path.unlink()
 
 
+def interrupted(_signum, _frame):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
     try:
         main()
     except (ValueError, OSError, subprocess.SubprocessError) as error:

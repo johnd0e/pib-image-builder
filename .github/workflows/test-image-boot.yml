@@ -5,7 +5,11 @@ on:
     inputs:
       run_id:
         description: Immutable build run ID containing one candidate image
-        required: true
+        required: false
+        type: string
+      cleanup_job:
+        description: Remove temporary files from a stopped boot job (run ID-attempt)
+        required: false
         type: string
 
 permissions:
@@ -22,7 +26,17 @@ jobs:
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
+      - name: Clean stopped boot job
+        if: inputs.cleanup_job != ''
+        env:
+          PIB_CLEANUP_JOB: ${{ inputs.cleanup_job }}
+          PIB_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -Eeuo pipefail
+          [[ -z "$PIB_RUN_ID" && "$PIB_CLEANUP_JOB" =~ ^[0-9]+-[0-9]+$ ]]
+          python3 KVM/cleanup-boot-test.py "$PIB_CLEANUP_JOB"
       - name: Boot candidate on disposable ARM64 KVM disk
+        if: inputs.cleanup_job == ''
         env:
           PIB_RUN_ID: ${{ inputs.run_id }}
         shell: bash
