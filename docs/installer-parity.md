@@ -1,5 +1,32 @@
 # Image builder and standard PIB installer
 
+## Latest upstream review — v0.7.24 to v0.7.25
+
+Reviewed the backend from
+[e1e3e241](https://github.com/pib-rocks/pib-backend/commit/e1e3e241f07d4b47c78c7fa77fcef66e74341435)
+to [d60b3218](https://github.com/pib-rocks/pib-backend/commit/d60b3218c059e62e17505860d2bffc3fb5fb5239).
+The previous documented installer audit names v0.7.24. For Cerebra, the
+comparison uses its matching v0.7.24 tag
+[54d9afbe](https://github.com/pib-rocks/cerebra/commit/54d9afbe00350e208e0126d8ab6c3c44c6cb26b8)
+and [67b32827](https://github.com/pib-rocks/cerebra/commit/67b32827c74a23023bc0a83b6268d44410a1cadd).
+The earlier audit did not record a Cerebra commit, so the matching tag is the
+comparison baseline. Both current main trees match their v0.7.25 tags. This is
+a source review independent of image build or release publication.
+
+| Change | Image recipe disposition |
+| --- | --- |
+| Cerebra desktop shortcut and launcher | `pib-e2-finalize` already detects and copies the selected backend launcher, registers the non-executable link and preserves the separate Hardware IDs readiness launcher. The embedded fallback remains for source trees without the helper. |
+| Robot model for pib4edu | The installer aliases its bundle to pib5edu and reads the bundle's pinned hash. `pib-e2-acquire-assets` already resolves aliases and calls the pinned installer with `PIB_ROBOT_MODEL_SKIP_DB=1` for each variant. |
+| Joint bindings and motor parameters | The new backend includes pib4edu bindings and updated left-arm parameters. The pinned Compose command runs `seed_db` on startup, which now also reconciles existing databases. No separate image-side seed is required. |
+| ReSpeaker and HDMI matching | The updated POSIX-compatible WirePlumber configuration is copied from the pinned backend by `pib-e2-build-apps`. |
+| Hermes profile handling | The model parsing and profile-cloning fixes are in the pinned backend client. They require the updated backend code, with no additional image configuration identified. |
+| Blockly and Cerebra generator changes | The changed joint directions are application code supplied by the selected backend and Cerebra revisions. No separate recipe copy is maintained. |
+
+No additional recipe adaptation was identified for this delta. The existing
+alias and launcher tests cover the relevant selection paths. Static review
+does not establish physical joint motion, audio matching or desktop behavior
+on a robot. Validate those separately with the selected image and hardware.
+
 ## Scope
 
 The reference is the selected backend release's `setup/setup-pib.sh`, its
