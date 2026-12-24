@@ -26,13 +26,29 @@ Coordinate the admission section with the trusted-recipe plan. Explicit stopping
 
 ## Deployment and acceptance
 
-Deadline propagation, bounded lock waiting and staged recipe verification were
-deployed to the ARM64 worker on 2026-12-24 in commit 7117066. The trusted
-recipe and installed helpers passed host preflight. A fresh pib5edu build
-for v0.7.24 passed through Actions, including image preflight and LAN
-publication. See the [verification results](builder-serialization-checks-results.md).
+**Implementation deployed; acceptance experiment pending.**
 
-New prepared runs or forks are needed to use the new frozen recipe. Concurrent
-requests, cancellation and recovery under real systemd contention remain
-separate acceptance checks. Use an authorized disposable worker or a controlled
-isolated experiment before exercising failure paths on a shared host.
+Deadline propagation, bounded lock waiting and staged recipe verification were
+deployed to the ARM64 worker on 2026-12-24 in commit 7117066. Host preflight,
+local lock fixtures and a normal fresh pib5edu build passed. See the
+[verification results](builder-serialization-checks-results.md).
+
+### Acceptance experiment
+
+On an authorized disposable worker with real systemd services and isolated
+storage, run two distinct requests with a short, controlled hold in the first
+operation. Confirm the second reports waiting, does not alter active inputs,
+and proceeds after the first releases its locks without a manual retry.
+Check stage-before-build lock order and that only one conflicting worker runs.
+
+Repeat with the waiting request cancelled and with the active worker failing
+or being explicitly stopped. Confirm the waiting request remains safe, locks
+are released after the worker exits, and a fresh request can complete without
+duplicate workers or stale state. Distinguish an observer disconnect from an
+explicit worker stop. Do not inject faults or publish from the shared builder.
+
+Record request and unit IDs, relevant timestamps, lock/wait markers, exit
+states and the final result in the [verification results](builder-serialization-checks-results.md).
+Mark acceptance complete only after these cases pass. The former 600-second
+limit is covered by the controlled-clock fixture; no ten-minute wait is needed.
+FIFO ordering and automatic recipe synchronization are outside this experiment.

@@ -126,28 +126,14 @@ Acceptance criteria
 
 ## Serialize builder operations and wait for completion
 
-The stage-before-build lock order already protects active inputs. Make new
-requests wait for the active preparation or build to finish before changing
-local recipes. Remove the separate 600-second lock-wait limit for normal
-contention, while accounting for GitHub Actions job limits.
+Implementation is deployed. Normal builds and local lock fixtures passed.
+The remaining work is the [acceptance experiment](builder-admission-plan.md#acceptance-experiment)
+on an isolated worker, covering contention, cancellation, failure, lock release
+and recovery. Record results in the [verification results](builder-serialization-checks-results.md).
 
-Run recipe synchronization after the previous operation finishes and before
-freshness checks and preparation. Preserve the existing lock order. Keep waiting
-visible and cancellable, and report interrupted waits clearly. Handle worker
-failure and abandoned operations without starting duplicate builds or modifying
-active inputs.
-
-This is a prerequisite for automatic recipe synchronization and for validating
-the privilege-separation migration. Coordinate tests with the cache, concurrency
-and cancellation assessment.
-
-Acceptance criteria
-
-- A request waits beyond ten minutes and proceeds after the active operation
-  finishes without a manual retry.
-- Recipe updates never modify inputs used by an active worker.
-- Concurrent requests, cancellation, worker failure and recovery are tested
-  on a disposable worker; no duplicate builds or deadlocks occur.
+This acceptance is a prerequisite for automatic recipe synchronization and
+for validating privilege separation. Keep the existing stage-before-build
+lock order and immutable inputs. FIFO scheduling is outside the current scope.
 
 ## Separate builder administration from build execution
 
