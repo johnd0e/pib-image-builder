@@ -38,3 +38,9 @@ The live `systemctl list-units` snapshot showed two active runner services and n
 ## Remaining checks
 
 Use a separately authorized disposable runner and lab repository for queued/running cancellation, interleaved jobs, worker shutdown, lock release, retries and memory peaks. Compare actual queue policies on the same workload. Verify retention under real pressure and active/partial entries in an isolated filesystem. The small fixture establishes only the tested unshared and hard-linked object behavior.
+
+## Checkout evidence review at `ff0ccf9`
+
+The recorded shared and unshared ext4 comparison already answers the narrow hard-link reclamation question. The Actions history contains no cancelled outcomes or observed cross-run overlap on a named runner. A 1,218-second preparation-to-build job gap cannot establish its cause. No new history, filesystem measurement or worker observation was collected in this pass.
+
+In `recipe/pib_download_cache.py`, object eviction and partial cleanup take nonblocking per-entry locks and skip busy or untracked entries. The image partial path additionally checks the directory contents and their latest modification time. The eviction code measures free space again after each applied deletion. `rg -l 'SKIP_BUSY|WOULD_DELETE_IMAGE_PARTIAL|CACHE_SPACE_TARGET_UNMET' tests` found no literal assertions for these markers. Indirect coverage is possible. Busy objects, stale partials and measured pressure-driven eviction remain pending on a disposable filesystem. Scheduler interleaving, cancellation and detached-worker reconciliation still require an authorized isolated lab runner.
