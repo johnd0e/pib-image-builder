@@ -55,3 +55,10 @@ GHCR connectivity or import a full production image.
 The temporary daemons had no bridge or iptables configuration. Their
 directories were removed after the test. The worker's original Docker daemon
 still reported overlayfs afterwards. No production Docker configuration changed.
+
+The builder compatibility experiment is closed for the tested fixture.
+Classic overlay2 rejected the helper's OCI layout without manifest.json.
+The containerd image store passed load, platform inspection and saved config
+digest verification. First boot uses a separate docker-save archive, so its
+overlay2 recovery checks remain separate. Live GHCR access, full-size import
+and hosted CI were outside this experiment.

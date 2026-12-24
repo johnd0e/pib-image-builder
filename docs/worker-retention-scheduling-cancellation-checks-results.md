@@ -62,3 +62,23 @@ Available space rose from 85,118,976 to 110,287,872 bytes, exceeding the
 The temporary filesystem was unmounted and removed. The production cache was
 untouched. This verifies target-based eviction and busy-object protection.
 Stale partial cleanup and cancellation of active workers remain separate checks.
+
+## Cache partials and preparation hook, 2026-12-24
+
+At `f26e755`, the ARM64 worker ran `python3 tests/test-portable-builder.py CacheTests`
+with TMPDIR in a private directory on the root ext4 filesystem. All 13 tests
+passed. The cache implementation, host renderer, preparation source and test
+file matched the checkout hashes after LF normalization.
+
+A separate CLI fixture in that directory covered fresh, stale and locked
+ordinary and image partials. Preview preserved all entries. Apply deleted the
+stale entries and reported SKIP_BUSY for both locked entries. Fresh entries
+remained. No production cache paths were used.
+
+The preparation source was rendered with the installed host's cache policy
+and a private cache root. The generated prune command was executed with a
+private stage directory. It removed an aged object and stale partials and kept
+the recent object. The policy was 30 days, 20 GiB, a 110 GiB free-space target
+and 7 days for partials. Free space was already above the target. This checks
+the generated hook, not a complete image preparation run. The temporary
+directory was removed.
