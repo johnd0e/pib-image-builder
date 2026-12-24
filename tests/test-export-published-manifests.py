@@ -26,8 +26,8 @@ class ExportTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.env = patch.dict(os.environ, {"PIB_E2_LOGS_ROOT": str(self.root / "logs"),
-                                           "PIB_E2_CANDIDATE_ROOT": str(self.root / "candidate")})
+        self.env = patch.dict(os.environ, {"PIB_IMAGE_LOGS_ROOT": str(self.root / "logs"),
+                                           "PIB_IMAGE_CANDIDATE_ROOT": str(self.root / "candidate")})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.config = patch.multiple(imager, STATE_FILE=self.root / "index.json",
@@ -77,8 +77,8 @@ class ExportTests(unittest.TestCase):
             with patch.dict(os.environ):
                 exporter["configure_host_paths"]({"home": str(self.root / "home"), "stage_root": str(self.root / "stage"),
                                                    "data_root": str(self.root / "data")})
-                self.assertEqual(os.environ["PIB_E2_LOGS_ROOT"], str(self.root / "data/logs"))
-                self.assertEqual(imager.STATE_FILE, self.root / "home/.local/state/pib-e2-image-http/publications.json")
+                self.assertEqual(os.environ["PIB_IMAGE_LOGS_ROOT"], str(self.root / "data/logs"))
+                self.assertEqual(imager.STATE_FILE, self.root / "home/.local/state/pib-image-http/publications.json")
         finally:
             imager.STATE_FILE = previous
 
@@ -135,7 +135,7 @@ class ExportTests(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = dict(os.environ, PIB_E2_HTTP_PORT=str(port), PIB_E2_HTTP_PUBLICATIONS=str(imager.STATE_FILE))
+        env = dict(os.environ, PIB_IMAGE_HTTP_PORT=str(port), PIB_IMAGE_HTTP_PUBLICATIONS=str(imager.STATE_FILE))
         server = subprocess.Popen([sys.executable, str(Path(imager.__file__)), "serve"], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

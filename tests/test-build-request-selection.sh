@@ -59,13 +59,13 @@ grep -Fq 'bash scripts/resolve-build-request.sh' "$workflow"
 grep -Fq '  push:' "$workflow"
 grep -Fq "    tags: ['v*']" "$workflow"
 grep -Fq "      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false) ||" "$workflow"
-grep -Fq 'bash ./scripts/ci-prepare.sh "$GITHUB_RUN_ID" "$PIB_VERSION" "$PIB_VARIANT"' "$workflow"
+grep -Fq 'bash ./scripts/prepare-build-job.sh "$GITHUB_RUN_ID" "$PIB_VERSION" "$PIB_VARIANT"' "$workflow"
 grep -Fq 'bash ./scripts/prepare-run.sh fork --ci "$PIB_FORK_RUN_ID"' "$workflow"
 grep -Fq 'PIB_RELEASE_BUILD' "$workflow"
-grep -Fq 'pib-e2-mark-release-ready' "$workflow"
+grep -Fq 'pib-mark-release-ready' "$workflow"
 grep -Fq 'exec bash "$recipe_target/pib-prepare-inputs" --worker --version' "$prepare"
-grep -Fq 'exec bash "$recipe_target/pib-e2-fork-prepared-run" --worker --from "$run_id"' "$prepare"
-grep -Fq 'E2_INPUT_PREPARATION_PASS run_id=$run_id' "$repo_root/recipe/pib-prepare-inputs"
+grep -Fq 'exec bash "$recipe_target/pib-fork-prepared-run" --worker --from "$run_id"' "$prepare"
+grep -Fq 'PIB_IMAGE_INPUT_PREPARATION_PASS run_id=$run_id' "$repo_root/recipe/pib-prepare-inputs"
 
 echo 'E2 build request selection and CI preparation checks passed.'
 

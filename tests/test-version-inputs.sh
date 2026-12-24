@@ -53,4 +53,4 @@ for operation in resume fork build; do
   fi
   [[ "$output" == *HOST_SETTINGS_REACHED* ]]
 done
-echo 'E2_VERSION_INPUTS=PASS'
+echo 'PIB_IMAGE_VERSION_INPUTS=PASS'

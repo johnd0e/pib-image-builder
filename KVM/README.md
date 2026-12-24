@@ -39,7 +39,7 @@ Docker and an internal pib account in the guest only. Shut down the guest,
 remove any provisioning credentials and temporary checkout, and seal the
 standalone qcow2. Confirm its SHA-256 and keep it immutable. Do not boot the
 sealed base for subsequent builds. The base must not contain build data,
-operator secrets or an existing /home/pib/e2-stage.
+operator secrets or an existing /home/pib/pib-image-stage.
 
 ## Run
 
@@ -94,9 +94,9 @@ last-use timestamps. The existing clear command removes the entire cache.
 ## Imager manifest
 
 Generate the manifest from the returned results after serving the candidate
-through the LAN image service. Set PIB_E2_IMAGER_BASE_URL to that service's
-base URL and point PIB_E2_RUNS_ROOT, PIB_E2_LOGS_ROOT and
-PIB_E2_CANDIDATE_ROOT at the corresponding JOB/results directories. The
+through the LAN image service. Set PIB_IMAGE_IMAGER_BASE_URL to that service's
+base URL and point PIB_IMAGE_RUNS_ROOT, PIB_IMAGE_LOGS_ROOT and
+PIB_IMAGE_CANDIDATE_ROOT at the corresponding JOB/results directories. The
 generator prints the run ID and manifest path through its normal output
 contract. A single variant uses a name such as
 pib5edu-v0.7.23.rpi-imager-manifest. Multiple variants use

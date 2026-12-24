@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly staging_root='/home/pib/e2-stage'
+readonly staging_root='/home/pib/pib-image-stage'
 readonly runs_root="$staging_root/runs"
 readonly selector="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pib-select-variants"
 version=''
@@ -82,7 +82,7 @@ on_exit() {
   else
     printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
       "$current_stage" "$rc" "$(date -Is)" >"$run_dir/resolution.status"
-    echo "E2_VERSION_RESOLUTION_FAIL stage=$current_stage exit=$rc" >&2
+    echo "PIB_IMAGE_VERSION_RESOLUTION_FAIL stage=$current_stage exit=$rc" >&2
   fi
 }
 trap on_exit EXIT
@@ -114,48 +114,48 @@ cerebra_commit="$resolved_commit"
 current_stage='write_lock'
 variants_json="$(printf '%s\n' "${variants[@]}" | python3 -c 'import json,sys; print(json.dumps([line.rstrip("\n") for line in sys.stdin if line.strip()]))')"
 resolver_sha256="$(sha256sum "${BASH_SOURCE[0]}" | awk '{print $1}')"
-PIB_E2_RUN_ID="$run_id" \
-PIB_E2_VERSION="$version" \
-PIB_E2_VARIANTS_JSON="$variants_json" \
-PIB_E2_SMART_CHATS="$smart_chats" \
-PIB_E2_BACKEND_REPO="$backend_repo" \
-PIB_E2_BACKEND_COMMIT="$backend_commit" \
-PIB_E2_CEREBRA_REPO="$cerebra_repo" \
-PIB_E2_CEREBRA_COMMIT="$cerebra_commit" \
-PIB_E2_RESOLVER_SHA="$resolver_sha256" \
-PIB_E2_CREATED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-PIB_E2_RUN_DIR="$run_dir" \
+PIB_IMAGE_RUN_ID="$run_id" \
+PIB_IMAGE_VERSION="$version" \
+PIB_IMAGE_VARIANTS_JSON="$variants_json" \
+PIB_IMAGE_SMART_CHATS="$smart_chats" \
+PIB_IMAGE_BACKEND_REPO="$backend_repo" \
+PIB_IMAGE_BACKEND_COMMIT="$backend_commit" \
+PIB_IMAGE_CEREBRA_REPO="$cerebra_repo" \
+PIB_IMAGE_CEREBRA_COMMIT="$cerebra_commit" \
+PIB_IMAGE_RESOLVER_SHA="$resolver_sha256" \
+PIB_IMAGE_CREATED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+PIB_IMAGE_RUN_DIR="$run_dir" \
 python3 - <<'PY'
 import json
 import os
 from pathlib import Path
 
-run_dir = Path(os.environ["PIB_E2_RUN_DIR"])
+run_dir = Path(os.environ["PIB_IMAGE_RUN_DIR"])
 lock = {
     "schema_version": 1,
     "state": "sources-resolved",
-    "run_id": os.environ["PIB_E2_RUN_ID"],
-    "software_version": os.environ["PIB_E2_VERSION"],
-    "created_at": os.environ["PIB_E2_CREATED_AT"],
-    "variants": json.loads(os.environ["PIB_E2_VARIANTS_JSON"]),
-    "smart_chats": os.environ["PIB_E2_SMART_CHATS"],
+    "run_id": os.environ["PIB_IMAGE_RUN_ID"],
+    "software_version": os.environ["PIB_IMAGE_VERSION"],
+    "created_at": os.environ["PIB_IMAGE_CREATED_AT"],
+    "variants": json.loads(os.environ["PIB_IMAGE_VARIANTS_JSON"]),
+    "smart_chats": os.environ["PIB_IMAGE_SMART_CHATS"],
     "release_match": "same_tag_in_both_repositories",
     "sources": {
         "pib-backend": {
-            "repository": os.environ["PIB_E2_BACKEND_REPO"],
-            "tag": os.environ["PIB_E2_VERSION"],
-            "commit": os.environ["PIB_E2_BACKEND_COMMIT"],
+            "repository": os.environ["PIB_IMAGE_BACKEND_REPO"],
+            "tag": os.environ["PIB_IMAGE_VERSION"],
+            "commit": os.environ["PIB_IMAGE_BACKEND_COMMIT"],
             "checkout": "sources/backend",
         },
         "cerebra": {
-            "repository": os.environ["PIB_E2_CEREBRA_REPO"],
-            "tag": os.environ["PIB_E2_VERSION"],
-            "commit": os.environ["PIB_E2_CEREBRA_COMMIT"],
+            "repository": os.environ["PIB_IMAGE_CEREBRA_REPO"],
+            "tag": os.environ["PIB_IMAGE_VERSION"],
+            "commit": os.environ["PIB_IMAGE_CEREBRA_COMMIT"],
             "checkout": "sources/cerebra",
         },
     },
     "recipe": {
-        "resolver_sha256": os.environ["PIB_E2_RESOLVER_SHA"],
+        "resolver_sha256": os.environ["PIB_IMAGE_RESOLVER_SHA"],
     },
 }
 destination = run_dir / "build-lock.json"
@@ -168,4 +168,4 @@ sha256sum "$run_dir/build-lock.json" >"$run_dir/build-lock.json.sha256"
 current_stage='complete'
 printf 'BUILD_LOCK=%s\n' "$run_dir/build-lock.json"
 cat "$run_dir/build-lock.json.sha256"
-echo 'E2_SOURCE_VERSION_RESOLUTION_PASS'
+echo 'PIB_IMAGE_SOURCE_VERSION_RESOLUTION_PASS'

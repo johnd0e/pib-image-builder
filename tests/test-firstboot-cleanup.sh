@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 repo_root="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
-script="$repo_root/recipe/pib-e2-first-boot"
+script="$repo_root/recipe/pib-first-boot"
 fixture="$(mktemp -d)"
 trap 'rm -rf -- "$fixture"' EXIT
 

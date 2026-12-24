@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-selector=/usr/local/libexec/pib-e2-trusted-recipe
+selector=/usr/local/libexec/pib-trusted-recipe
 [[ -f "$selector" && ! -L "$selector" && "$(stat -c '%U:%G:%a' "$selector")" == root:root:755 ]] \
   || { echo 'HOST_PREFLIGHT_FAIL trusted recipe selector is missing or unsafe' >&2; exit 1; }
 temporary="$(mktemp -d)"

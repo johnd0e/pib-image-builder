@@ -6,8 +6,8 @@ selector=$1
 selection=$2
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 stage_root="$(python3 "$script_dir/host-settings.py" get stage_root)"
-recipe_dir="${PIB_E2_RECIPE_DIR:-$stage_root/recipe}"
-builder="$recipe_dir/pib-e2-ci-build"
+recipe_dir="${PIB_IMAGE_RECIPE_DIR:-$stage_root/recipe}"
+builder="$recipe_dir/pib-build-client"
 [[ -x "$builder" ]] || { echo "Prepared PIB builder is missing: $builder" >&2; exit 1; }
 if [[ "$selection" != all ]]; then
   bash "$recipe_dir/pib-select-variants" --variant "$selection" >/dev/null

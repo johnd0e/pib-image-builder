@@ -98,9 +98,8 @@ def select(manifest):
         if rel != "recipe/" + name or not NAME.fullmatch(name) or not SHA.fullmatch(digest) or name in expected:
             raise ValueError("invalid recipe entry")
         expected[name] = digest
-    workers = {"pib-build-e2-locked-variants", "pib-build-locked-variants"}
-    if len(workers.intersection(expected)) != 1:
-        raise ValueError("recipe must contain exactly one known build worker")
+    if "pib-build-worker" not in expected or any(name in expected for name in ("pib-build-e2-locked-variants", "pib-build-locked-variants")):
+        raise ValueError("recipe must contain only the current build worker")
     for candidate in sorted(ROOT.iterdir()):
         if not SHA.fullmatch(candidate.name) or candidate.is_symlink():
             continue
@@ -124,7 +123,7 @@ def select(manifest):
 if __name__ == "__main__":
     try:
         if len(sys.argv) != 3 or sys.argv[1] not in ("install", "select"):
-            raise ValueError("usage: pib-e2-trusted-recipe install DIRECTORY | select MANIFEST")
+            raise ValueError("usage: pib-trusted-recipe install DIRECTORY | select MANIFEST")
         (install if sys.argv[1] == "install" else select)(sys.argv[2])
     except (OSError, ValueError, TypeError, AttributeError) as error:
         sys.exit(f"TRUSTED_RECIPE_ERROR: {error}")

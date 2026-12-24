@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-usage() { echo 'Usage: pib-acquire-assets /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+usage() { echo 'Usage: pib-acquire-assets /home/pib/pib-image-stage/runs/RUN_ID/build-lock.json' >&2; }
 die() { echo "E2 application asset acquisition refused: $*" >&2; exit 1; }
 
 [[ "$#" -eq 1 ]] || { usage; exit 2; }
 [[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
-readonly staging_root='/home/pib/e2-stage'
+readonly staging_root='/home/pib/pib-image-stage'
 readonly runs_root="$staging_root/runs"
 lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
 case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
@@ -86,13 +86,13 @@ on_exit() {
   else
     printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
       "$current_stage" "$rc" "$(date -Is)" >"$status"
-    echo "E2_APPLICATION_ASSET_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+    echo "PIB_IMAGE_APPLICATION_ASSET_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
   fi
 }
 trap on_exit EXIT
 
-cache_root="${PIB_E2_CACHE_ROOT:-$staging_root/cache/downloads}"
-python3 "$staging_root/recipe/pib-e2-prefetch-models.py" \
+cache_root="${PIB_IMAGE_CACHE_ROOT:-$staging_root/cache/downloads}"
+python3 "$staging_root/recipe/pib-prefetch-models.py" \
   --cache-root "$cache_root" --backend "$backend" \
   --destination "$payload_root/home/pib/app/data/voice/models" \
   --legacy-whisper-cache "$staging_root/cache/sha256"
@@ -240,19 +240,19 @@ for required in \
 done
 
 current_stage='write_asset_manifest'
-PIB_E2_RUN_ID="$run_id" \
-PIB_E2_VERSION="$version" \
-PIB_E2_BACKEND_COMMIT="${lock_values[2]}" \
-PIB_E2_CEREBRA_COMMIT="${lock_values[3]}" \
-PIB_E2_PAYLOAD_ROOT="$payload_root" \
-PIB_E2_MANIFEST="$run_dir/asset-manifest.json" \
+PIB_IMAGE_RUN_ID="$run_id" \
+PIB_IMAGE_VERSION="$version" \
+PIB_IMAGE_BACKEND_COMMIT="${lock_values[2]}" \
+PIB_IMAGE_CEREBRA_COMMIT="${lock_values[3]}" \
+PIB_IMAGE_PAYLOAD_ROOT="$payload_root" \
+PIB_IMAGE_MANIFEST="$run_dir/asset-manifest.json" \
 python3 - <<'PY'
 import hashlib
 import json
 import os
 from pathlib import Path
 
-root = Path(os.environ["PIB_E2_PAYLOAD_ROOT"])
+root = Path(os.environ["PIB_IMAGE_PAYLOAD_ROOT"])
 entries = []
 for path in sorted(p for p in root.rglob("*") if p.is_file()):
     digest = hashlib.sha256()
@@ -267,37 +267,37 @@ for path in sorted(p for p in root.rglob("*") if p.is_file()):
     })
 document = {
     "schema_version": 1,
-    "run_id": os.environ["PIB_E2_RUN_ID"],
-    "software_version": os.environ["PIB_E2_VERSION"],
+    "run_id": os.environ["PIB_IMAGE_RUN_ID"],
+    "software_version": os.environ["PIB_IMAGE_VERSION"],
     "source_commits": {
-        "pib-backend": os.environ["PIB_E2_BACKEND_COMMIT"],
-        "cerebra": os.environ["PIB_E2_CEREBRA_COMMIT"],
+        "pib-backend": os.environ["PIB_IMAGE_BACKEND_COMMIT"],
+        "cerebra": os.environ["PIB_IMAGE_CEREBRA_COMMIT"],
     },
     "files": entries,
 }
-Path(os.environ["PIB_E2_MANIFEST"]).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+Path(os.environ["PIB_IMAGE_MANIFEST"]).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
 sha256sum "$run_dir/asset-manifest.json" >"$run_dir/asset-manifest.json.sha256"
 asset_bytes="$(du -sb "$payload_root" | awk '{print $1}')"
 manifest_sha="$(sha256sum "$run_dir/asset-manifest.json" | awk '{print $1}')"
 
-PIB_E2_LOCK="$lock_file" \
-PIB_E2_ASSET_BYTES="$asset_bytes" \
-PIB_E2_ASSET_MANIFEST_SHA="$manifest_sha" \
+PIB_IMAGE_LOCK="$lock_file" \
+PIB_IMAGE_ASSET_BYTES="$asset_bytes" \
+PIB_IMAGE_ASSET_MANIFEST_SHA="$manifest_sha" \
 python3 - <<'PY'
 import json
 import os
 from pathlib import Path
 
-path = Path(os.environ["PIB_E2_LOCK"])
+path = Path(os.environ["PIB_IMAGE_LOCK"])
 lock = json.loads(path.read_text(encoding="utf-8"))
 if lock.get("state") != "containers-prepared":
     raise SystemExit("source lock changed during asset acquisition")
 lock["assets"] = {
     "manifest_path": "asset-manifest.json",
-    "manifest_sha256": os.environ["PIB_E2_ASSET_MANIFEST_SHA"],
+    "manifest_sha256": os.environ["PIB_IMAGE_ASSET_MANIFEST_SHA"],
     "payload_root": "inputs/payload-root",
-    "payload_bytes": int(os.environ["PIB_E2_ASSET_BYTES"]),
+    "payload_bytes": int(os.environ["PIB_IMAGE_ASSET_BYTES"]),
     "source": "selected PIB release provisioning helpers",
 }
 lock["state"] = "assets-prepared"
@@ -309,4 +309,4 @@ sha256sum "$lock_file" >"$lock_file.sha256"
 current_stage='complete'
 printf 'ASSET_MANIFEST=%s\nASSET_MANIFEST_SHA256=%s\nPAYLOAD_ROOT=%s\nPAYLOAD_BYTES=%s\n' \
   "$run_dir/asset-manifest.json" "$manifest_sha" "$payload_root" "$asset_bytes"
-echo 'E2_APPLICATION_ASSET_ACQUISITION_PASS'
+echo 'PIB_IMAGE_APPLICATION_ASSET_ACQUISITION_PASS'

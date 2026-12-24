@@ -77,12 +77,12 @@ from the trusted checkout before preparing or forking. Staging neither fetches
 upstream revisions nor installs privileged code.
 
 To select a manually prepared run for the stable tag, wait for
-`E2_INPUT_PREPARATION_PASS` with the requested version and both release
+`PIB_IMAGE_INPUT_PREPARATION_PASS` with the requested version and both release
 variants, then record it as the build account:
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
-bash "$stage/recipe/pib-e2-mark-release-prepared" RUN_ID
+bash "$stage/recipe/pib-mark-release-prepared" RUN_ID
 ```
 
 The helper refuses to replace an existing prepared marker. Use a manual
@@ -131,7 +131,7 @@ the build account:
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
-python3 "$stage/recipe/pib-e2-ci-image-http-server" publish RUN_ID pib5edu
+python3 "$stage/recipe/pib-image-http-server" publish RUN_ID pib5edu
 ```
 
 Publishing replaces the current LAN catalog with the selected set.
@@ -145,7 +145,7 @@ To generate a portable manifest file outside Actions after publication,
 use the LAN origin from `IMAGER_OS_MANIFEST_URL` without `/os-list.json`:
 
 ```bash
-PIB_E2_IMAGER_BASE_URL='http://BUILDER_LAN_IP:8765' \
+PIB_IMAGE_IMAGER_BASE_URL='http://BUILDER_LAN_IP:8765' \
   python3 scripts/create-release-manifest.py RUN_ID pib5edu
 ```
 
@@ -218,7 +218,7 @@ if it is running older catalog code. Then run as the build account:
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
-python3 "$stage/recipe/pib-e2-ci-image-http-server" publish-combined \
+python3 "$stage/recipe/pib-image-http-server" publish-combined \
   --version vX.Y.Z --runs RUN_ID_4,RUN_ID_5 --variants pib4edu,pib5edu
 ```
 

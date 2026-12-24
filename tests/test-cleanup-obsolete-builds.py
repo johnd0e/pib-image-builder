@@ -32,7 +32,7 @@ class CleanupTests(unittest.TestCase):
         (self.data / "logs" / self.keep / "matrix.status").write_text(f"result=PASS\nrun_id={self.keep}\n")
         image = self.data / "candidate" / self.keep / "image.img.zst"
         image.write_bytes(b"image")
-        self.index = self.home / ".local/state/pib-e2-image-http/publications.json"
+        self.index = self.home / ".local/state/pib-image-http/publications.json"
         self.index.parent.mkdir(parents=True)
         self.index.write_text(json.dumps({"current_run_id": self.keep, "releases": {
             self.keep: {"files": {image.name: str(image)}}, self.old: {"files": {}}}}))

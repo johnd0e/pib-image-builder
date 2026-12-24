@@ -1,0 +1,56 @@
+FROM @@BASE_IMAGE@@
+TO @@RAW_IMAGE@@
+PUMP 40G
+
+# APT's _apt sandbox and package triggers need the image root to be searchable.
+# Restore the normal root-directory mode before any package operation.
+RUN chmod 0755 /
+
+INSTALL 755 @@RECIPE_DIR@@/pib-apt-diagnostics /usr/local/sbin/pib-apt-diagnostics
+
+RUN /usr/local/sbin/pib-apt-diagnostics run bootstrap-update apt-get update
+RUN /usr/local/sbin/pib-apt-diagnostics run bootstrap-packages env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd curl ca-certificates gnupg
+RUN mkdir -p /opt/pib-image/oci /etc/pib-image /usr/local/lib/pib-image
+
+INSTALL 644 @@PAYLOAD_ARCHIVE@@ /opt/pib-image/application-payload.tar.zst
+INSTALL 644 @@CONTAINERS_ARCHIVE@@ /opt/pib-image/oci/containers.tar
+INSTALL 644 @@CONTAINERS_MANIFEST@@ /opt/pib-image/oci/oci-manifest.tsv
+INSTALL 644 @@ASSET_MANIFEST@@ /opt/pib-image/assets-manifest.json
+INSTALL 644 @@OLLAMA_MANIFEST@@ /opt/pib-image/ollama-manifest.json
+INSTALL 644 @@BUILD_LOCK@@ /opt/pib-image/build-lock.json
+INSTALL 644 @@BUILD_LOCK_SHA@@ /opt/pib-image/build-lock.json.sha256
+INSTALL 644 @@BUILD_PLAN@@ /opt/pib-image/build-plan.json
+INSTALL 644 @@BUILD_PLAN_SHA@@ /opt/pib-image/build-plan.json.sha256
+INSTALL 644 @@RECIPE_MANIFEST@@ /opt/pib-image/recipe-manifest.json
+INSTALL 644 @@RECIPE_MANIFEST_SHA@@ /opt/pib-image/recipe-manifest.json.sha256
+INSTALL 644 @@VARIANT_FILE@@ /opt/pib-image/hardware-variant
+INSTALL 644 @@AUTHORIZED_KEYS@@ /opt/pib-image/authorized_keys
+INSTALL 600 @@PASSWORD_HASH@@ /opt/pib-image/pib-password-hash
+INSTALL 755 @@RECIPE_DIR@@/pib-os-packages /usr/local/sbin/pib-os-packages
+INSTALL 755 @@RECIPE_DIR@@/pib-configure-base /usr/local/sbin/pib-configure-base
+INSTALL 755 @@RECIPE_DIR@@/pib-read-variant /usr/local/lib/pib-image/pib-read-variant
+INSTALL 755 @@RECIPE_DIR@@/pib-build-apps /usr/local/sbin/pib-build-apps
+INSTALL 755 @@RECIPE_DIR@@/pib-install-parity-services /usr/local/sbin/pib-install-parity-services
+INSTALL 755 @@RECIPE_DIR@@/pib-finalize /usr/local/sbin/pib-finalize
+INSTALL 755 @@RECIPE_DIR@@/pib-first-boot /usr/local/sbin/pib-first-boot
+INSTALL 755 @@RECIPE_DIR@@/pib-enable-wifi-radio-first-boot /usr/local/sbin/pib-enable-wifi-radio-first-boot
+INSTALL 755 @@RECIPE_DIR@@/pib-audio-defaults /usr/local/bin/pib-audio-defaults
+INSTALL 755 @@RECIPE_DIR@@/99-pib-update-ip /etc/NetworkManager/dispatcher.d/99-pib-update-ip
+INSTALL 755 @@RECIPE_DIR@@/pib-firstboot-display /usr/local/bin/pib-firstboot-display
+INSTALL 755 @@RECIPE_DIR@@/pib-open-hardware-ids /usr/local/bin/pib-open-hardware-ids
+INSTALL 644 @@RECIPE_DIR@@/pib-first-boot.service /etc/systemd/system/pib-first-boot.service
+INSTALL 644 @@RECIPE_DIR@@/pib-wifi-radio-first-boot.service /etc/systemd/system/pib-wifi-radio-first-boot.service
+INSTALL 644 @@RECIPE_DIR@@/pib-voice-hermes-view.service /etc/systemd/system/pib-voice-hermes-view.service
+INSTALL 644 @@RECIPE_DIR@@/pib-audio-defaults.service /usr/lib/systemd/user/pib-audio-defaults.service
+INSTALL 644 @@RECIPE_DIR@@/docker-compose.offline.yaml /etc/pib-image/docker-compose.offline.yaml
+
+RUN /usr/local/sbin/pib-os-packages
+RUN /usr/local/sbin/pib-configure-base
+RUN tar --zstd -xf /opt/pib-image/application-payload.tar.zst -C /
+RUN /usr/local/sbin/pib-build-apps
+RUN /usr/local/sbin/pib-install-parity-services
+RUN /usr/local/sbin/pib-finalize
+RUN rm -f /opt/pib-image/application-payload.tar.zst
+RUN apt-get clean
+RUN rm -rf /var/lib/apt/lists/*
+RUN systemctl enable docker.service ssh.service brickd.service pib-first-boot.service pib-wifi-radio-first-boot.service regenerate_ssh_host_keys.service

@@ -7,7 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 
 # Run the account configuration with isolated account-database stand-ins.
 awk '/^if ! getent group pib/ {copy=1} copy {print} /^\/usr\/sbin\/usermod --gid pib pib$/ {exit}' \
-  "$root/recipe/pib-e2-configure-base" | sed 's@/usr/sbin/@@g' >"$tmp/block"
+  "$root/recipe/pib-configure-base" | sed 's@/usr/sbin/@@g' >"$tmp/block"
 grep -q '^usermod --gid pib pib$' "$tmp/block"
 
 getent() {
@@ -40,8 +40,8 @@ for initial in pi pib empty; do
   source "$tmp/block"
   [[ "$(cat "$tmp/user")" == pib && "$(cat "$tmp/primary")" == pib && -e "$tmp/group" ]]
 done
-grep -Fq '== "1000:$pib_gid"' "$root/recipe/pib-e2-image-preflight"
-if grep -Fq '== 1000:1000' "$root/recipe/pib-e2-image-preflight"; then
+grep -Fq '== "1000:$pib_gid"' "$root/recipe/pib-image-preflight"
+if grep -Fq '== 1000:1000' "$root/recipe/pib-image-preflight"; then
   echo 'Image preflight must use the resolved primary group.' >&2; exit 1
 fi
 echo 'E2 primary group configuration checks passed.'

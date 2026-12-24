@@ -11,8 +11,8 @@ grep -Fq 'PIMOD failure has no verified terminal stage evidence' "$cleanup"
 grep -Fq '[[ -z "$loop_users" ]]' "$cleanup"
 grep -Fq 'fuser -s "$raw"' "$cleanup"
 grep -Fq '[[ -z "$(find "$candidate_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]]' "$cleanup"
-grep -Fq 'run_dir="/home/pib/e2-stage/runs/$run_id"' "$cleanup"
-if grep -Fq 'run_dir="/var/lib/pib-image-build/e2/runs/$run_id"' "$cleanup"; then
+grep -Fq 'run_dir="/home/pib/pib-image-stage/runs/$run_id"' "$cleanup"
+if grep -Fq 'run_dir="/var/lib/pib-image-build/data/runs/$run_id"' "$cleanup"; then
   echo 'Failed-raw cleanup must read build locks from the immutable input run directory.' >&2
   exit 1
 fi

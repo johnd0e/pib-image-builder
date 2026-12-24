@@ -13,7 +13,7 @@ die() { printf 'Runner registration failed: %s\n' "$*" >&2; exit 1; }
 
 repo_url=''
 runner_name=''
-labels='pib-e2-image-builder'
+labels='pib-image-builder'
 runner_group='Default'
 work_dir='_work'
 install_dir=''

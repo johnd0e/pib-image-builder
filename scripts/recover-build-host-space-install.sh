@@ -44,7 +44,7 @@ actual_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
 [[ -s /etc/pib-image-builder/root-partuuid ]] || die 'recorded runner PARTUUID is missing'
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$actual_partuuid" ]] \
   || die 'recorded runner PARTUUID does not match the current NVMe root'
-readonly build_lock='/run/lock/pib-build-e2-image.lock'
+readonly build_lock='/run/lock/pib-image-build.lock'
 [[ -f "$build_lock" && ! -L "$build_lock" ]] || die 'shared image-build lock is missing or unsafe'
 [[ "$(stat -c '%U:%G:%a' "$build_lock")" == root:pib:660 ]] || die 'shared image-build lock has unsafe ownership or mode'
 
@@ -52,9 +52,9 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 cleanup_helper="$script_dir/cleanup-failed-build-raw.sh"
 [[ -f "$cleanup_helper" && ! -L "$cleanup_helper" && -r "$cleanup_helper" ]] || die 'guarded per-run cleanup helper is missing'
 bash -n "$cleanup_helper" || die 'guarded per-run cleanup helper has invalid Bash syntax'
-readonly work_root='/var/lib/pib-image-build/e2/work'
-readonly candidate_root='/var/lib/pib-image-build/e2/candidate'
-readonly publication_index='/home/pib/.local/state/pib-e2-image-http/publications.json'
+readonly work_root='/var/lib/pib-image-build/data/work'
+readonly candidate_root='/var/lib/pib-image-build/data/candidate'
+readonly publication_index='/home/pib/.local/state/pib-image-http/publications.json'
 [[ -d "$work_root" && ! -L "$work_root" ]] || die 'E2 work root is missing or unsafe'
 [[ -d "$candidate_root" && ! -L "$candidate_root" ]] || die 'E2 candidate root is missing or unsafe'
 [[ -f "$publication_index" && ! -L "$publication_index" ]] \

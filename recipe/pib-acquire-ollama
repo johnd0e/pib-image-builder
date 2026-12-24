@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-usage() { echo 'Usage: pib-acquire-ollama /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+usage() { echo 'Usage: pib-acquire-ollama /home/pib/pib-image-stage/runs/RUN_ID/build-lock.json' >&2; }
 die() { echo "E2 Ollama acquisition refused: $*" >&2; exit 1; }
 
 [[ "$#" -eq 1 ]] || { usage; exit 2; }
 [[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
 [[ "$(uname -m)" == 'aarch64' ]] || die "host architecture is $(uname -m), expected aarch64"
 
-readonly staging_root='/home/pib/e2-stage'
+readonly staging_root='/home/pib/pib-image-stage'
 readonly runs_root="$staging_root/runs"
 lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
 case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
@@ -35,7 +35,7 @@ on_exit() {
   else
     printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
       "$current_stage" "$rc" "$(date -Is)" >"$status"
-    echo "E2_OLLAMA_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+    echo "PIB_IMAGE_OLLAMA_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
   fi
 }
 trap on_exit EXIT
@@ -95,14 +95,14 @@ case "$grep_status" in
   *) die 'could not inspect upstream installer for Ollama/Qwen' ;;
 esac
 git -C "$backend" ls-files --error-unmatch setup/setup-pib.sh >/dev/null || die 'installer is not tracked'
-PIB_E2_LOCK="$lock_file" PIB_E2_EVIDENCE="$evidence" python3 - <<'PY'
+PIB_IMAGE_LOCK="$lock_file" PIB_IMAGE_EVIDENCE="$evidence" python3 - <<'PY'
 import hashlib, json, os
 from pathlib import Path
-path = Path(os.environ["PIB_E2_LOCK"])
+path = Path(os.environ["PIB_IMAGE_LOCK"])
 lock = json.loads(path.read_text(encoding="utf-8"))
 if lock.get("state") != "base-os-prepared":
     raise SystemExit("build lock changed during component discovery")
-evidence = Path(os.environ["PIB_E2_EVIDENCE"])
+evidence = Path(os.environ["PIB_IMAGE_EVIDENCE"])
 manifest = {
     "schema_version": 1, "run_id": lock["run_id"], "software_version": lock["software_version"],
     "status": "retired", "source_commit": lock["sources"]["pib-backend"]["commit"],
@@ -122,4 +122,4 @@ sha256sum "$run_dir/ollama.json" >"$run_dir/ollama.json.sha256"
 sha256sum "$lock_file" >"$lock_file.sha256"
 current_stage='complete'
 echo 'OLLAMA_STATUS=RETIRED'
-echo 'E2_OLLAMA_ACQUISITION_PASS'
+echo 'PIB_IMAGE_OLLAMA_ACQUISITION_PASS'

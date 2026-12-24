@@ -93,7 +93,7 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             try:
-                with patch.dict(os.environ, {"PIB_E2_CACHE_ROOT": str(root / "shared")}), \
+                with patch.dict(os.environ, {"PIB_IMAGE_CACHE_ROOT": str(root / "shared")}), \
                      patch.object(ghcr, "open_url", side_effect=request), \
                      patch.object(ghcr.subprocess, "Popen", side_effect=lambda *a, **k: FakeDocker()), \
                      patch.object(sys, "argv", ["helper", "ghcr.io/test/image:v1", str(root / "run")]):

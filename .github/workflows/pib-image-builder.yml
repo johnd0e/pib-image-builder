@@ -55,13 +55,13 @@ jobs:
         run: |
           set -euo pipefail
           for file in scripts/recover-build-host-space.sh scripts/check-trusted-recipe.sh scripts/pib-cache.sh scripts/bootstrap-pib-host-install.sh scripts/recover-build-host-space-install.sh scripts/update-pib-host-helpers-install.sh; do bash -n "$file"; done
-          for file in scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/resolve-release-recovery.sh scripts/bootstrap-pib-e2-host.sh scripts/update-pib-e2-host-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh; do bash -n "$file"; done
-          python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py scripts/host-settings.py scripts/install-trusted-recipe.py recipe/pib_download_cache.py recipe/pib-e2-prefetch-models.py recipe/pib-e2-public-keys.py
+          for file in scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/resolve-release-recovery.sh scripts/bootstrap-pib-image-builder.sh scripts/update-pib-image-builder-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh; do bash -n "$file"; done
+          python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py scripts/host-settings.py scripts/install-trusted-recipe.py recipe/pib_download_cache.py recipe/pib-prefetch-models.py recipe/pib-public-keys.py
       - name: Run builder checks
         run: |
           set -euo pipefail
           python3 tests/test-portable-builder.py
-          python3 tests/test-recipe-naming-compatibility.py
+          python3 tests/test-current-recipe-names.py
           python3 KVM/test-kvm-build.py
           python3 tests/test-export-published-manifests.py
           python3 tests/test-cleanup-obsolete-builds.py
@@ -80,10 +80,10 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false) ||
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
     needs: validate
-    runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
+    runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
     timeout-minutes: 360
     concurrency:
-      group: pib-e2-image-builder-${{ github.run_id }}-prepare
+      group: pib-image-builder-${{ github.run_id }}-prepare
       cancel-in-progress: false
     outputs:
       run_id: ${{ steps.select.outputs.run_id }}
@@ -113,27 +113,27 @@ jobs:
             "$PIB_INPUT_VERSION" "$PIB_INPUT_VARIANT" "$PIB_INPUT_FORK_RUN_ID" | tee -a "$GITHUB_OUTPUT"
       - name: Preflight the runner before input downloads
         env:
-          PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS: ${{ inputs.cleanup_failed_raw_run_ids || '' }}
+          PIB_IMAGE_CLEANUP_FAILED_RAW_RUN_IDS: ${{ inputs.cleanup_failed_raw_run_ids || '' }}
           PIB_INPUT_RUN_ID: ${{ inputs.run_id || '' }}
           PIB_INPUT_VERSION: ${{ inputs.version || '' }}
           PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
-          PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
-          PIB_E2_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
+          PIB_IMAGE_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
+          PIB_IMAGE_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
         run: |
           set -euo pipefail
           # A rerun observing its own detached work must not wait for the
           # exclusive lock held by that work. Cleanup always requires preflight.
           stage_root="$(python3 scripts/host-settings.py get stage_root)"
           prepare_dir="$stage_root/ci-prepare"
-          prepare_unit="pib-e2-prepare-gh-$GITHUB_RUN_ID.service"
-          if [[ -z "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" ]] && {
+          prepare_unit="pib-prepare-gh-$GITHUB_RUN_ID.service"
+          if [[ -z "$PIB_IMAGE_CLEANUP_FAILED_RAW_RUN_IDS" ]] && {
             systemctl is-active --quiet "$prepare_unit" || [[ -s "$prepare_dir/$GITHUB_RUN_ID.exit" ]];
           }; then
-            echo "E2_PREFLIGHT_RECONCILE=existing-preparation github_run_id=$GITHUB_RUN_ID"
+            echo "PIB_IMAGE_PREFLIGHT_RECONCILE=existing-preparation github_run_id=$GITHUB_RUN_ID"
             exit 0
           fi
           preflight_args=()
-          if [[ -n "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS" ]]; then
+          if [[ -n "$PIB_IMAGE_CLEANUP_FAILED_RAW_RUN_IDS" ]]; then
             [[ -z "$PIB_INPUT_RUN_ID" ]] || { echo 'Failed-raw cleanup cannot reuse an existing immutable run.' >&2; exit 2; }
             if [[ -n "$PIB_FORK_RUN_ID" ]]; then
               [[ -z "$PIB_INPUT_VERSION" && "$PIB_FORK_RUN_ID" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || {
@@ -146,15 +146,15 @@ jobs:
                 exit 2
               }
             fi
-            preflight_args+=(--cleanup-failed-raw-run-ids "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS")
+            preflight_args+=(--cleanup-failed-raw-run-ids "$PIB_IMAGE_CLEANUP_FAILED_RAW_RUN_IDS")
           fi
           if [[ -n "$PIB_FORK_RUN_ID" ]]; then preflight_args+=(--verify-fork-run-id "$PIB_FORK_RUN_ID"); fi
           bash scripts/check-build-host.sh "${preflight_args[@]}"
       - name: Select existing run or prepare inputs
         id: select
         env:
-          PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
-          PIB_E2_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
+          PIB_IMAGE_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
+          PIB_IMAGE_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
           PIB_RUN_ID: ${{ steps.request.outputs.run_id }}
           PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
           PIB_VERSION: ${{ steps.request.outputs.version }}
@@ -180,21 +180,21 @@ jobs:
             fork_exit=${PIPESTATUS[0]}
             set -e
             if [[ "$fork_exit" != 0 ]]; then echo "Prepared-run fork failed with exit $fork_exit; log: $fork_log" >&2; exit "$fork_exit"; fi
-            mapfile -t fork_lines < <(grep -E '^E2_PREPARED_RUN_FORK_PASS source_run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+ run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+ version=v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)? variants=[a-z0-9,]+$' "$fork_log")
+            mapfile -t fork_lines < <(grep -E '^PIB_IMAGE_PREPARED_RUN_FORK_PASS source_run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+ run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+ version=v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)? variants=[a-z0-9,]+$' "$fork_log")
             [[ "${#fork_lines[@]}" == 1 ]] || { echo 'Prepared-run fork did not report exactly one new run ID.' >&2; exit 1; }
-            run_id="$(sed -E 's/^E2_PREPARED_RUN_FORK_PASS source_run_id=[^ ]+ run_id=([^ ]+).*/\1/' <<<"${fork_lines[0]}")"
+            run_id="$(sed -E 's/^PIB_IMAGE_PREPARED_RUN_FORK_PASS source_run_id=[^ ]+ run_id=([^ ]+).*/\1/' <<<"${fork_lines[0]}")"
           elif [[ "$PIB_PREPARE" == true && -z "$run_id" ]]; then
             prepare_log="$RUNNER_TEMP/pib-image-prepare-$GITHUB_RUN_ID.log"
             set +e
-            bash ./scripts/ci-prepare.sh "$GITHUB_RUN_ID" "$PIB_VERSION" "$PIB_VARIANT" 2>&1 | tee "$prepare_log"
+            bash ./scripts/prepare-build-job.sh "$GITHUB_RUN_ID" "$PIB_VERSION" "$PIB_VARIANT" 2>&1 | tee "$prepare_log"
             prepare_exit=${PIPESTATUS[0]}
             set -e
             if [[ "$prepare_exit" != 0 ]]; then echo "Input preparation failed with exit $prepare_exit; log: $prepare_log" >&2; exit "$prepare_exit"; fi
-            mapfile -t ready_lines < <(grep -E '^E2_INPUT_PREPARATION_PASS run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$' "$prepare_log")
+            mapfile -t ready_lines < <(grep -E '^PIB_IMAGE_INPUT_PREPARATION_PASS run_id=[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$' "$prepare_log")
             [[ "${#ready_lines[@]}" == 1 ]] || { echo 'Preparation did not report exactly one prepared run ID.' >&2; exit 1; }
-            run_id="${ready_lines[0]#E2_INPUT_PREPARATION_PASS run_id=}"
+            run_id="${ready_lines[0]#PIB_IMAGE_INPUT_PREPARATION_PASS run_id=}"
             if [[ "$PIB_RELEASE_BUILD" == true ]]; then
-              bash "$(python3 scripts/host-settings.py get stage_root)/recipe/pib-e2-mark-release-prepared" "$run_id"
+              bash "$(python3 scripts/host-settings.py get stage_root)/recipe/pib-mark-release-prepared" "$run_id"
             fi
           fi
           [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || { echo 'Resolved run ID is malformed.' >&2; exit 1; }
@@ -208,10 +208,10 @@ jobs:
     permissions:
       contents: read
     environment: pib-image-builder
-    runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
+    runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
     timeout-minutes: 360
     concurrency:
-      group: pib-e2-image-builder-${{ github.run_id }}-build
+      group: pib-image-builder-${{ github.run_id }}-build
       cancel-in-progress: false
     steps:
       - name: Set a worker deadline before build starts
@@ -229,16 +229,16 @@ jobs:
           PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}
           PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
           PIB_RELEASE_BUILD: ${{ needs.prepare.outputs.release }}
-          PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
+          PIB_IMAGE_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
           [[ "$PIB_RUN_ID" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]] || { echo 'Prepared job did not provide one valid immutable run ID.' >&2; exit 1; }
-          sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged verify-prepared "$PIB_RUN_ID"
-          remaining_worker_seconds=$((PIB_E2_JOB_DEADLINE_EPOCH - $(date +%s)))
+          sudo -n /usr/local/sbin/pib-build-control verify-prepared "$PIB_RUN_ID"
+          remaining_worker_seconds=$((PIB_IMAGE_JOB_DEADLINE_EPOCH - $(date +%s)))
           (( remaining_worker_seconds > 60 && remaining_worker_seconds <= 21600 )) || { echo 'Insufficient or invalid remaining Actions job budget to start an image worker.' >&2; exit 1; }
           ./scripts/build-image.sh "$PIB_RUN_ID" "$PIB_VARIANT" "$remaining_worker_seconds"
-          if [[ "$PIB_RELEASE_BUILD" == true ]]; then bash "$(python3 scripts/host-settings.py get stage_root)/recipe/pib-e2-mark-release-ready" "$PIB_RUN_ID"; fi
+          if [[ "$PIB_RELEASE_BUILD" == true ]]; then bash "$(python3 scripts/host-settings.py get stage_root)/recipe/pib-mark-release-ready" "$PIB_RUN_ID"; fi
           printf 'run_id=%s\n' "$PIB_RUN_ID" >>"$GITHUB_OUTPUT"
       - name: Publish verified image for Imager
         id: imager
@@ -248,14 +248,14 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --silent --show-error http://127.0.0.1:8765/healthz
-          PIB_E2_RECIPE_DIR="$(python3 scripts/host-settings.py get stage_root)/recipe"
-          python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"
+          PIB_IMAGE_RECIPE_DIR="$(python3 scripts/host-settings.py get stage_root)/recipe"
+          python3 "$PIB_IMAGE_RECIPE_DIR/pib-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"
       - name: Create the Raspberry Pi Imager manifest
         id: manifest
         env:
           PIB_RUN_ID: ${{ steps.image.outputs.run_id }}
           PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
-          PIB_E2_IMAGER_BASE_URL: ${{ steps.imager.outputs.base_url }}
+          PIB_IMAGE_IMAGER_BASE_URL: ${{ steps.imager.outputs.base_url }}
           RUNNER_TEMP: ${{ runner.temp }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SERVER_URL: ${{ github.server_url }}

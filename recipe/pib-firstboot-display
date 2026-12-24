@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Show friendly first-start progress while the service keeps the full log."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+STATE = Path("/var/lib/pib-image/firstboot-complete")
+LOG = Path("/var/log/pib-firstboot.log")
+MANIFEST = Path("/opt/pib-image/oci/oci-manifest.tsv")
+
+STAGES = {
+    "Starting offline E2 first boot": 0,
+    "Stage: importing local Docker images.": 1,
+    "Stage: starting PIB and Cerebra services.": 2,
+    "Stage: checking application readiness.": 3,
+    "Stage: cleaning up startup files.": 4,
+}
+TITLES = (
+    "Preparing startup",
+    "Importing local images",
+    "Starting PIB and Cerebra",
+    "Checking application readiness",
+    "Cleaning up startup files",
+)
+
+
+def image_label(value):
+    """Turn a known image reference into a readable name."""
+    value = value.strip().split("@", 1)[0]
+    if not value or value.startswith("sha256:") or not re.fullmatch(r"[a-zA-Z0-9._:/-]+", value):
+        return None
+    name = value.rsplit("/", 1)[-1].split(":", 1)[0]
+    for prefix in ("pib-backend-", "pib-"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    return {
+        "home-assistant": "Home Assistant",
+        "python-matter-server": "Matter Server",
+        "cerebra": "Cerebra",
+        "pib-blockly-server": "Blockly",
+        "blockly-server": "Blockly",
+        "flask-app": "PIB API",
+        "hermes-daemon": "Hermes",
+    }.get(name, name.replace("-", " ").capitalize())
+
+
+def elapsed_text(seconds):
+    seconds = max(0, int(seconds))
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+
+def service_state():
+    try:
+        result = subprocess.run(
+            ["systemctl", "show", "pib-first-boot.service",
+             "--property=ActiveState", "--property=SubState", "--property=ExecMainStartTimestampMonotonic"],
+            capture_output=True, text=True, check=False, timeout=3,
+        )
+        fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        state = fields.get("ActiveState", "")
+        if fields.get("SubState", "").startswith("auto-restart"):
+            state = "retrying"
+        micros = int(fields.get("ExecMainStartTimestampMonotonic", "0") or "0")
+        start = micros / 1_000_000 if micros and state in ("active", "activating") else None
+        return state, start
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "", None
+
+
+class Progress:
+    def __init__(self, images):
+        self.images = set(images)
+        self.imported = set()
+        self.stage = 0
+        self.last_image = None
+
+    def consume(self, line):
+        line = line.strip()
+        if line.startswith("Starting offline E2 first boot"):
+            self.stage = 0
+            self.imported.clear()
+            self.last_image = None
+            return
+        for prefix, stage in STAGES.items():
+            if line.startswith(prefix):
+                self.stage = max(self.stage, stage)
+                return
+        if line.startswith("Loaded image: "):
+            ref = line.removeprefix("Loaded image: ").strip()
+            if ref in self.images and ref not in self.imported:
+                self.imported.add(ref)
+                self.last_image = image_label(ref)
+
+    def lines(self, elapsed, result=None):
+        lines = ["PIB | First startup", "", "Keep the robot powered on.", ""]
+        if result == "ready":
+            return lines + ["PIB is ready.", f"Total time: {elapsed_text(elapsed)}"]
+        if result == "retrying":
+            return lines + ["Startup will retry automatically.",
+                            f"Elapsed: {elapsed_text(elapsed)}"]
+        if result == "failed":
+            return lines + ["Startup could not finish. Contact support.",
+                            "Technical log: /var/log/pib-firstboot.log",
+                            f"Elapsed: {elapsed_text(elapsed)}"]
+        lines += [f"Step {self.stage + 1} of {len(TITLES)}  |  {TITLES[self.stage]}",
+                  f"Elapsed: {elapsed_text(elapsed)}"]
+        if self.stage == 0:
+            lines += ["Preparing the local installation. This may take a little time."]
+        elif self.stage == 1:
+            if self.images:
+                lines += [f"Images imported: {len(self.imported)} of {len(self.images)}"]
+            if self.last_image:
+                lines += [f"Last imported: {self.last_image}"]
+            else:
+                lines += ["Waiting for the first image. Large images take longer."]
+        elif self.stage == 4:
+            lines += ["Removing the temporary image archive."]
+        else:
+            lines += ["Please wait while local services start."]
+        return lines
+
+
+def main():
+    if STATE.is_file() and STATE.stat().st_size:
+        return
+    if sys.argv[1:] == ["--launch"]:
+        os.execvp("lxterminal", [
+            "lxterminal", "--title=PIB first startup",
+            "--command=/usr/local/bin/pib-firstboot-display",
+        ])
+    try:
+        images = {line.split("\t", 1)[0] for line in MANIFEST.read_text().splitlines() if line}
+    except OSError:
+        images = set()
+    progress = Progress(images)
+    opened = time.monotonic()
+    start = None
+    next_check = 0
+    service = ""
+    stream = None
+    pending = ""
+    interactive = sys.stdout.isatty()
+    last_render = None
+    try:
+        while True:
+            now = time.monotonic()
+            if now >= next_check:
+                service, service_start = service_state()
+                if service_start is not None and service_start <= now:
+                    start = service_start
+                next_check = now + 5
+            if stream is None:
+                try:
+                    stream = LOG.open(encoding="utf-8", errors="replace")
+                    # Replay only the current run. Older attempts may share this log.
+                    current = None
+                    while True:
+                        position = stream.tell()
+                        line = stream.readline()
+                        if not line:
+                            break
+                        if line.startswith("Starting offline E2 first boot"):
+                            current = position
+                    stream.seek(current if current is not None and start is not None else stream.tell())
+                except FileNotFoundError:
+                    pass
+            if stream is not None:
+                pending += stream.read(65536)
+                lines = pending.split("\n")
+                pending = lines.pop()
+                for line in lines:
+                    progress.consume(line)
+            result = ("ready" if STATE.is_file() and STATE.stat().st_size else
+                      "failed" if service == "failed" else
+                      "retrying" if service == "retrying" else None)
+            elapsed = now - (start if start is not None else opened)
+            lines = progress.lines(elapsed, result)
+            rendered = "\n".join(lines)
+            # Update the timer in place in the desktop terminal. Redirected output
+            # contains only changes in stage, image count, or final state.
+            signature = (progress.stage, len(progress.imported), result)
+            if interactive or signature != last_render:
+                if interactive:
+                    print("\033[H\033[J" + rendered, flush=True)
+                else:
+                    print(rendered, flush=True)
+                last_render = signature
+            if result in ("ready", "failed"):
+                if result == "ready":
+                    time.sleep(8)
+                elif interactive:
+                    try:
+                        input("Press Enter to close. ")
+                    except EOFError:
+                        pass
+                return
+            time.sleep(1)
+    finally:
+        if stream is not None:
+            stream.close()
+
+
+if __name__ == "__main__":
+    main()

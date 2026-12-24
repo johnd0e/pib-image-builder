@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 
 root = Path(sys.argv[1])
-source = (root / "recipe/pib-e2-configure-base").read_text()
+source = (root / "recipe/pib-configure-base").read_text()
 start = source.index("# Raspberry Pi OS Trixie can list")
 snippet = source[start:].split("<<'PYTHON'\n", 1)[1].split("\nPYTHON", 1)[0]
 with tempfile.TemporaryDirectory() as temporary:

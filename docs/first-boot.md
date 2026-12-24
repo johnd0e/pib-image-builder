@@ -10,7 +10,7 @@ applications offline. Network access is useful for remote diagnosis.
 
 Use media with enough free space for both the staged Docker archive and the
 imported layers. The image ships the pinned ARM64 container images in
-`/opt/pib-e2/oci/containers.tar`. First boot verifies or imports them locally,
+`/opt/pib-image/oci/containers.tar`. First boot verifies or imports them locally,
 then starts the selected Docker Compose profiles with pulling and building
 disabled. Keep the Pi powered while it works. Avoid running Docker maintenance,
 pruning, or manually starting the application stack during first boot.
@@ -44,14 +44,14 @@ bash scripts/inspect-image-first-boot.sh --lines 80
 Without a checkout, use these commands.
 
 ```bash
-systemctl status pib-e2-first-boot.service --no-pager
-sudo journalctl -b -u pib-e2-first-boot.service --no-pager -n 80
-sudo tail -n 80 /var/log/pib-e2-firstboot.log
-df -h / /var/lib/docker /opt/pib-e2
+systemctl status pib-first-boot.service --no-pager
+sudo journalctl -b -u pib-first-boot.service --no-pager -n 80
+sudo tail -n 80 /var/log/pib-firstboot.log
+df -h / /var/lib/docker /opt/pib-image
 ```
 
-A nonempty `/var/lib/pib-e2-image/firstboot-complete` records verified
-readiness. Read `/var/lib/pib-e2-image/firstboot-failed`, if present, with the
+A nonempty `/var/lib/pib-image/firstboot-complete` records verified
+readiness. Read `/var/lib/pib-image/firstboot-failed`, if present, with the
 journal and technical log. A failure record can refer to an earlier attempt,
 so check the current service state before intervening.
 

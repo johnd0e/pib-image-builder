@@ -52,18 +52,18 @@ lock records the exact commits and assets used for that image.
   Initialize host-IP files to loopback so offline startup can proceed. The
   NetworkManager dispatcher refreshes them when network state changes. Leave
   Wi-Fi credentials to device provisioning.
-  [App setup](../recipe/pib-e2-build-apps),
-  [host-IP dispatcher](../recipe/99-pib-e2-update-ip),
+  [App setup](../recipe/pib-build-apps),
+  [host-IP dispatcher](../recipe/99-pib-update-ip),
   [device identity](device-identity.md).
 - **Power.** Omit `avoid_warnings=2` and `force_turbo=1` to preserve under-voltage
-  diagnostics and avoid raising power demand. [App setup](../recipe/pib-e2-build-apps).
+  diagnostics and avoid raising power demand. [App setup](../recipe/pib-build-apps).
 - **Updates and recovery.** Stage the pinned update, cleanup and display units
   with scoped privileges for the update watchdog. First boot writes the two
   revision records used by the update API. When the pinned release supplies
   recovery support, first boot also records the resolved Compose deployment
   and enables recovery after readiness.
-  [Service installation](../recipe/pib-e2-install-parity-services),
-  [first-boot implementation](../recipe/pib-e2-first-boot).
+  [Service installation](../recipe/pib-install-parity-services),
+  [first-boot implementation](../recipe/pib-first-boot).
 - **Desktop.** Use a non-executable Cerebra link and URI handler to avoid the
   PCManFM launch prompt. Prefer the pinned installer launcher when the backend
   provides it, with the embedded fallback for older source. Keep a separate
@@ -72,13 +72,13 @@ lock records the exact commits and assets used for that image.
   first boot. The Chromium basic password store mirrors the installer for
   Trixie compatibility and carries a credential-protection trade-off.
   [Recipe maintenance](maintaining-image-recipe.md#steps-added-or-adapted-for-an-image),
-  [finalizer](../recipe/pib-e2-finalize).
+  [finalizer](../recipe/pib-finalize).
 - **Package scope.** Follow the default Docker installer's package scope by
   refreshing APT metadata and installing required packages without a general
   OS upgrade. The host Node.js toolchain installed
   by the live installer is outside the runtime scope of these prebuilt
   containers. Releases requiring local Ollama/Qwen fall outside the supported
-  image scope. [OS package setup](../recipe/pib-e2-os-packages),
+  image scope. [OS package setup](../recipe/pib-os-packages),
   [dependency policy](dependency-lifecycle-policy.md).
 
 ## Primary group for installer services
@@ -86,8 +86,8 @@ lock records the exact commits and assets used for that image.
 The recipe assigns `pib` as the primary group after creating or renaming the
 UID 1000 account. This avoids inherited base-image groups conflicting with
 upstream service units that specify `Group=pib`. Image preflight checks the
-account and group. [Base configuration](../recipe/pib-e2-configure-base),
-[image preflight](../recipe/pib-e2-image-preflight).
+account and group. [Base configuration](../recipe/pib-configure-base),
+[image preflight](../recipe/pib-image-preflight).
 
 ## Cloud-init compatibility on Trixie
 
@@ -95,8 +95,8 @@ The recipe removes the unsupported `netplan_nm_patch` entry from the final
 module list to prevent degraded cloud-init status on affected base images.
 Preflight checks the parsed list and Raspberry Pi NoCloud seed configuration.
 Verify Imager network customization on the target.
-[Base configuration](../recipe/pib-e2-configure-base),
-[image preflight](../recipe/pib-e2-image-preflight).
+[Base configuration](../recipe/pib-configure-base),
+[image preflight](../recipe/pib-image-preflight).
 
 ## Installation image size
 
@@ -106,7 +106,7 @@ archive and imported layers. The target needs space for both during import.
 The image starts Compose with `--no-build --pull never` and removes the
 temporary archive after recording readiness.
 [First-boot operator guide](first-boot.md),
-[first-boot implementation](../recipe/pib-e2-first-boot).
+[first-boot implementation](../recipe/pib-first-boot).
 
 ## Open gaps
 
@@ -119,7 +119,7 @@ temporary archive after recording readiness.
   resolve. Smart Chats builds fetch a mutable Hermes installer URL and record
   the script hash as provenance. Reproducible resolution requires immutable
   inputs for the script, resulting CLI and Python dependencies.
-  [App setup](../recipe/pib-e2-build-apps),
+  [App setup](../recipe/pib-build-apps),
   [dependency policy](dependency-lifecycle-policy.md).
 
 ## Validation limits
@@ -130,8 +130,8 @@ First-boot readiness adds observations from the running deployment. It checks
 service startup and includes the vendored Blockly source check and, for a
 configured SQLite URI, the database file and mode check. Confirming a
 database write requires a separate functional check.
-[Image preflight](../recipe/pib-e2-image-preflight),
-[first-boot implementation](../recipe/pib-e2-first-boot).
+[Image preflight](../recipe/pib-image-preflight),
+[first-boot implementation](../recipe/pib-first-boot).
 
 On disposable hardware, compare a clean image and a standard installation
 with matched revisions, variant and profile. Verify an initial and repeat boot

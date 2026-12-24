@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID [--lock-only]
+Usage: sudo bash scripts/update-pib-image-builder-helpers.sh --expected-root-partuuid PARTUUID [--lock-only]
 
 Refreshes the root-owned PIB CI wrapper, lock validator and health checker,
 then installs the persistent shared-lock rule. It does not modify prepared
@@ -38,10 +38,16 @@ actual_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
 [[ "$actual_partuuid" == "$expected_partuuid" ]] || die "root PARTUUID is $actual_partuuid, expected $expected_partuuid"
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$actual_partuuid" ]] \
   || die 'recorded runner PARTUUID does not match the current NVMe root'
-readonly build_lock_file='/run/lock/pib-build-e2-image.lock'
+readonly build_lock_file='/run/lock/pib-image-build.lock'
 [[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] \
   || die 'shared image-build lock is missing; bootstrap the host before refreshing helpers'
-exec 8>"$build_lock_file"
+if [[ "${PIB_HOST_REFRESH_LOCK_FD:-}" == 8 ]]; then
+  [[ -e /proc/$$/fd/8 && "$(stat -Lc '%d:%i' /proc/$$/fd/8)" == "$(stat -c '%d:%i' "$build_lock_file")" ]] \
+    || die 'inherited build lock is invalid'
+  flock -n 8 || die 'inherited build lock is not available'
+else
+  exec 8<>"$build_lock_file"
+fi
 lock_wait_deadline="$(( $(date +%s) + 600 ))"
 while ! flock -n 8; do
   now="$(date +%s)"
@@ -55,13 +61,13 @@ lock_identity="$(stat -Lc '%d:%i' /proc/$$/fd/8)"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 declare -A helpers=(
-  [pib-e2-ci-runner-privileged]="$repo_root/recipe/pib-e2-ci-runner-privileged"
-  [pib-e2-validate-build-lock]="$repo_root/recipe/pib-e2-validate-build-lock"
-  [pib-e2-check-runner]="$repo_root/recipe/pib-e2-check-runner"
-  [pib-e2-cleanup-failed-build-raw]="$repo_root/scripts/cleanup-failed-build-raw.sh"
+  [pib-build-control]="$repo_root/recipe/pib-build-control"
+  [pib-validate-build-lock]="$repo_root/recipe/pib-validate-build-lock"
+  [pib-check-builder]="$repo_root/recipe/pib-check-builder"
+  [pib-cleanup-failed-build-raw]="$repo_root/scripts/cleanup-failed-build-raw.sh"
 )
-readonly lock_rule_source="$repo_root/recipe/pib-e2-build-lock.conf"
-readonly lock_rule_target='/etc/tmpfiles.d/pib-e2-build-lock.conf'
+readonly lock_rule_source="$repo_root/recipe/pib-image-build-lock.conf"
+readonly lock_rule_target='/etc/tmpfiles.d/pib-image-build-lock.conf'
 getent group pib >/dev/null || die 'pib group required for shared E2 lock access does not exist'
 temporary=''
 cleanup_temporary() {
@@ -98,7 +104,33 @@ for name in "${!helpers[@]}"; do
   printf 'HOST_HELPER_UPDATED name=%s sha256=%s\n' "$name" "$(sha256sum "$destination" | awk '{print $1}')"
 done
 fi
-temporary="$(mktemp '/etc/tmpfiles.d/.pib-e2-build-lock.XXXXXX')"
+if [[ "$lock_only" != true ]]; then
+  sudoers_source="$repo_root/recipe/pib-build-control.sudoers"
+  unit_source="$repo_root/recipe/pib-image-http.service"
+  visudo -c -f "$sudoers_source"
+  systemd-analyze verify "$unit_source"
+  install_checked_file() {
+    local source=$1 destination=$2 mode=$3 staged
+    [[ -f "$source" && ! -L "$source" ]] || die "unsafe source: $source"
+    if [[ -e "$destination" || -L "$destination" ]]; then
+      [[ -f "$destination" && ! -L "$destination" && "$(stat -c '%U:%G' "$destination")" == root:root ]] || die "unsafe destination: $destination"
+      if cmp -s "$source" "$destination"; then changed=false; return 0; fi
+    fi
+    staged="$(mktemp "${destination}.XXXXXX")"
+    install -o root -g root -m "$mode" "$source" "$staged"
+    mv -fT -- "$staged" "$destination"
+    changed=true
+  }
+  changed=false
+  install_checked_file "$sudoers_source" /etc/sudoers.d/pib-build-control 0440
+  visudo -c -f /etc/sudoers.d/pib-build-control
+  install_checked_file "$unit_source" /etc/systemd/system/pib-image-http.service 0644
+  if [[ "$changed" == true ]]; then
+    systemctl daemon-reload
+    systemctl restart pib-image-http.service
+  fi
+fi
+temporary="$(mktemp '/etc/tmpfiles.d/.pib-build-lock.XXXXXX')"
 install -o root -g root -m 0644 "$lock_rule_source" "$temporary"
 cmp -s "$lock_rule_source" "$temporary" || die 'staged lock rule does not match source'
 mv -f -- "$temporary" "$lock_rule_target"
@@ -110,5 +142,5 @@ systemd-tmpfiles --create "$lock_rule_target"
 chown root:pib "$build_lock_file"
 chmod 0660 "$build_lock_file"
 [[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == root:pib:660 ]] || die 'shared E2 lock has unexpected ownership or mode'
-printf 'HOST_HELPER_UPDATED name=pib-e2-build-lock.conf sha256=%s\n' "$(sha256sum "$lock_rule_target" | awk '{print $1}')"
+printf 'HOST_HELPER_UPDATED name=pib-image-build-lock.conf sha256=%s\n' "$(sha256sum "$lock_rule_target" | awk '{print $1}')"
 printf 'PIB_HOST_HELPERS_UPDATE=PASS root=%s partuuid=%s\n' "$root_source" "$actual_partuuid"

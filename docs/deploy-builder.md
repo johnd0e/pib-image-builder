@@ -22,7 +22,7 @@ bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib5edu
 bash scripts/build-image.sh RUN_ID pib5edu
 ```
 
-Replace `RUN_ID` with the ID from `E2_INPUT_PREPARATION_PASS`. Check the
+Replace `RUN_ID` with the ID from `PIB_IMAGE_INPUT_PREPARATION_PASS`. Check the
 variant status for `result=PASS` and `preflight=PASS`, then run
 `sha256sum --check` against the image checksum sidecar in
 `data_root/candidate/RUN_ID`. See the
@@ -40,7 +40,7 @@ direct download URL.
 Register an additional runner if the repository has no matching runner on
 this host. Run the [registration procedure](runner-operations.md#register-an-additional-runner)
 as the configured build account. Verify the systemd service and the runner
-name, online state and `pib-e2-image-builder` label in GitHub. Review the
+name, online state and `pib-image-builder` label in GitHub. Review the
 [build and publication permissions](release-workflow.md#publication-security)
 before enabling workflow access to the host.
 

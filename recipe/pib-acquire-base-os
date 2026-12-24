@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-usage() { echo 'Usage: pib-acquire-base-os /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+usage() { echo 'Usage: pib-acquire-base-os /home/pib/pib-image-stage/runs/RUN_ID/build-lock.json' >&2; }
 die() { echo "E2 base OS acquisition refused: $*" >&2; exit 1; }
 
 [[ "$#" -eq 1 ]] || { usage; exit 2; }
 [[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
-readonly staging_root='/home/pib/e2-stage'
+readonly staging_root='/home/pib/pib-image-stage'
 readonly runs_root="$staging_root/runs"
 lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
 case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
@@ -62,7 +62,7 @@ on_exit() {
   else
     printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
       "$current_stage" "$rc" "$(date -Is)" >"$status"
-    echo "E2_BASE_OS_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+    echo "PIB_IMAGE_BASE_OS_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
   fi
 }
 trap on_exit EXIT
@@ -76,7 +76,7 @@ os_list_sha="$(sha256sum "$os_list" | awk '{print $1}')"
 
 current_stage='resolve_latest_supported_desktop_image'
 metadata="$run_dir/inputs/base-os.selection.json"
-PIB_E2_OS_LIST="$os_list" PIB_E2_SELECTION="$metadata" python3 - <<'PY'
+PIB_IMAGE_OS_LIST="$os_list" PIB_IMAGE_SELECTION="$metadata" python3 - <<'PY'
 import json
 import os
 from pathlib import Path
@@ -94,7 +94,7 @@ def walk(node, ancestors=()):
         for value in node:
             yield from walk(value, ancestors)
 
-document = json.loads(Path(os.environ["PIB_E2_OS_LIST"]).read_text(encoding="utf-8"))
+document = json.loads(Path(os.environ["PIB_IMAGE_OS_LIST"]).read_text(encoding="utf-8"))
 candidates = []
 for item, ancestors in walk(document):
     name = str(item.get("name", "")).casefold()
@@ -140,7 +140,7 @@ selection = {
     "devices": item.get("devices", []),
     "metadata_path": "raspberrypi-os-list-v4.json",
 }
-Path(os.environ["PIB_E2_SELECTION"]).write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+Path(os.environ["PIB_IMAGE_SELECTION"]).write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
 
 current_stage='download_and_verify_compressed_image'
@@ -149,7 +149,7 @@ expected_download_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.a
 expected_download_bytes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("download_size_bytes") or 0)' "$metadata")"
 expected_image_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_sha256"])' "$metadata")"
 compressed="$run_dir/inputs/base-os.img.xz"
-cache_root="${PIB_E2_CACHE_ROOT:-$staging_root/cache/downloads}"
+cache_root="${PIB_IMAGE_CACHE_ROOT:-$staging_root/cache/downloads}"
 if [[ "$expected_download_sha" =~ ^[0-9a-f]{64}$ ]]; then
   size_args=()
   if [[ "$expected_download_bytes" =~ ^[1-9][0-9]*$ ]]; then size_args=(--size "$expected_download_bytes"); fi
@@ -206,25 +206,25 @@ Path(run_dir / "base-os.json").write_text(json.dumps(selection, indent=2, sort_k
 PY
 base_os_manifest_sha="$(sha256sum "$run_dir/base-os.json" | awk '{print $1}')"
 
-PIB_E2_LOCK="$lock_file" \
-PIB_E2_BASE_OS_SHA="$expected_image_sha" \
-PIB_E2_BASE_OS_BYTES="$expected_image_bytes" \
-PIB_E2_BASE_OS_META_SHA="$base_os_manifest_sha" \
+PIB_IMAGE_LOCK="$lock_file" \
+PIB_IMAGE_BASE_OS_SHA="$expected_image_sha" \
+PIB_IMAGE_BASE_OS_BYTES="$expected_image_bytes" \
+PIB_IMAGE_BASE_OS_META_SHA="$base_os_manifest_sha" \
 python3 - <<'PY'
 import json
 import os
 from pathlib import Path
 
-path = Path(os.environ["PIB_E2_LOCK"])
+path = Path(os.environ["PIB_IMAGE_LOCK"])
 lock = json.loads(path.read_text(encoding="utf-8"))
 if lock.get("state") != "assets-prepared":
     raise SystemExit("source lock changed during base OS acquisition")
 lock["base_os"] = {
     "manifest_path": "base-os.json",
-    "manifest_sha256": os.environ["PIB_E2_BASE_OS_META_SHA"],
+    "manifest_sha256": os.environ["PIB_IMAGE_BASE_OS_META_SHA"],
     "image_path": "inputs/base-os.img",
-    "image_sha256": os.environ["PIB_E2_BASE_OS_SHA"],
-    "image_size_bytes": int(os.environ["PIB_E2_BASE_OS_BYTES"]),
+    "image_sha256": os.environ["PIB_IMAGE_BASE_OS_SHA"],
+    "image_size_bytes": int(os.environ["PIB_IMAGE_BASE_OS_BYTES"]),
 }
 lock["state"] = "base-os-prepared"
 temporary = path.with_suffix(".json.tmp")
@@ -237,4 +237,4 @@ printf 'BASE_OS_IMAGE=%s\nBASE_OS_IMAGE_SHA256=%s\nBASE_OS_RELEASE=%s\nBASE_OS_M
   "$image" "$expected_image_sha" \
   "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("release_date", ""))' "$metadata")" \
   "$base_os_manifest_sha"
-echo 'E2_BASE_OS_ACQUISITION_PASS'
+echo 'PIB_IMAGE_BASE_OS_ACQUISITION_PASS'

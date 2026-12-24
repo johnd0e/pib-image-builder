@@ -59,8 +59,8 @@ if discover >"$tmp/output" 2>&1; then
   echo 'Unknown upstream policy must be refused.' >&2
   exit 1
 fi
-if grep -Eq 'adduser.*ollama|/var/lib/ollama' "$root/recipe/pib-e2-os-packages"; then
+if grep -Eq 'adduser.*ollama|/var/lib/ollama' "$root/recipe/pib-os-packages"; then
   echo 'Retired Ollama must not create an OS account or data directory.' >&2
   exit 1
 fi
-echo 'E2_OLLAMA_DISCOVERY_TEST=PASS'
+echo 'PIB_IMAGE_OLLAMA_DISCOVERY_TEST=PASS'

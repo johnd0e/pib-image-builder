@@ -6,7 +6,7 @@ if (($#)); then
   exit 2
 fi
 
-systemctl restart pib-e2-image-http.service
+systemctl restart pib-image-http.service
 for attempt in {1..20}; do
   if headers="$(curl --fail --silent --connect-timeout 1 --max-time 2 \
     --dump-header - --output /dev/null http://127.0.0.1:8765/healthz 2>/dev/null)" \
@@ -17,5 +17,5 @@ for attempt in {1..20}; do
   if ((attempt < 20)); then sleep 1; fi
 done
 echo 'IMAGE_HTTP_READY=FAIL service did not return the expected catalog format' >&2
-systemctl status pib-e2-image-http.service --no-pager --full >&2 || true
+systemctl status pib-image-http.service --no-pager --full >&2 || true
 exit 1

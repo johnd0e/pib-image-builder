@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""Publish verified candidates to an always-on, private-LAN Imager server."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import http.server
+import ipaddress
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
+
+RUN_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
+VARIANTS = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
+PORT = int(os.environ.get("PIB_IMAGE_HTTP_PORT", "8765"))
+STATE_FILE = Path(os.environ.get("PIB_IMAGE_HTTP_PUBLICATIONS", "/home/pib/.local/state/pib-image-http/publications.json"))
+BUILD_LOCK_FILE = Path("/run/lock/pib-image-build.lock")
+ICON = b'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="20" fill="#202b3c"/><text x="64" y="78" text-anchor="middle" font-family="sans-serif" font-size="42" font-weight="bold" fill="#fff">PIB</text></svg>'''
+
+
+def fail(message: str) -> "NoReturn":
+    raise SystemExit(f"E2 LAN image server failed: {message}")
+
+
+def private_lan_ip() -> str:
+    # UDP connect selects a route/source address without sending application data.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))
+        address = probe.getsockname()[0]
+    parsed = ipaddress.ip_address(address)
+    if not parsed.is_private or parsed.is_loopback or parsed.is_link_local:
+        fail(f"route selected a non-LAN address: {address}")
+    return address
+
+
+def selected_images(run_id: str, selection: str) -> dict[str, Path]:
+    if not RUN_ID_RE.fullmatch(run_id):
+        fail("run ID is not a valid immutable E2 run ID")
+    if selection == "all":
+        runs = Path(os.environ.get("PIB_IMAGE_RUNS_ROOT", "/home/pib/pib-image-stage/runs"))
+        try:
+            lock = json.loads((runs / run_id / "build-lock.json").read_text(encoding="utf-8"))
+            if lock.get("run_id") != run_id or lock.get("state") != "prepared":
+                fail("build lock is not prepared for this run")
+            variants = lock["variants"]
+        except (OSError, KeyError, ValueError) as error:
+            fail(f"cannot read prepared variants: {error}")
+    else:
+        variants = selection.split(",")
+    if not isinstance(variants, list) or not variants or any(not isinstance(variant, str) or variant not in VARIANTS for variant in variants) or len(set(variants)) != len(variants):
+        fail("unknown hardware variant")
+    logs = Path(os.environ.get("PIB_IMAGE_LOGS_ROOT", "/var/lib/pib-image-build/data/logs")) / run_id
+    candidates = Path(os.environ.get("PIB_IMAGE_CANDIDATE_ROOT", "/var/lib/pib-image-build/data/candidate")) / run_id
+    found = {}
+    for variant in variants:
+        status_path = logs / f"build-{variant}.status"
+        try:
+            fields = dict(line.split("=", 1) for line in status_path.read_text(encoding="utf-8").splitlines() if "=" in line)
+            image = Path(fields["image"]).resolve(strict=True)
+        except (OSError, KeyError, ValueError) as error:
+            fail(f"missing build status or candidate for {variant}: {error}")
+        if fields.get("result") != "PASS" or fields.get("preflight") != "PASS" or fields.get("run_id") != run_id or fields.get("variant") != variant:
+            fail(f"build status is not a verified PASS for {variant}")
+        if image.parent != candidates.resolve(strict=True) or not image.is_file():
+            fail(f"candidate image is outside the selected run directory: {variant}")
+        manifest_path = Path(f"{image}.manifest.json")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            artifact = manifest["artifact"]
+            sidecar_hash = Path(f"{manifest_path}.sha256").read_text(encoding="utf-8").split()[0]
+            actual_manifest_hash = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        except (OSError, KeyError, ValueError, json.JSONDecodeError) as error:
+            fail(f"build provenance is missing or unreadable for {variant}: {error}")
+        if (
+            manifest.get("run_id") != run_id
+            or manifest.get("variant") != variant
+            or manifest.get("preflight") != "PASS"
+            or artifact.get("path") != image.name
+            or artifact.get("sha256") != fields.get("image_sha256")
+            or artifact.get("size_bytes") != image.stat().st_size
+            or sidecar_hash != actual_manifest_hash
+            or not re.fullmatch(r"[0-9a-f]{64}", sidecar_hash)
+        ):
+            fail(f"build provenance does not fully identify the Imager candidate for {variant}")
+        if image.name in {p.name for p in found.values()}:
+            fail("candidate filenames are not unique")
+        found[variant] = image
+    if not found:
+        fail("no candidate images selected")
+    return found
+
+
+def raw_identity(image: Path) -> tuple[str, int]:
+    manifest_path = Path(f"{image}.manifest.json")
+    artifact = json.loads(manifest_path.read_text(encoding="utf-8"))["artifact"]
+    raw_sha = artifact.get("extract_sha256")
+    raw_size = artifact.get("extract_size_bytes")
+    if isinstance(raw_size, int) and raw_size > 0 and isinstance(raw_sha, str) and re.fullmatch(r"[0-9a-f]{64}", raw_sha):
+        return raw_sha, raw_size
+    print(f"PIB_IMAGE_RAW_IDENTITY_RECONSTRUCT_START image={image.name}", flush=True)
+    try:
+        process = subprocess.Popen(["zstd", "-d", "-c", str(image)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as error:
+        fail(f"could not start zstd to derive extracted image identity: {error}")
+    digest = hashlib.sha256()
+    size = 0
+    assert process.stdout is not None
+    while block := process.stdout.read(8 * 1024 * 1024):
+        digest.update(block)
+        size += len(block)
+    process.stdout.close()
+    stderr = process.stderr.read() if process.stderr else b""
+    code = process.wait()
+    if code != 0 or size <= 0:
+        fail(f"zstd extraction failed while deriving image identity for {image.name}: {stderr.decode(errors='replace')[-1000:]}")
+    value = digest.hexdigest()
+    print(f"PIB_IMAGE_RAW_IDENTITY_RECONSTRUCT_PASS image={image.name} bytes={size} sha256={value}", flush=True)
+    return value, size
+
+
+def make_os_list(run_id: str, images: dict[str, Path], base_url: str, raw_identities: dict[str, tuple[str, int]]) -> dict:
+    items = []
+    device_names = {
+        "pib4advanced": "Raspberry Pi 4 Advanced",
+        "pib4edu": "PIB 4 Edu",
+        "pib5advanced": "Raspberry Pi 5 Advanced",
+        "pib5edu": "Raspberry Pi 5 Edu",
+        "pib5museum": "Raspberry Pi 5 Museum",
+    }
+    for variant, image in images.items():
+        provenance = json.loads(Path(f"{image}.manifest.json").read_text(encoding="utf-8"))
+        artifact = provenance["artifact"]
+        raw_sha, raw_size = raw_identities[variant]
+        try:
+            date = datetime.fromisoformat(provenance["completed_at"].replace("Z", "+00:00")).date().isoformat()
+        except (ValueError, KeyError) as error:
+            fail(f"build provenance has no valid completion date for {variant}: {error}")
+        devices = ["pi4-64bit"] if variant == "pib4advanced" else ["pi5-64bit"]
+        url_root = f"{base_url}/v/{run_id}"
+        profile_name = "Smart Chats" if provenance.get("smart_chats") == "enabled" else "Direct LLM"
+        device_name = device_names.get(variant, variant)
+        profile_description = (
+            "Includes the Hermes smart chat and voice assistant profile."
+            if provenance.get("smart_chats") == "enabled"
+            else "Uses the direct LLM profile without Hermes."
+        )
+        items.append({
+            "name": f"PIB {provenance['software_version']} — {device_name} — {profile_name}",
+            "description": f"PIB image for {device_name}. {profile_description}",
+            "url": f"{url_root}/{quote(image.name)}",
+            "icon": f"{url_root}/pib-e2-icon.svg",
+            "release_date": date,
+            "extract_size": raw_size,
+            "extract_sha256": raw_sha,
+            "image_download_size": artifact["size_bytes"],
+            "image_download_sha256": artifact["sha256"],
+            "devices": devices,
+            "init_format": "cloudinit-rpi",
+            "architecture": "armv8",
+        })
+    return {"os_list": items}
+
+
+def same_candidate_identity(existing: dict, candidate: dict) -> bool:
+    """Allow presentation metadata refresh only when every image identity is unchanged."""
+    if not isinstance(existing, dict) or not isinstance(candidate, dict):
+        return False
+    if existing.get("files") != candidate.get("files"):
+        return False
+    old_catalog = existing.get("os_list")
+    new_catalog = candidate.get("os_list")
+    if not isinstance(old_catalog, dict) or not isinstance(new_catalog, dict):
+        return False
+    old_items = old_catalog.get("os_list")
+    new_items = new_catalog.get("os_list")
+    if not isinstance(old_items, list) or not isinstance(new_items, list) or len(old_items) != len(new_items):
+        return False
+
+    identity_fields = (
+        "url",
+        "icon",
+        "image_download_sha256",
+        "image_download_size",
+        "extract_sha256",
+        "extract_size",
+        "devices",
+        "architecture",
+        "init_format",
+    )
+
+    def identities(items: list) -> dict[str, dict] | None:
+        result = {}
+        for item in items:
+            if not isinstance(item, dict) or any(field not in item for field in identity_fields):
+                return None
+            url = item["url"]
+            if not isinstance(url, str) or url in result:
+                return None
+            result[url] = {field: item[field] for field in identity_fields}
+        return result
+
+    old_identity = identities(old_items)
+    new_identity = identities(new_items)
+    return old_identity is not None and old_identity == new_identity
+
+
+@contextlib.contextmanager
+def publication_lock():
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(BUILD_LOCK_FILE, flags, 0o660)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            fail("E2 build/publication lock is not a regular file")
+        import fcntl
+
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def published_entry(state: dict, version: str, run_id: str, variant: str) -> dict:
+    """Validate an existing publication and return its Imager entry."""
+    if not RUN_ID_RE.fullmatch(run_id) or run_id.split("-")[1] != version:
+        raise ValueError("source run does not match the requested version")
+    image = selected_images(run_id, variant)[variant]
+    provenance = json.loads(Path(f"{image}.manifest.json").read_text(encoding="utf-8"))
+    artifact = provenance["artifact"]
+    publication = state.get("releases", {}).get(run_id, {})
+    published_path = publication.get("files", {}).get(image.name)
+    if (provenance.get("software_version") != version or not isinstance(published_path, str)
+            or Path(published_path).resolve(strict=True) != image):
+        raise ValueError(f"{variant}: source version or published file mismatch")
+    entries = publication.get("os_list", {}).get("os_list", [])
+    matches = [e for e in entries if isinstance(e.get("url"), str)
+               and unquote(urlsplit(e["url"]).path) == f"/v/{run_id}/{image.name}"]
+    if len(matches) != 1:
+        raise ValueError(f"{variant}: missing or ambiguous published entry")
+    entry = dict(matches[0])
+    url = urlsplit(entry["url"])
+    try:
+        private_host = ipaddress.ip_address(url.hostname).is_private
+    except (ValueError, TypeError):
+        private_host = False
+    sha = artifact.get("sha256")
+    raw_sha, raw_size = entry.get("extract_sha256"), entry.get("extract_size")
+    device = "pi4-64bit" if variant == "pib4advanced" else "pi5-64bit"
+    allowed_devices = [[device]] + ([["pi4-64bit"]] if variant == "pib4edu" else [])
+    if (url.scheme != "http" or not private_host or url.port != PORT or url.query or url.fragment
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            or entry.get("image_download_sha256") != sha
+            or entry.get("image_download_size") != artifact.get("size_bytes")
+            or artifact.get("size_bytes") != image.stat().st_size
+            or not isinstance(raw_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", raw_sha)
+            or type(raw_size) is not int or raw_size <= 0
+            or ("extract_sha256" in artifact and artifact["extract_sha256"] != raw_sha)
+            or ("extract_size_bytes" in artifact and artifact["extract_size_bytes"] != raw_size)
+            or entry.get("devices") not in allowed_devices
+            or entry.get("architecture") != "armv8" or entry.get("init_format") != "cloudinit-rpi"):
+        raise ValueError(f"{variant}: published image identity mismatch or invalid metadata")
+    entry["devices"] = [device]
+    return entry
+
+
+def write_publication_state(current: dict) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STATE_FILE.with_suffix(f".tmp.{os.getpid()}")
+    temporary.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, STATE_FILE)
+
+
+def publish_combined(version: str, run_ids: str, selection: str) -> None:
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
+        fail("expected a stable version")
+    runs, variants = run_ids.split(","), selection.split(",")
+    if (not runs or len(set(runs)) != len(runs)
+            or any(not RUN_ID_RE.fullmatch(run) or run.split("-")[1] != version for run in runs)
+            or not variants or len(set(variants)) != len(variants) or not set(variants) <= VARIANTS):
+        fail("expected unique matching run IDs and supported variants")
+    with publication_lock():
+        try:
+            current = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            fail(f"cannot read publication index: {error}")
+        if current.get("schema_version") != 1 or not isinstance(current.get("releases"), dict):
+            fail("unsupported publication index")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/healthz", timeout=3) as response:
+                if response.status != 200 or response.headers.get("X-PIB-Catalog-Format") != "2":
+                    fail("restart the updated Imager HTTP service before publishing a combined catalog")
+        except OSError as error:
+            fail(f"Imager HTTP service is unavailable: {error}")
+        sources, entries = {}, []
+        for variant in variants:
+            matches = []
+            for run in runs:
+                if run not in current["releases"]:
+                    fail(f"run is not published: {run}")
+                logs = Path(os.environ.get("PIB_IMAGE_LOGS_ROOT", "/var/lib/pib-image-build/data/logs"))
+                status = logs / run / f"build-{variant}.status"
+                if status.is_file():
+                    fields = dict(line.split("=", 1) for line in status.read_text(encoding="utf-8").splitlines() if "=" in line)
+                    name = Path(fields.get("image", "")).name
+                    if name in current["releases"][run].get("files", {}):
+                        matches.append(run)
+            if len(matches) != 1:
+                fail(f"{variant}: expected one published source, found {matches}")
+            run = matches[0]
+            try:
+                entry = published_entry(current, version, run, variant)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                fail(f"{variant}: invalid published source: {error}")
+            try:
+                request = urllib.request.Request(entry["url"], method="HEAD")
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    if response.status != 200 or int(response.headers.get("Content-Length", "-1")) != entry["image_download_size"]:
+                        fail(f"{variant}: image HTTP size mismatch")
+            except (OSError, ValueError) as error:
+                fail(f"{variant}: image URL is unavailable: {error}")
+            sources[variant] = run
+            entries.append(entry)
+        if set(sources.values()) != set(runs):
+            fail("one or more source runs were unused")
+        current["current_catalog"] = {"sources": sources, "os_list": {"os_list": entries}, "version": version}
+        current.pop("current_run_id", None)
+        write_publication_state(current)
+    print(f"PIB_IMAGE_COMBINED_PUBLISHED=PASS version={version} sources={json.dumps(sources, sort_keys=True)}")
+    print(f"IMAGER_OS_MANIFEST_URL=/os-list.json")
+
+
+def publish(run_id: str, selection: str) -> None:
+    # Serialize publication-index mutations with each other and with candidate
+    # cleanup, which holds this same lock from its index check through deletion.
+    with publication_lock():
+        _publish_locked(run_id, selection)
+
+
+def _publish_locked(run_id: str, selection: str) -> None:
+    images = selected_images(run_id, selection)
+    lan_ip = private_lan_ip()
+    origin = f"http://{lan_ip}:{PORT}"
+    try:
+        with urllib.request.urlopen(f"{origin}/healthz", timeout=3) as response:
+            if response.status != 200:
+                fail(f"persistent image service health check returned HTTP {response.status}")
+    except OSError as error:
+        fail(f"persistent image service is not reachable at {origin}; install/enable pib-image-http.service: {error}")
+    run_url = f"{origin}/v/{run_id}"
+    raw_identities = {variant: raw_identity(image) for variant, image in images.items()}
+    publication = {
+        "os_list": make_os_list(run_id, images, origin, raw_identities),
+        "files": {image.name: str(image) for image in images.values()},
+    }
+    try:
+        current = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        current = {"schema_version": 1, "releases": {}}
+    except (OSError, json.JSONDecodeError) as error:
+        fail(f"existing server publication index is unreadable: {error}")
+    releases = current.get("releases")
+    if current.get("schema_version") != 1 or not isinstance(releases, dict):
+        fail("existing server publication index has an unsupported format")
+    if run_id in releases and releases[run_id] != publication:
+        if not same_candidate_identity(releases[run_id], publication):
+            fail(f"run {run_id} is already published with different candidate identity")
+        print(f"PIB_IMAGE_PUBLICATION_METADATA_REFRESH run_id={run_id}")
+    releases[run_id] = publication
+    current["current_run_id"] = run_id
+    current.pop("current_catalog", None)
+    write_publication_state(current)
+    print(f"PIB_IMAGE_PUBLISHED run_id={run_id} variants={' '.join(images)} base_url={run_url}")
+    print(f"IMAGER_OS_MANIFEST_URL={origin}/os-list.json")
+    print(f"IMAGER_RUN_MANIFEST_URL={run_url}/os-list.json")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"base_url={origin}\n")
+
+
+def serve() -> None:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = "PIB-E2-LAN/1"
+
+        def do_GET(self):
+            self._send(head_only=False)
+
+        def do_HEAD(self):
+            self._send(head_only=True)
+
+        def _send(self, head_only: bool):
+            try:
+                remote = ipaddress.ip_address(self.client_address[0])
+            except ValueError:
+                self.send_error(403)
+                return
+            if not remote.is_private:
+                self.send_error(403, "LAN clients only")
+                return
+            parts = [unquote(p) for p in urlsplit(self.path).path.split("/") if p]
+            if parts == ["healthz"]:
+                body, kind, source = b"ok\n", "text/plain", None
+            elif parts == ["os-list.json"]:
+                try:
+                    config = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                    release = config["current_catalog"] if "current_catalog" in config else config["releases"][config["current_run_id"]]
+                    body = (json.dumps(release["os_list"], indent=2, sort_keys=True) + "\n").encode("utf-8")
+                except (OSError, KeyError, json.JSONDecodeError):
+                    self.send_error(404)
+                    return
+                kind, source = "application/json", None
+            elif len(parts) == 3 and parts[0] == "v" and RUN_ID_RE.fullmatch(parts[1]):
+                run_id, name = parts[1], parts[2]
+                try:
+                    config = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                    release = config["releases"][run_id]
+                except (OSError, KeyError, json.JSONDecodeError):
+                    self.send_error(404)
+                    return
+                if name == "os-list.json":
+                    body = (json.dumps(release["os_list"], indent=2, sort_keys=True) + "\n").encode("utf-8")
+                    kind, source = "application/json", None
+                elif name == "pib-e2-icon.svg":
+                    body, kind, source = ICON, "image/svg+xml", None
+                elif name in release["files"] and "/" not in name:
+                    try:
+                        source = Path(release["files"][name]).open("rb")
+                    except OSError:
+                        self.send_error(404)
+                        return
+                    body, kind = None, "application/octet-stream"
+                else:
+                    self.send_error(404)
+                    return
+            else:
+                self.send_error(404)
+                return
+            content_length = len(body) if body is not None else os.fstat(source.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(content_length))
+            self.send_header("Cache-Control", "no-store")
+            if parts == ["healthz"]:
+                self.send_header("X-PIB-Catalog-Format", "2")
+            self.end_headers()
+            if head_only:
+                if source is not None:
+                    source.close()
+            elif body is not None:
+                self.wfile.write(body)
+            else:
+                with source:
+                    while block := source.read(1024 * 1024):
+                        self.wfile.write(block)
+
+        def log_message(self, fmt, *args):
+            print(f"HTTP {self.client_address[0]} {fmt % args}", flush=True)
+
+    if not 1 <= PORT <= 65535:
+        fail("PIB_IMAGE_HTTP_PORT must be a valid TCP port")
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"PIB_IMAGE_HTTP_SERVER_READY bind=0.0.0.0:{PORT} LAN_CLIENTS_ONLY=1", flush=True)
+    server.serve_forever()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    publish_parser = sub.add_parser("publish")
+    publish_parser.add_argument("run_id")
+    publish_parser.add_argument("variant", help="Comma-separated variants or all")
+    combined = sub.add_parser("publish-combined")
+    combined.add_argument("--version", required=True)
+    combined.add_argument("--runs", required=True, help="Comma-separated published run IDs")
+    combined.add_argument("--variants", required=True, help="Comma-separated variants")
+    sub.add_parser("serve")
+    args = parser.parse_args()
+    if args.command == "publish":
+        publish(args.run_id, args.variant)
+    elif args.command == "publish-combined":
+        publish_combined(args.version, args.runs, args.variants)
+    else:
+        serve()
+
+
+if __name__ == "__main__":
+    main()

@@ -21,7 +21,7 @@ EOF
 printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/sleep"
 chmod +x "$tmp/bin/"*
 bash "$root/scripts/restart-image-http.sh" | grep -Fx 'IMAGE_HTTP_READY=PASS attempt=3'
-grep -Fx 'restart pib-e2-image-http.service' "$PROBE_STATE.systemctl"
+grep -Fx 'restart pib-image-http.service' "$PROBE_STATE.systemctl"
 rm "$PROBE_STATE"
 if PROBE_MODE=never bash "$root/scripts/restart-image-http.sh" >"$tmp/output" 2>&1; then
   echo 'Expected readiness failure' >&2

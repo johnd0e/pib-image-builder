@@ -6,16 +6,16 @@ fixture="$(mktemp -d)"
 trap 'rm -rf -- "$fixture"' EXIT
 fixture="$(cd -- "$fixture" && pwd -P)"
 mkdir -p "$fixture/stage/recipe" "$fixture/stage/runs" "$fixture/bin"
-cp "$repo_root/recipe/pib-e2-lock-budget" "$fixture/stage/recipe/"
+cp "$repo_root/recipe/pib-lock-budget" "$fixture/stage/recipe/"
 touch "$fixture/stage/.recipe-stage.lock" "$fixture/build.lock"
 
 # Redirect only the copied worker's host paths. No production files or locks are used.
-sed -e "s|/home/pib/e2-stage|$fixture/stage|g" \
-    -e "s|/run/lock/pib-build-e2-image.lock|$fixture/build.lock|g" \
+sed -e "s|/home/pib/pib-image-stage|$fixture/stage|g" \
+    -e "s|/run/lock/pib-image-build.lock|$fixture/build.lock|g" \
     "$repo_root/recipe/pib-prepare-inputs" >"$fixture/worker"
 for helper in pib-resolve-version pib-acquire-containers pib-acquire-assets \
   pib-acquire-base-os pib-acquire-ollama pib-prepare-payload \
-  pib-finalize-inputs pib-e2-validate-build-lock; do
+  pib-finalize-inputs pib-validate-build-lock; do
   printf '%s\n' '# fixture' >"$fixture/stage/recipe/$helper"
 done
 printf '%s\n' '#!/usr/bin/env bash' 'echo FIXTURE_RESOLVER_REACHED' 'exit 42' >"$fixture/stage/recipe/pib-resolve-version"
@@ -37,4 +37,4 @@ if (( rc == 0 )) || ! grep -Fq 'FIXTURE_RESOLVER_REACHED' "$fixture/output" ||
   echo 'Preparation worker did not reach the isolated resolver.' >&2
   exit 1
 fi
-echo 'E2_PREPARE_WORKER_STARTUP=PASS'
+echo 'PIB_IMAGE_PREPARE_WORKER_STARTUP=PASS'

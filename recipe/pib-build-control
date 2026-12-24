@@ -1,0 +1,433 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() {
+  echo 'Usage: pib-build-control check | verify-prepared RUN_ID | cleanup-raw RUN_ID | start RUN_ID VARIANT_OR_ALL [RUNTIME_SECONDS] | status RUN_ID VARIANT_OR_ALL | repair-publication RUN_ID VARIANT | tail RUN_ID | cancel RUN_ID' >&2
+  exit 2
+}
+die() { echo "E2 CI runner privilege helper refused: $*" >&2; exit 1; }
+
+valid_selection() {
+  local value=$1 item
+  local -a items
+  local -A seen=()
+  [[ "$value" == all ]] && return 0
+  [[ "$value" =~ ^[a-z0-9,]+$ && "$value" != ,* && "$value" != *, && "$value" != *,,* ]] || return 1
+  IFS=, read -r -a items <<<"$value"
+  for item in "${items[@]}"; do
+    case "$item" in pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) return 1 ;; esac
+    [[ -z "${seen[$item]:-}" ]] || return 1
+    seen[$item]=1
+  done
+}
+action=${1:-}
+case "$action" in
+  prepare-start)
+    [[ $# == 6 && $2 =~ ^[0-9]+$ && $3 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
+    prepare_id=$2 prepare_version=$3 prepare_variant=$4 prepare_deadline=$5 prepare_digest=$6
+    [[ "$prepare_deadline" =~ ^[1-9][0-9]{0,10}$ && ( -z "$prepare_digest" || "$prepare_digest" =~ ^[0-9a-f]{64}$ ) ]] || usage
+    valid_selection "$prepare_variant" || usage
+    ;;
+  start)
+    [[ $# == 3 || $# == 4 || $# == 5 ]] || usage
+    run_id=$2
+    selection_name=$3
+    runtime_limit_seconds=${4:-21600}
+    [[ "$runtime_limit_seconds" =~ ^[0-9]+$ ]] \
+      && (( runtime_limit_seconds > 0 && runtime_limit_seconds <= 21600 )) || usage
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    if [[ $# == 5 ]]; then [[ "$5" =~ ^[1-9][0-9]{0,10}$ ]] || usage; fi
+    valid_selection "$selection_name" || usage
+    if [[ "$selection_name" == all ]]; then selection=(--all); else selection=(--variant "$selection_name"); fi
+    ;;
+  status|tail|cancel|verify-prepared)
+    [[ $# == 2 || $# == 3 ]] || usage
+    run_id=$2
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    if [[ "$action" == status ]]; then
+      selection_name=${3:-all}
+      valid_selection "$selection_name" || usage
+      if [[ "$selection_name" == all ]]; then selection=(--all); else selection=(--variant "$selection_name"); fi
+    fi
+    ;;
+  repair-publication)
+    [[ $# == 3 && $2 =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    run_id=$2
+    repair_variant=$3
+    case "$repair_variant" in pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) usage ;; esac
+    ;;
+  check)
+    [[ $# == 1 ]] || usage
+    ;;
+  cleanup-raw)
+    [[ $# == 2 ]] || usage
+    run_id=$2
+    [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    ;;
+  *) usage ;;
+esac
+
+[[ "$EUID" -eq 0 ]] || die 'must be invoked through sudo'
+settings=/usr/local/libexec/pib-host-settings
+[[ -f "$settings" && ! -L "$settings" && "$(stat -c '%U:%G:%a' "$settings")" == root:root:755 ]] || die 'unsafe host settings helper'
+host_user="$("$settings" get user)"
+host_group="$("$settings" get group)"
+host_device="$("$settings" get root_device)"
+host_stage="$("$settings" get stage_root)"
+host_data="$("$settings" get data_root)"
+[[ "${SUDO_USER:-}" == "$host_user" ]] || die 'only the configured build account may invoke this helper'
+[[ "$(findmnt -nro SOURCE /)" == "$host_device" ]] || die 'root device does not match the configured host'
+root_partuuid="$(lsblk -nro PARTUUID "$host_device" | head -n 1)"
+[[ "$root_partuuid" == "$("$settings" get root_partuuid)" ]] || die 'root PARTUUID does not match host settings'
+"$settings" check-storage
+export PIB_IMAGE_HOST_DATA="$host_data" PIB_IMAGE_HOST_GROUP="$host_group"
+
+if [[ "$action" == repair-publication ]]; then
+  lock=/run/lock/pib-image-build.lock
+  [[ -f "$lock" && ! -L "$lock" && "$(stat -c '%U:%G:%a' "$lock")" == "root:$host_group:660" ]] || die 'unsafe build lock'
+  exec 9<>"$lock"
+  flock -w 600 9 || die 'build lock is busy'
+  python3 - "$run_id" "$repair_variant" <<'PYACCESS'
+import grp
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+run_id, variant = sys.argv[1:]
+version = run_id.split("-")[1]
+directory = Path(os.environ["PIB_IMAGE_HOST_DATA"]) / "candidate" / run_id
+status_path = Path(os.environ["PIB_IMAGE_HOST_DATA"]) / "logs" / run_id / f"build-{variant}.status"
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"Publication access repair refused: {message}")
+
+def safe_file(fd, directory=False):
+    st = os.fstat(fd)
+    require(st.st_uid == 0 and not st.st_mode & 0o022, "unsafe ownership or permissions")
+    require(stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode), "unexpected file type")
+    if not directory:
+        require(st.st_nlink == 1, "unexpected hard links")
+    return st
+
+def read_json_at(dir_fd, name):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        safe_file(stream.fileno())
+        return json.load(stream)
+
+status_fd = os.open(status_path, os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(status_fd, "r", encoding="utf-8") as stream:
+    safe_file(stream.fileno())
+    status = dict(line.rstrip("\n").split("=", 1) for line in stream if "=" in line)
+require(all(status.get(k) == v for k, v in {
+    "result": "PASS", "preflight": "PASS", "run_id": run_id, "variant": variant
+}.items()), "build status is not a matching PASS")
+image = Path(status.get("image", ""))
+names = {f"pib-{version}-{profile}-{variant}.img.zst" for profile in ("smart-chats", "direct-llm")}
+require(image.parent == directory and image.name in names, "unexpected image path")
+dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    safe_file(dir_fd, directory=True)
+    manifest = read_json_at(dir_fd, image.name + ".manifest.json")
+    artifact = manifest.get("artifact", {})
+    require(manifest.get("run_id") == run_id and manifest.get("variant") == variant
+            and manifest.get("preflight") == "PASS" and artifact.get("path") == image.name
+            and artifact.get("sha256") == status.get("image_sha256")
+            and re.fullmatch(r"[0-9a-f]{64}", status.get("image_sha256", "")), "invalid provenance")
+    fd = os.open(image.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        st = safe_file(fd)
+        require(st.st_size == artifact.get("size_bytes"), "image size mismatch")
+        digest = hashlib.sha256()
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
+        require(digest.hexdigest() == status["image_sha256"], "image checksum mismatch")
+        gid = grp.getgrnam(os.environ["PIB_IMAGE_HOST_GROUP"]).gr_gid
+        os.fchown(fd, 0, gid)
+        os.fchmod(fd, 0o640)
+        os.fchown(dir_fd, 0, gid)
+        os.fchmod(dir_fd, 0o750)
+    finally:
+        os.close(fd)
+finally:
+    os.close(dir_fd)
+print(f"PIB_PUBLICATION_ACCESS_REPAIRED=PASS run_id={run_id} variant={variant}")
+PYACCESS
+  exit 0
+fi
+
+if [[ "$action" == prepare-start ]]; then
+  for tool in systemd-run systemctl flock; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
+  status_dir=$host_data/ci-status
+  install -d -o root -g root -m 0750 "$status_dir"
+  exec 8>"$status_dir/prepare-gh-$prepare_id.lock"
+  flock -n 8 || die 'another launcher is starting this preparation'
+  unit="pib-prepare-gh-$prepare_id.service"
+  directory=$host_stage/ci-prepare
+  if systemctl is-active --quiet "$unit"; then
+    echo "PIB_IMAGE_PREPARE_ALREADY_ACTIVE id=$prepare_id"
+    exit 0
+  fi
+  if [[ -s "$directory/$prepare_id.exit" ]]; then
+    echo "PIB_IMAGE_PREPARE_FINISHED id=$prepare_id"
+    exit 0
+  fi
+  [[ ! -e "$directory/$prepare_id.log" ]] || die 'previous preparation lost its worker; inspect its log'
+  [[ "$prepare_digest" =~ ^[0-9a-f]{64}$ ]] || die 'new preparation requires a staged recipe digest'
+  now="$(date +%s)"
+  (( prepare_deadline > now )) || { echo PIB_IMAGE_DEADLINE_EXPIRED >&2; exit 75; }
+  (( prepare_deadline <= now + 21600 )) || prepare_deadline=$((now + 21600))
+  remaining=$((prepare_deadline - now))
+  # Hold the stage lock while checking and running the selected recipe.
+  gate='
+    set -Eeuo pipefail
+    stage=$1 id=$2 version=$3 variant=$4 deadline=$5 expected=$6
+    source "$stage/recipe/pib-lock-budget"
+    exec 7<"$stage/.recipe-stage.lock"
+    pib_image_wait_lock 7 shared recipe-staging "$deadline" || exit $?
+    [[ "$(pib_image_recipe_digest "$stage/recipe")" == "$expected" ]] || { echo PIB_IMAGE_RECIPE_STAGE_CHANGED >&2; exit 1; }
+    (( $(pib_image_now) < deadline )) || { echo PIB_IMAGE_DEADLINE_EXPIRED >&2; exit 75; }
+    exec /bin/bash "$stage/recipe/pib-prepare-worker" "$id" "$version" "$variant" "$deadline"
+  '
+  systemd-run --quiet --collect --expand-environment=no --unit="$unit" --uid="$host_user" --gid="$host_group" \
+    --property=Type=exec --property="RuntimeMaxSec=${remaining}s" --property=TimeoutStopSec=30s \
+    /bin/bash --noprofile --norc -c "$gate" -- "$host_stage" "$prepare_id" "$prepare_version" "$prepare_variant" "$prepare_deadline" "$prepare_digest"
+  echo "PIB_IMAGE_PREPARE_STARTED id=$prepare_id unit=$unit"
+  exit 0
+fi
+
+if [[ "$action" == check ]]; then
+  readonly checker='/usr/local/sbin/pib-check-builder'
+  [[ -f "$checker" && -x "$checker" && ! -L "$checker" ]] || die 'root-owned runner health checker is missing or unsafe'
+  [[ "$(stat -c '%U:%G:%a' "$checker")" == 'root:root:755' ]] || die 'runner health checker ownership or mode is unsafe'
+  exec "$checker"
+fi
+
+if [[ "$action" == verify-prepared ]]; then
+  validator='/usr/local/sbin/pib-validate-build-lock'
+  [[ -f "$validator" && -x "$validator" && ! -L "$validator" ]] || die 'root-owned build-lock validator is missing or unsafe'
+  [[ "$(stat -c '%U:%G:%a' "$validator")" == 'root:root:755' ]] || die 'build-lock validator ownership or mode is unsafe'
+  run_dir="$host_stage/runs/$run_id"
+  lock_file="$run_dir/build-lock.json"
+  [[ -d "$run_dir" && ! -L "$run_dir" && -f "$lock_file" && ! -L "$lock_file" ]] \
+    || die "prepared fork source is missing or unsafe: $run_id"
+  "$validator" "$lock_file"
+  printf 'PREPARED_FORK_SOURCE=PASS run_id=%s\n' "$run_id"
+  exit 0
+fi
+
+if [[ "$action" == cleanup-raw ]]; then
+  command -v flock >/dev/null 2>&1 || die 'required cleanup tool is missing: flock'
+  readonly cleanup_helper='/usr/local/sbin/pib-cleanup-failed-build-raw'
+  [[ -f "$cleanup_helper" && -x "$cleanup_helper" && ! -L "$cleanup_helper" ]] || die 'root-owned failed-raw cleanup helper is missing or unsafe'
+  [[ "$(stat -c '%U:%G:%a' "$cleanup_helper")" == 'root:root:755' ]] || die 'failed-raw cleanup helper ownership or mode is unsafe'
+  exec "$cleanup_helper" --run-id "$run_id" --expected-root-partuuid "$root_partuuid"
+fi
+
+for tool in systemctl systemd-run flock; do command -v "$tool" >/dev/null 2>&1 || die "required runner control tool is missing: $tool"; done
+
+run_dir="$host_stage/runs/$run_id"
+lock_file="$run_dir/build-lock.json"
+logs_dir="$host_data/logs/$run_id"
+status_dir="$host_data/ci-status"
+status_file="$status_dir/$run_id.exit"
+started_file="$status_dir/$run_id.started"
+retryable_file="$status_dir/$run_id.retryable"
+# systemd owns each detached worker and collects its transient unit after exit.
+# This avoids persistent shells and makes an interrupted worker detectable.
+systemd_run_id="${run_id//./_}"
+systemd_unit="pib-build-$systemd_run_id.service"
+# A seed capacity check runs before PIMOD creates an image. Only this
+# proven no-image failure may be retried with the same prepared inputs.
+capacity_retryable() {
+  local matrix="$logs_dir/matrix.status" work="$host_data/work/$run_id"
+  local candidate="$host_data/candidate/$run_id"
+  [[ -f "$matrix" && ! -L "$matrix" && "$(stat -c '%u:%a' "$matrix")" == 0:644 ]] || return 1
+  grep -Fxq "run_id=$run_id" "$matrix" && grep -qx 'result=FAIL' "$matrix" \
+    && grep -qx 'failed_stage=capacity_check_seed' "$matrix" && grep -qx 'exit_code=44' "$matrix" || return 1
+  [[ -d "$work" && ! -L "$work" && -d "$candidate" && ! -L "$candidate" ]] || return 1
+  [[ -z "$(find "$work" "$candidate" -mindepth 1 -print -quit)" ]] || return 1
+  ! compgen -G "$logs_dir/build-*.status" >/dev/null || return 1
+  [[ ! -e "$logs_dir/seed.status" && ! -L "$logs_dir/seed.status" ]]
+}
+readonly validator='/usr/local/sbin/pib-validate-build-lock'
+[[ -d "$run_dir" && ! -L "$run_dir" ]] || die "prepared run directory is missing or unsafe: $run_dir"
+[[ -f "$lock_file" && ! -L "$lock_file" ]] || die "prepared run lock is missing: $lock_file"
+# Finalization deliberately stores immutable recipe inputs as mode 0644. This
+# worker is invoked explicitly through /bin/bash below, so readability (not the
+# executable bit) is the relevant safety check here.
+[[ -s "$lock_file.sha256" ]] || die 'build-lock checksum sidecar is missing'
+(cd -- "$run_dir" && sha256sum --check --status build-lock.json.sha256) || die 'build-lock checksum failed'
+[[ -x "$validator" && ! -L "$validator" ]] || die 'root-owned build-lock validator is missing'
+[[ "$(stat -c '%U:%G:%a' "$validator")" == 'root:root:755' ]] || die 'build-lock validator ownership or mode is unsafe'
+python3 - "$lock_file" "$run_id" "$action" "${selection_name:-}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+run_id, action, selected = sys.argv[2:]
+if lock.get("schema_version") != 1 or lock.get("state") != "prepared":
+    raise SystemExit("runner requires a prepared schema-1 run")
+if lock.get("run_id") != run_id:
+    raise SystemExit("build-lock run ID does not match the requested run")
+if action in ("start", "status") and selected != "all" and not set(selected.split(",")).issubset(lock.get("variants", [])):
+    raise SystemExit("requested variants are not present in the prepared run")
+PY
+if [[ "$action" == start ]]; then
+  # Hash all multi-gigabyte inputs once at launch. Status polling must stay cheap.
+  "$validator" "$lock_file"
+fi
+
+mkdir -p -- "$status_dir"
+chown root:root "$status_dir"
+chmod 0750 "$status_dir"
+case "$action" in
+  start)
+    start_lock_file="$status_dir/$run_id.start.lock"
+    exec 8>"$start_lock_file"
+    flock -n 8 || die 'another launcher is starting this run'
+    if [[ ! -e "$logs_dir" ]]; then
+      install -d -o root -g root -m 0755 "$logs_dir"
+    fi
+    [[ -d "$logs_dir" && ! -L "$logs_dir" ]] || die "run log directory is missing or unsafe: $logs_dir"
+    if systemctl is-active --quiet "$systemd_unit"; then
+      [[ -s "$started_file" && "$(head -n 1 "$started_file")" == "$run_id" ]] \
+        || die "worker unit is active without this run's start marker: $systemd_unit"
+      printf 'PIB_IMAGE_BUILD_ALREADY_ACTIVE run_id=%s unit=%s\n' "$run_id" "$systemd_unit"
+      exit 0
+    fi
+    if [[ -f "$status_file" && ! -L "$status_file" && "$(cat "$status_file")" == 44 ]] \
+      && [[ -f "$started_file" && ! -L "$started_file" && "$(cat "$started_file")" == "$run_id" ]] \
+      && capacity_retryable; then
+      rm -f -- "$status_file" "$started_file"
+      printf 'PIB_IMAGE_BUILD_RETRY_PREVIOUS run_id=%s reason=capacity\n' "$run_id"
+    fi
+    if [[ -s "$retryable_file" ]]; then
+      [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'
+      rm -f -- "$retryable_file" "$status_file" "$started_file"
+      printf 'PIB_IMAGE_BUILD_RETRY_PREVIOUS run_id=%s reason=lock-busy\n' "$run_id"
+    fi
+    [[ ! -e "$started_file" ]] || die 'this run already has a start marker; refusing to restart its worker'
+    [[ ! -e "$status_file" ]] || die 'this run already has a worker exit marker; query status instead of restarting it'
+    trusted_dir="$(/usr/local/libexec/pib-trusted-recipe select "$run_dir/recipe-manifest.json")" \
+      || die 'frozen recipe has no matching root-owned snapshot; refresh helpers and fork the run'
+    worker="$trusted_dir/pib-build-worker"
+    [[ -f "$worker" && ! -L "$worker" ]] || die 'trusted snapshot has no safe current worker'
+    now="$(date +%s)"
+    worker_deadline=$((now + runtime_limit_seconds))
+    if [[ $# == 5 ]]; then (( $5 < worker_deadline )) && worker_deadline=$5; fi
+    (( worker_deadline > now )) || { echo PIB_IMAGE_DEADLINE_EXPIRED >&2; exit 75; }
+    runtime_limit_seconds=$((worker_deadline - now))
+    printf '%s\n' "$run_id" >"$started_file.tmp"
+    mv -- "$started_file.tmp" "$started_file"
+    printf -v worker_command '%q ' /bin/bash "$worker" "$lock_file" "${selection[@]}"
+    printf -v status_tmp '%q' "$status_file.tmp"
+    printf -v status_target '%q' "$status_file"
+    retryable_tmp="$retryable_file.tmp"
+    printf -v retryable_tmp_q '%q' "$retryable_tmp"
+    printf -v retryable_target_q '%q' "$retryable_file"
+    printf -v started_file_q '%q' "$started_file"
+    printf -v trusted_dir_q '%q' "$trusted_dir"
+    worker_script="export PIB_IMAGE_TRUSTED_RECIPE_DIR=$trusted_dir_q; export PIB_IMAGE_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_IMAGE_LOCK_WAIT_MAX_SECONDS=21600; set +e; $worker_command; rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'PIB_IMAGE_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'PIB_IMAGE_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
+    systemd-run --quiet --collect --expand-environment=no --unit="$systemd_unit" \
+      --property=Type=exec --property=Restart=no --property=MemoryAccounting=yes --property=CPUAccounting=yes \
+      --property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s \
+      /bin/bash --noprofile --norc -c "$worker_script"
+    printf 'PIB_IMAGE_BUILD_STARTED run_id=%s selection=%s unit=%s\n' "$run_id" "$selection_name" "$systemd_unit"
+    ;;
+  cancel)
+    [[ -s "$started_file" && "$(head -n 1 "$started_file")" == "$run_id" ]] \
+      || die 'refusing to cancel a run without its matching start marker'
+    if [[ -s "$status_file" ]]; then
+      echo "PIB_IMAGE_BUILD_CANCEL_SKIP run_id=$run_id reason=worker-already-finished"
+    elif systemctl is-active --quiet "$systemd_unit"; then
+      if systemctl stop "$systemd_unit"; then
+        if systemctl is-active --quiet "$systemd_unit"; then die "worker remains active after cancellation: $systemd_unit"; fi
+        echo "PIB_IMAGE_BUILD_CANCELLED run_id=$run_id unit=$systemd_unit"
+      elif ! systemctl is-active --quiet "$systemd_unit"; then
+        echo "PIB_IMAGE_BUILD_CANCEL_SKIP run_id=$run_id reason=unit-ended-during-cancel"
+      else
+        die "systemd could not stop the active worker: $systemd_unit"
+      fi
+    else
+      echo "PIB_IMAGE_BUILD_CANCEL_SKIP run_id=$run_id reason=unit-not-active"
+    fi
+    ;;
+  status)
+    worker_finished=false
+    if [[ -s "$status_file" ]]; then
+      rc="$(head -n 1 "$status_file")"
+      [[ "$rc" =~ ^[0-9]+$ ]] || die 'worker exit marker is malformed'
+      worker_finished=true
+      if [[ "$rc" == 44 ]]; then
+        if systemctl is-active --quiet "$systemd_unit"; then echo RUNNING; exit 0; fi
+        if capacity_retryable; then echo 'RETRYABLE:CAPACITY'; exit 0; fi
+      fi
+      if [[ "$rc" != 0 ]]; then echo "FAIL:$rc"; exit 0; fi
+    elif [[ -s "$retryable_file" ]]; then
+      [[ "$(head -n 1 "$retryable_file")" == LOCK_BUSY ]] || die 'retryable marker is malformed'
+      if systemctl is-active --quiet "$systemd_unit"; then echo RUNNING; else echo 'RETRYABLE:LOCK_BUSY'; fi
+      exit 0
+    elif [[ -e "$status_dir/$run_id.start.lock" ]] \
+      && ! flock -n "$status_dir/$run_id.start.lock" -c true; then
+      echo RUNNING
+      exit 0
+    elif systemctl is-active --quiet "$systemd_unit"; then
+      echo RUNNING
+      exit 0
+    elif [[ -s "$started_file" ]]; then
+      [[ "$(head -n 1 "$started_file")" == "$run_id" ]] || die 'started marker belongs to a different run'
+      unit_state="$(systemctl show --property=ActiveState --value "$systemd_unit" 2>/dev/null || true)"
+      unit_result="$(systemctl show --property=Result --value "$systemd_unit" 2>/dev/null || true)"
+      printf 'PIB_IMAGE_WORKER_LOST run_id=%s unit=%s state=%s result=%s\n' \
+        "$run_id" "$systemd_unit" "${unit_state:-not-found}" "${unit_result:-unknown}" >&2
+      echo 'FAIL:125'
+      exit 0
+    fi
+    if [[ -s "$logs_dir/matrix.status" ]] \
+      && grep -qx 'result=PASS' "$logs_dir/matrix.status" \
+      && grep -Fxq "run_id=$run_id" "$logs_dir/matrix.status"; then
+      if [[ "$selection_name" == all ]]; then
+        mapfile -t required_variants < <(python3 - "$lock_file" <<'PY'
+import json, sys
+print(*json.load(open(sys.argv[1], encoding="utf-8"))["variants"], sep="\n")
+PY
+)
+      else
+        IFS=, read -r -a required_variants <<<"$selection_name"
+      fi
+      complete=true
+      for variant in "${required_variants[@]}"; do
+        variant_status="$logs_dir/build-$variant.status"
+        if [[ ! -s "$variant_status" ]] \
+          || ! grep -qx 'result=PASS' "$variant_status" \
+          || ! grep -Fxq "run_id=$run_id" "$variant_status" \
+          || ! grep -Fxq "variant=$variant" "$variant_status" \
+          || ! grep -qx 'preflight=PASS' "$variant_status" \
+          || ! grep -Fxq "variant=$variant result=PASS" "$logs_dir/matrix.status"; then
+          complete=false
+          break
+        fi
+      done
+      if [[ "$complete" == true ]]; then echo PASS; elif [[ "$worker_finished" == true ]]; then echo 'FAIL:125'; else echo NOT_STARTED; fi
+    else
+      if [[ "$worker_finished" == true ]]; then echo 'FAIL:125'; else echo NOT_STARTED; fi
+    fi
+    ;;
+  tail)
+    [[ -d "$logs_dir" && ! -L "$logs_dir" ]] || die "run log directory is missing or unsafe: $logs_dir"
+    if [[ ! -f "$logs_dir/matrix.log" || ! -r "$logs_dir/matrix.log" ]]; then
+      echo 'PIB_IMAGE_BUILD_LOG_PENDING matrix.log has not been created yet.'
+    else
+      /usr/bin/tail -n 16 "$logs_dir/matrix.log"
+    fi
+    ;;
+esac
+

@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-python3 - "$repo_root/recipe/pib-e2-ci-image-http-server" <<'PY'
+python3 - "$repo_root/recipe/pib-image-http-server" <<'PY'
 import copy
 import importlib.machinery
 import importlib.util
@@ -14,7 +14,7 @@ from pathlib import Path
 script = sys.argv[1]
 source = Path(script).read_text(encoding="utf-8")
 assert "with publication_lock():" in source, "publication index writes must be serialized with candidate cleanup"
-assert 'BUILD_LOCK_FILE = Path("/run/lock/pib-build-e2-image.lock")' in source
+assert 'BUILD_LOCK_FILE = Path("/run/lock/pib-image-build.lock")' in source
 loader = importlib.machinery.SourceFileLoader("imager", script)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)

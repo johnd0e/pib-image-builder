@@ -68,4 +68,4 @@ grep -Fxq "https://github.com/pib-rocks/pib-3d/releases/download/v0.14.2/robot-m
 grep -Fxq "pib5edu $edu" "$TEST_INSTALL_LOG"
 grep -Fxq "pib5advanced $advanced" "$TEST_INSTALL_LOG"
 grep -Fxq "pib4edu $edu" "$TEST_INSTALL_LOG"
-echo 'E2_VARIANT_ROBOT_MODELS=PASS'
+echo 'PIB_IMAGE_VARIANT_ROBOT_MODELS=PASS'

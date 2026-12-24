@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-usage() { echo 'Usage: pib-prepare-payload /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+usage() { echo 'Usage: pib-prepare-payload /home/pib/pib-image-stage/runs/RUN_ID/build-lock.json' >&2; }
 die() { echo "E2 payload preparation refused: $*" >&2; exit 1; }
 
 [[ "$#" -eq 1 ]] || { usage; exit 2; }
 [[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
-readonly staging_root='/home/pib/e2-stage'
+readonly staging_root='/home/pib/pib-image-stage'
 readonly runs_root="$staging_root/runs"
 lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
 case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
@@ -39,7 +39,7 @@ on_exit() {
   else
     printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
       "$current_stage" "$rc" "$(date -Is)" >"$status"
-    echo "E2_PAYLOAD_PREPARATION_FAIL stage=$current_stage exit=$rc" >&2
+    echo "PIB_IMAGE_PAYLOAD_PREPARATION_FAIL stage=$current_stage exit=$rc" >&2
   fi
   return "$rc"
 }
@@ -162,15 +162,15 @@ else
   temporary_archive=''
 
   current_stage='write_payload_manifest'
-  PIB_E2_RUN_ID="$run_id" \
-  PIB_E2_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["software_version"])' "$lock_file")" \
-  PIB_E2_BACKEND_COMMIT="${values[1]}" \
-  PIB_E2_CEREBRA_COMMIT="${values[2]}" \
-  PIB_E2_ASSET_SHA="${values[3]}" \
-  PIB_E2_OLLAMA_SHA="${values[4]}" \
-  PIB_E2_ARCHIVE_SHA="$archive_sha" \
-  PIB_E2_ARCHIVE_BYTES="$archive_bytes" \
-  PIB_E2_FILE_COUNT="$file_count" \
+  PIB_IMAGE_RUN_ID="$run_id" \
+  PIB_IMAGE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["software_version"])' "$lock_file")" \
+  PIB_IMAGE_BACKEND_COMMIT="${values[1]}" \
+  PIB_IMAGE_CEREBRA_COMMIT="${values[2]}" \
+  PIB_IMAGE_ASSET_SHA="${values[3]}" \
+  PIB_IMAGE_OLLAMA_SHA="${values[4]}" \
+  PIB_IMAGE_ARCHIVE_SHA="$archive_sha" \
+  PIB_IMAGE_ARCHIVE_BYTES="$archive_bytes" \
+  PIB_IMAGE_FILE_COUNT="$file_count" \
   python3 - "$payload_manifest.tmp" <<'PY'
 import json
 import os
@@ -179,20 +179,20 @@ from pathlib import Path
 
 document = {
     "schema_version": 1,
-    "run_id": os.environ["PIB_E2_RUN_ID"],
-    "software_version": os.environ["PIB_E2_VERSION"],
+    "run_id": os.environ["PIB_IMAGE_RUN_ID"],
+    "software_version": os.environ["PIB_IMAGE_VERSION"],
     "source_commits": {
-        "pib-backend": os.environ["PIB_E2_BACKEND_COMMIT"],
-        "cerebra": os.environ["PIB_E2_CEREBRA_COMMIT"],
+        "pib-backend": os.environ["PIB_IMAGE_BACKEND_COMMIT"],
+        "cerebra": os.environ["PIB_IMAGE_CEREBRA_COMMIT"],
     },
-    "asset_manifest_sha256": os.environ["PIB_E2_ASSET_SHA"],
-    "ollama_manifest_sha256": os.environ["PIB_E2_OLLAMA_SHA"],
+    "asset_manifest_sha256": os.environ["PIB_IMAGE_ASSET_SHA"],
+    "ollama_manifest_sha256": os.environ["PIB_IMAGE_OLLAMA_SHA"],
     "ollama_status": "retired",
     "archive": {
         "path": "inputs/application-payload.tar.zst",
-        "sha256": os.environ["PIB_E2_ARCHIVE_SHA"],
-        "size_bytes": int(os.environ["PIB_E2_ARCHIVE_BYTES"]),
-        "file_count": int(os.environ["PIB_E2_FILE_COUNT"]),
+        "sha256": os.environ["PIB_IMAGE_ARCHIVE_SHA"],
+        "size_bytes": int(os.environ["PIB_IMAGE_ARCHIVE_BYTES"]),
+        "file_count": int(os.environ["PIB_IMAGE_FILE_COUNT"]),
         "format": "tar.zst",
         "normalization": "sorted paths, mtime 0, numeric owner/group 0",
     },
@@ -211,30 +211,30 @@ payload_sha="$(sha256sum "$archive" | awk '{print $1}')"
 payload_bytes="$(stat -c %s "$archive")"
 manifest_sha="$(sha256sum "$payload_manifest" | awk '{print $1}')"
 builder_sha="$(sha256sum "${BASH_SOURCE[0]}" | awk '{print $1}')"
-PIB_E2_LOCK="$lock_file" PIB_E2_PAYLOAD_SHA="$payload_sha" PIB_E2_PAYLOAD_BYTES="$payload_bytes" \
-PIB_E2_PAYLOAD_MANIFEST_SHA="$manifest_sha" PIB_E2_BUILDER_SHA="$builder_sha" \
+PIB_IMAGE_LOCK="$lock_file" PIB_IMAGE_PAYLOAD_SHA="$payload_sha" PIB_IMAGE_PAYLOAD_BYTES="$payload_bytes" \
+PIB_IMAGE_PAYLOAD_MANIFEST_SHA="$manifest_sha" PIB_IMAGE_BUILDER_SHA="$builder_sha" \
 python3 - <<'PY'
 import json
 import os
 from pathlib import Path
 
-path = Path(os.environ["PIB_E2_LOCK"])
+path = Path(os.environ["PIB_IMAGE_LOCK"])
 lock = json.loads(path.read_text(encoding="utf-8"))
 if lock.get("state") == "payload-prepared":
     existing = lock.get("payload", {})
-    if existing.get("archive_sha256") != os.environ["PIB_E2_PAYLOAD_SHA"] or existing.get("manifest_sha256") != os.environ["PIB_E2_PAYLOAD_MANIFEST_SHA"]:
+    if existing.get("archive_sha256") != os.environ["PIB_IMAGE_PAYLOAD_SHA"] or existing.get("manifest_sha256") != os.environ["PIB_IMAGE_PAYLOAD_MANIFEST_SHA"]:
         raise SystemExit("payload-prepared lock differs from the payload archive/manifest; preserving it")
     print("BUILD_LOCK_PAYLOAD=ALREADY_RECORDED")
 else:
     if lock.get("state") != "ollama-prepared":
         raise SystemExit("build lock changed during payload preparation")
-    lock.setdefault("recipe", {})["payload_builder_sha256"] = os.environ["PIB_E2_BUILDER_SHA"]
+    lock.setdefault("recipe", {})["payload_builder_sha256"] = os.environ["PIB_IMAGE_BUILDER_SHA"]
     lock["payload"] = {
         "manifest_path": "payload.json",
-        "manifest_sha256": os.environ["PIB_E2_PAYLOAD_MANIFEST_SHA"],
+        "manifest_sha256": os.environ["PIB_IMAGE_PAYLOAD_MANIFEST_SHA"],
         "archive_path": "inputs/application-payload.tar.zst",
-        "archive_sha256": os.environ["PIB_E2_PAYLOAD_SHA"],
-        "archive_size_bytes": int(os.environ["PIB_E2_PAYLOAD_BYTES"]),
+        "archive_sha256": os.environ["PIB_IMAGE_PAYLOAD_SHA"],
+        "archive_size_bytes": int(os.environ["PIB_IMAGE_PAYLOAD_BYTES"]),
     }
     lock["state"] = "payload-prepared"
     temporary = path.with_suffix(".json.tmp")
@@ -245,4 +245,4 @@ sha256sum "$lock_file" >"$lock_file.sha256"
 current_stage='complete'
 printf 'PAYLOAD_ARCHIVE=%s\nPAYLOAD_SHA256=%s\nPAYLOAD_BYTES=%s\nPAYLOAD_MANIFEST_SHA256=%s\n' \
   "$archive" "$payload_sha" "$payload_bytes" "$manifest_sha"
-echo 'E2_PAYLOAD_PREPARATION_PASS'
+echo 'PIB_IMAGE_PAYLOAD_PREPARATION_PASS'

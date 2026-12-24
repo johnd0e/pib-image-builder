@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-loader = importlib.machinery.SourceFileLoader("imager", str(ROOT / "recipe/pib-e2-ci-image-http-server"))
+loader = importlib.machinery.SourceFileLoader("imager", str(ROOT / "recipe/pib-image-http-server"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 imager = importlib.util.module_from_spec(spec)
 loader.exec_module(imager)
@@ -43,7 +43,7 @@ def export(version, variants, run_ids, output):
                     continue
                 if run_ids and run_id not in run_ids:
                     continue
-                logs = Path(os.environ.get("PIB_E2_LOGS_ROOT", "/var/lib/pib-image-build/e2/logs")) / run_id
+                logs = Path(os.environ.get("PIB_IMAGE_LOGS_ROOT", "/var/lib/pib-image-build/data/logs")) / run_id
                 status = logs / f"build-{variant}.status"
                 if status.is_file():
                     fields = dict(line.split("=", 1) for line in status.read_text(encoding="utf-8").splitlines() if "=" in line)
@@ -98,10 +98,10 @@ def write_combined(version, variants, directory):
 
 def configure_host_paths(config):
     # The checkout is unrendered on Actions runners. Match the installed service.
-    os.environ["PIB_E2_RUNS_ROOT"] = str(Path(config["stage_root"]) / "runs")
-    os.environ["PIB_E2_LOGS_ROOT"] = str(Path(config["data_root"]) / "logs")
-    os.environ["PIB_E2_CANDIDATE_ROOT"] = str(Path(config["data_root"]) / "candidate")
-    imager.STATE_FILE = Path(config["home"]) / ".local/state/pib-e2-image-http/publications.json"
+    os.environ["PIB_IMAGE_RUNS_ROOT"] = str(Path(config["stage_root"]) / "runs")
+    os.environ["PIB_IMAGE_LOGS_ROOT"] = str(Path(config["data_root"]) / "logs")
+    os.environ["PIB_IMAGE_CANDIDATE_ROOT"] = str(Path(config["data_root"]) / "candidate")
+    imager.STATE_FILE = Path(config["home"]) / ".local/state/pib-image-http/publications.json"
 
 
 def main():

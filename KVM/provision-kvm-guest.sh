@@ -11,7 +11,7 @@ marker=/sys/firmware/qemu_fw_cfg/by_name/opt/pib-build/guest/raw
 . /etc/os-release
 [[ $ID == debian && $VERSION_CODENAME == trixie ]] || { echo 'Debian trixie required.' >&2; exit 1; }
 [[ $(findmnt -nro SOURCE /) =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || { echo "Guest root must be an NVMe partition." >&2; exit 1; }
-[[ ! -e /home/pib/e2-stage && ! -e /var/lib/pib-image-build/e2 ]] || { echo 'Guest contains build data; preserve it and use a clean base.' >&2; exit 1; }
+[[ ! -e /home/pib/pib-image-stage && ! -e /var/lib/pib-image-build/data ]] || { echo 'Guest contains build data; preserve it and use a clean base.' >&2; exit 1; }
 here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update

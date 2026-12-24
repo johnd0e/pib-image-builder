@@ -41,6 +41,26 @@ def storage_device(path):
     return device
 
 
+def require_access(path, user, writable=True):
+    import pwd
+    account = pwd.getpwnam(user)
+    tests = ["-x"] + (["-w"] if writable else [])
+    for flag in tests:
+        if os.geteuid() == account.pw_uid:
+            allowed = os.access(path, os.X_OK if flag == "-x" else os.W_OK)
+        elif os.geteuid() == 0:
+            allowed = subprocess.run(["runuser", "-u", user, "--", "test", flag, str(path)],
+                                     check=False).returncode == 0
+        else:
+            raise ValueError("check storage as the build account or root")
+        if not allowed:
+            raise ValueError(f"{user} cannot access {path} ({flag})")
+
+
+def require_writable(path, user):
+    require_access(path, user)
+
+
 def preflight(config):
     import platform
     if platform.machine() != "aarch64":
@@ -56,10 +76,15 @@ def preflight(config):
         if fs not in ("ext4", "xfs", "btrfs"):
             raise ValueError(f"{name} requires a local POSIX filesystem, got {fs}")
         info = os.statvfs(probe)
+        if getattr(info, "f_flag", 0) & getattr(os, "ST_RDONLY", 1):
+            raise ValueError(f"{name} filesystem is read-only")
+        require_access(probe, config["user"], writable=Path(config[name + "_root"]).exists())
         free = info.f_bavail * info.f_frsize
         print(f"HOST_STORAGE name={name} device={config[name + '_device']} filesystem={fs} free_bytes={free}")
         if name == "data" and free < 107374182400:
             raise ValueError("build data filesystem requires at least 100 GiB free")
+    http = Path(config["http_state_root"])
+    require_access(existing_ancestor(http), config["user"], writable=http.exists())
     for tool in ("apt-get", "bash", "findmnt", "lsblk", "systemctl", "systemd-run", "systemd-analyze", "systemd-tmpfiles"):
         if shutil.which(tool) is None:
             raise ValueError(f"{tool} must be available before bootstrap")
@@ -89,7 +114,15 @@ def validate_locations(stage, cache, data):
         raise ValueError("a cache inside the stage must be under its cache directory")
 
 
-def resolve(user, stage, cache, keys, partuuid, data, policy=None):
+def upgrade_config(config):
+    """Materialize the previous implicit HTTP path without moving any data."""
+    result = dict(config)
+    if "http_state_root" not in result:
+        result["http_state_root"] = safe_path(result["home"] + "/.local/state/pib-e2-image-http")
+    return result
+
+
+def resolve(user, stage, cache, keys, partuuid, data, policy=None, devices=None, http_state=None):
     import pwd
     import grp
     user = user or os.environ.get("SUDO_USER", "")
@@ -105,11 +138,21 @@ def resolve(user, stage, cache, keys, partuuid, data, policy=None):
     if not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", group):
         raise ValueError("unsupported primary group name")
     home = safe_path(account.pw_dir)
-    stage = safe_path(stage or home + "/e2-stage")
+    stage = safe_path(stage or home + "/pib-image-stage")
     cache = safe_path(cache or stage + "/cache/downloads")
-    data = safe_path(data or "/var/lib/pib-image-build/e2")
+    data = safe_path(data or "/var/lib/pib-image-build/data")
     keys = safe_path(keys)
-    for label, path in (("stage", Path(stage)), ("cache", Path(cache)), ("data", Path(data))):
+    http_state = safe_path(http_state or home + "/.local/state/pib-image-http")
+    if not isinstance(devices, dict) or set(devices) != {"stage", "cache", "data"}:
+        raise ValueError("explicit stage, cache and data filesystem devices are required")
+    for kind, path in (("stage", stage), ("cache", cache), ("data", data)):
+        expected = devices[kind]
+        if not re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", expected) or posixpath.normpath(expected) != expected:
+            raise ValueError(f"invalid expected {kind} device")
+        if storage_device(path) != expected:
+            raise ValueError(f"{kind} filesystem does not match expected device {expected}")
+    for label, path in (("stage", Path(stage)), ("cache", Path(cache)), ("data", Path(data)),
+                        ("http", Path(http_state))):
         if path in (Path("/"), Path(home)) or len(path.parts) < 3:
             raise ValueError(f"{label} must be a dedicated directory")
         for parent in (path, *path.parents):
@@ -126,18 +169,18 @@ def resolve(user, stage, cache, keys, partuuid, data, policy=None):
         raise ValueError("root PARTUUID does not match the requested identity")
     if not Path(keys).is_file() or Path(keys).is_symlink():
         raise ValueError("authorized keys input must be a regular file")
-    validator = Path(__file__).resolve().parents[1] / "recipe/pib-e2-public-keys.py"
+    validator = Path(__file__).resolve().parents[1] / "recipe/pib-public-keys.py"
     subprocess.run([sys.executable, str(validator), keys], stdout=subprocess.DEVNULL, check=True)
     return dict(schema_version=1, user=user, group=group, home=home,
-                stage_root=stage, cache_root=cache, data_root=data, authorized_keys=keys,
-                stage_device=storage_device(stage), cache_device=storage_device(cache), data_device=storage_device(data),
+                stage_root=stage, cache_root=cache, data_root=data, http_state_root=http_state, authorized_keys=keys,
+                stage_device=devices["stage"], cache_device=devices["cache"], data_device=devices["data"],
                 root_device=device, root_partuuid=partuuid, cache_policy=policy or {})
 
 
 def validate(config):
     required = {"schema_version", "user", "group", "home", "stage_root", "cache_root",
                 "data_root", "authorized_keys", "stage_device", "cache_device", "data_device",
-                "root_device", "root_partuuid"}
+                "root_device", "root_partuuid", "http_state_root"}
     if not isinstance(config, dict) or set(config) - required - {"cache_policy"} or required - set(config):
         raise ValueError("invalid host settings fields")
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
@@ -147,7 +190,7 @@ def validate(config):
     for key in ("user", "group"):
         if not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", config[key]) or config[key] == "root":
             raise ValueError(f"invalid {key}")
-    for key in ("home", "stage_root", "cache_root", "data_root", "authorized_keys"):
+    for key in ("home", "stage_root", "cache_root", "data_root", "http_state_root", "authorized_keys"):
         safe_path(config[key])
     for key in ("root_device", "stage_device", "cache_device", "data_device"):
         if not re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", config[key]) or posixpath.normpath(config[key]) != config[key]:
@@ -155,6 +198,13 @@ def validate(config):
     if not re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)+", config["root_partuuid"]):
         raise ValueError("invalid root PARTUUID")
     validate_locations(config["stage_root"], config["cache_root"], config["data_root"])
+    http = Path(config["http_state_root"])
+    if http in (Path("/"), Path(config["home"])) or len(http.parts) < 3:
+        raise ValueError("HTTP state must be a dedicated directory")
+    for key in ("stage_root", "cache_root", "data_root"):
+        other = Path(config[key])
+        if http == other or http in other.parents or other in http.parents:
+            raise ValueError(f"HTTP state overlaps {key}")
     policy = config.get("cache_policy", {})
     allowed = {"max_age_days", "max_size_bytes", "target_free_bytes", "partial_age_days"}
     if not isinstance(policy, dict) or set(policy) - allowed:
@@ -167,11 +217,14 @@ def validate(config):
 def check_storage(config):
     for name in ("stage", "cache", "data"):
         path = Path(config[name + "_root"])
+        if not path.is_dir():
+            raise ValueError(f"{name} directory is missing: {path}")
         for parent in (path, *path.parents):
             if parent.is_symlink():
                 raise ValueError(f"symlink in {name} path: {parent}")
         if storage_device(path) != config[name + "_device"]:
             raise ValueError(f"{name} filesystem changed: {path}")
+        require_writable(path, config["user"])
 
 
 def load_config():
@@ -181,24 +234,24 @@ def load_config():
             raise ValueError(f"unsafe host settings: {path}")
     if not CONFIG.is_file():
         raise ValueError("host settings is not a regular file")
-    return validate(json.loads(CONFIG.read_text(encoding="utf-8")))
+    return validate(upgrade_config(json.loads(CONFIG.read_text(encoding="utf-8"))))
 
 
 HOST_USER_FILES = {
     "bootstrap-pib-host-install.sh", "update-pib-host-helpers-install.sh",
     "recover-build-host-space-install.sh",
-    "pib-e2-bootstrap-runner", "pib-e2-check-runner",
-    "pib-e2-ci-runner-privileged", "pib-e2-ci-runner.sudoers",
-    "pib-e2-build-lock.conf", "pib-e2-image-http.service",
-    "pib-e2-ci-prepare-worker", "pib-e2-ci-build",
-    "pib-e2-set-build-password", "pib-e2-mark-release-prepared",
-    "pib-e2-mark-release-ready", "pib-e2-run-locked-variants",
-    "pib-build-locked-variants",
+    "pib-bootstrap-builder", "pib-check-builder",
+    "pib-build-control", "pib-build-control.sudoers",
+    "pib-image-build-lock.conf", "pib-image-http.service",
+    "pib-prepare-worker", "pib-build-client",
+    "pib-set-build-password", "pib-mark-release-prepared",
+    "pib-mark-release-ready", "pib-run-build",
+    "pib-build-worker",
     "pib-finalize-inputs", "pib-prepare-inputs",
-    "pib-e2-ci-image-http-server",
-    "bootstrap-pib-e2-host.sh",
+    "pib-image-http-server",
+    "bootstrap-pib-image-builder.sh",
     "cleanup-failed-build-raw.sh", "recover-build-host-space.sh",
-    "update-pib-e2-host-helpers.sh",
+    "update-pib-image-builder-helpers.sh",
 }
 
 
@@ -206,18 +259,18 @@ def render(text, name, cfg):
     # These paths refer to the host in every recipe file. /home/pib/app
     # and other target-image paths must remain unchanged.
     for old, new in (
-        ("/home/pib/e2-stage", cfg["stage_root"]),
-        ("/var/lib/pib-image-build/e2", cfg["data_root"]),
-        ("/home/pib/.local/state/pib-e2-image-http", cfg["home"] + "/.local/state/pib-e2-image-http"),
+        ("/home/pib/pib-image-stage", cfg["stage_root"]),
+        ("/var/lib/pib-image-build/data", cfg["data_root"]),
+        ("/home/pib/.local/state/pib-image-http", cfg["http_state_root"]),
         ("/dev/nvme0n1p2", cfg["root_device"]),
         ("33b0dc54-02", cfg["root_partuuid"]),
         ("$staging_root/cache/downloads", cfg["cache_root"]),
     ):
         text = text.replace(old, new)
     text = text.replace(cfg["stage_root"] + "/tools/pishrink-", "/usr/local/lib/pib-image-build/pishrink-")
-    if name == "pib-build-locked-variants":
+    if name == "pib-build-worker":
         text = text.replace("/home/pib/.ssh/authorized_keys", cfg["authorized_keys"])
-    if name == "pib-e2-image-http.service":
+    if name == "pib-image-http.service":
         text = text.replace("WorkingDirectory=/home/pib", f'WorkingDirectory={cfg["home"]}')
     if name in HOST_USER_FILES:
         user, group = cfg["user"], cfg["group"]
@@ -236,19 +289,19 @@ def render(text, name, cfg):
         )
         for old, new in replacements:
             text = text.replace(old, new)
-    if name in ("bootstrap-pib-host-install.sh", "bootstrap-pib-e2-host.sh", "pib-e2-bootstrap-runner"):
+    if name in ("bootstrap-pib-host-install.sh", "bootstrap-pib-image-builder.sh", "pib-bootstrap-builder"):
         text = text.replace('chown -R pib:', f'chown -R {cfg["user"]}:')
         text = text.replace('install -d -o pib -g pib', f'install -d -o {cfg["user"]} -g {cfg["group"]}')
-    if name == "pib-e2-bootstrap-runner":
+    if name == "pib-bootstrap-builder":
         text = text.replace('getent group pib', f'getent group {cfg["group"]}')
         text = text.replace('usermod -aG docker pib', f'usermod -aG docker {cfg["user"]}')
         text = text.replace('chown root:pib', f'chown root:{cfg["group"]}')
         text = text.replace("a Group=pi", f'a Group={cfg["group"]}')
-    if name in ("bootstrap-pib-host-install.sh", "bootstrap-pib-e2-host.sh"):
+    if name in ("bootstrap-pib-host-install.sh", "bootstrap-pib-image-builder.sh"):
         text = text.replace('chown -R pib:', f'chown -R {cfg["user"]}:')
     if name in {
         "pib-acquire-assets", "pib-acquire-base-os", "pib-acquire-containers",
-        "pib-acquire-ollama", "pib-e2-fork-prepared-run", "pib-prepare-inputs", "pib-prepare-payload",
+        "pib-acquire-ollama", "pib-fork-prepared-run", "pib-prepare-inputs", "pib-prepare-payload",
         "pib-prepare-payload", "pib-resolve-version",
     }:
         text = text.replace(
@@ -257,7 +310,7 @@ def render(text, name, cfg):
         )
     if name in {
         "pib-acquire-assets", "pib-acquire-base-os", "pib-acquire-containers",
-        "pib-acquire-ollama", "pib-prepare-payload", "pib-e2-fork-prepared-run",
+        "pib-acquire-ollama", "pib-prepare-payload", "pib-fork-prepared-run",
         "pib-resolve-version",
     }:
         for variable in ("staging_root", "runs"):
@@ -265,7 +318,7 @@ def render(text, name, cfg):
                                 f'--target "${variable}")" == {cfg["stage_device"]}')
         text = text.replace('"$data_source" == "$root_source"',
                             f'"$data_source" == {cfg["stage_device"]}')
-    if name == "pib-e2-bootstrap-runner":
+    if name == "pib-bootstrap-builder":
         start = text.index("data_mount=")
         end = text.index('[[ ! -L "$data_root" ]]', start)
         replacement = ('data_probe="$data_root"\n'
@@ -279,23 +332,16 @@ def render(text, name, cfg):
             text = text.replace(f'$(stat -c %d "${variable}")" == "$(stat -c %d /)"',
                                 f'$(findmnt -nro SOURCE --target "${variable}")" == {cfg[device]}')
 
-    if name == "pib-e2-bootstrap-runner":
-        marker = "\n/usr/local/sbin/pib-e2-check-runner\n"
+    if name == "pib-bootstrap-builder":
+        marker = "\n/usr/local/sbin/pib-check-builder\n"
         text = text.replace(marker, f'\ninstall -d -o {cfg["user"]} -g {cfg["group"]} -m 0750 {cfg["cache_root"]}\n' + marker.lstrip("\n"))
-    if name == "pib-e2-ci-runner-privileged":
-        marker = '[[ "\u0024{SUDO_USER:-}" == '
-        guards = ""
-        for kind in ("stage", "cache", "data"):
-            path, device = cfg[kind + "_root"], cfg[kind + "_device"]
-            guards += f'[[ -d {path} && ! -L {path} && "$(realpath -e -- {path})" == {path} && "$(findmnt -nro SOURCE --target {path})" == {device} ]] || die "{kind} filesystem changed"\n'
-        text = text.replace(marker, guards + marker)
     if name == "pib-prepare-inputs":
         policy = cfg.get("cache_policy", {})
         options = {"max_age_days": "--older-than-days", "max_size_bytes": "--max-size-bytes",
                    "target_free_bytes": "--target-free-bytes", "partial_age_days": "--partial-older-than-days"}
         flags = " ".join(f"{options[key]} {value}" for key, value in sorted(policy.items()))
         if flags:
-            marker = 'pib_e2_wait_lock 9 shared image-build "$admission_deadline" || exit $?\n'
+            marker = 'pib_image_wait_lock 9 shared image-build "$admission_deadline" || exit $?\n'
             if marker not in text:
                 marker = "wait_for_lock -s 9 image-build\n"
             if marker not in text:
@@ -303,10 +349,10 @@ def render(text, name, cfg):
             command = f'python3 "$stage/pib_download_cache.py" --root {cfg["cache_root"]} prune {flags} --apply\n'
             text = text.replace(marker, marker + command)
     if name == "bootstrap-pib-host-install.sh":
-        text = text.replace('bash "$recipe_target/pib-e2-check-runner"', "/usr/local/sbin/pib-e2-check-runner")
+        text = text.replace('bash "$recipe_target/pib-check-builder"', "/usr/local/sbin/pib-check-builder")
     if name in ("cleanup-failed-build-raw.sh", "recover-build-host-space.sh", "recover-build-host-space-install.sh"):
         text = text.replace("df -B1 --output=avail /", f'df -B1 --output=avail {cfg["data_root"]}')
-    if name == "pib-e2-check-runner":
+    if name == "pib-check-builder":
         text = text.replace('"$data_source" == "$root_source"', f'"$data_source" == {cfg["data_device"]}')
     return text
 
@@ -342,11 +388,14 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     for action in ("resolve", "preflight"):
         r = sub.add_parser(action)
-        for name in ("user", "stage", "cache", "keys", "partuuid", "data"):
+        for name in ("user", "stage", "cache", "keys", "partuuid", "data", "http-state"):
             r.add_argument("--" + name, default="")
+        for name in ("stage-device", "cache-device", "data-device"):
+            r.add_argument("--" + name, required=True)
         for name in ("cache-max-age-days", "cache-max-size-bytes", "cache-target-free-bytes", "cache-partial-age-days"):
             r.add_argument("--" + name, type=int)
     sub.add_parser("show")
+    sub.add_parser("export-upgraded-config")
     sub.add_parser("check-storage")
     g = sub.add_parser("get")
     g.add_argument("key")
@@ -362,7 +411,8 @@ def main():
             ("max_age_days", args.cache_max_age_days), ("max_size_bytes", args.cache_max_size_bytes),
             ("target_free_bytes", args.cache_target_free_bytes), ("partial_age_days", args.cache_partial_age_days)
         ) if value is not None}
-        result = resolve(args.user, args.stage, args.cache, args.keys, args.partuuid, args.data, policy)
+        result = resolve(args.user, args.stage, args.cache, args.keys, args.partuuid, args.data, policy,
+                         {kind: getattr(args, kind + "_device") for kind in ("stage", "cache", "data")}, args.http_state)
         validate(result)
         if args.action == "preflight":
             preflight(result)
@@ -372,7 +422,7 @@ def main():
         cfg = load_config()
         if args.action == "check-storage":
             check_storage(cfg)
-        elif args.action == "show":
+        elif args.action in ("show", "export-upgraded-config"):
             print(json.dumps(cfg, indent=2))
         elif args.action == "get":
             print(cfg[args.key])
