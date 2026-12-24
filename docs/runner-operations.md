@@ -24,7 +24,7 @@ Verify both local services and GitHub's repository runner list. A green local se
 ## CI input preparation and recovery
 
 The preparation worker runs as the configured build account in a bounded systemd transient unit
-named `pib-e2-prepare-gh-<GitHub run ID>.service`. Its log and exit marker
+named `pib-prepare-gh-<GitHub run ID>.service`. Its log and exit marker
 are stored under `ci-prepare/` in the configured stage directory. Locate that
 stage with `python3 scripts/host-settings.py get stage_root` from the checkout. The Actions job follows
 the log and checks the exit marker. The worker can continue if the Actions
@@ -32,7 +32,7 @@ connection is lost. After GitHub marks the job abandoned, rerun the failed
 jobs of the **same** workflow run to attach to that worker or read its result.
 A new dispatch has a different run ID and starts a new preparation.
 
-Use `systemctl status pib-e2-prepare-gh-<GitHub run ID>.service` and inspect
+Use `systemctl status pib-prepare-gh-<GitHub run ID>.service` and inspect
 the corresponding log and exit marker before retrying. The unit has a six-hour
 runtime limit. If the worker failed or its exit marker is missing after the
 unit stopped, inspect the log and resolve the cause before starting a new

@@ -7,6 +7,7 @@ import posixpath
 from pathlib import Path
 import re
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -61,6 +62,12 @@ def require_writable(path, user):
     require_access(path, user)
 
 
+def require_owner(path, user):
+    import pwd
+    if Path(path).stat().st_uid != pwd.getpwnam(user).pw_uid:
+        raise ValueError(f"{path} must be owned by {user}")
+
+
 def preflight(config):
     import platform
     if platform.machine() != "aarch64":
@@ -68,6 +75,9 @@ def preflight(config):
     release = platform.freedesktop_os_release()
     if release.get("ID") not in ("debian", "raspbian") or release.get("VERSION_CODENAME") != "trixie":
         raise ValueError("the pinned Docker packages require Debian/Raspberry Pi OS trixie")
+    # Missing dedicated directories are created by bootstrap as root and
+    # assigned to the build account. Existing directories must already be
+    # owned and writable by that account; check-storage verifies the result.
     print(f"HOST_PREFLIGHT account={config['user']} root={config['root_device']} "
           f"partuuid={config['root_partuuid']}")
     for name in ("stage", "cache", "data"):
@@ -84,7 +94,13 @@ def preflight(config):
         if name == "data" and free < 107374182400:
             raise ValueError("build data filesystem requires at least 100 GiB free")
     http = Path(config["http_state_root"])
-    require_access(existing_ancestor(http), config["user"], writable=http.exists())
+    http_probe = existing_ancestor(http)
+    fs = command("findmnt", "-nro", "FSTYPE", "--target", str(http_probe))
+    if fs not in ("ext4", "xfs", "btrfs"):
+        raise ValueError(f"HTTP state requires a local POSIX filesystem, got {fs}")
+    if getattr(os.statvfs(http_probe), "f_flag", 0) & getattr(os, "ST_RDONLY", 1):
+        raise ValueError("HTTP state filesystem is read-only")
+    require_access(http_probe, config["user"], writable=http.exists())
     for tool in ("apt-get", "bash", "findmnt", "lsblk", "systemctl", "systemd-run", "systemd-analyze", "systemd-tmpfiles"):
         if shutil.which(tool) is None:
             raise ValueError(f"{tool} must be available before bootstrap")
@@ -114,15 +130,21 @@ def validate_locations(stage, cache, data):
         raise ValueError("a cache inside the stage must be under its cache directory")
 
 
-def upgrade_config(config):
+def upgrade_config(config, http_device=None):
     """Materialize the previous implicit HTTP path without moving any data."""
     result = dict(config)
     if "http_state_root" not in result:
         result["http_state_root"] = safe_path(result["home"] + "/.local/state/pib-e2-image-http")
+    if "http_device" not in result:
+        if not http_device:
+            raise ValueError("provide the verified HTTP filesystem device when upgrading host settings")
+        result["http_device"] = http_device
+    elif http_device and result["http_device"] != http_device:
+        raise ValueError("HTTP device differs from the recorded setting")
     return result
 
 
-def resolve(user, stage, cache, keys, partuuid, data, policy=None, devices=None, http_state=None):
+def resolve(user, stage, cache, keys, partuuid, data, policy=None, devices=None, http_state=None, http_device=None):
     import pwd
     import grp
     user = user or os.environ.get("SUDO_USER", "")
@@ -158,12 +180,19 @@ def resolve(user, stage, cache, keys, partuuid, data, policy=None, devices=None,
         for parent in (path, *path.parents):
             if parent.is_symlink():
                 raise ValueError(f"symlink in {label} path: {parent}")
+        if not existing_ancestor(path).is_dir():
+            raise ValueError(f"{label} parent is not a directory: {path}")
         if path.exists() and (not path.is_dir() or path.stat().st_uid != account.pw_uid):
             raise ValueError(f"existing {label} must be owned by {user}")
     validate_locations(stage, cache, data)
     device = command("findmnt", "-nro", "SOURCE", "/")
     if not re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", device):
         raise ValueError("root must be a directly identifiable block device")
+    http_device = http_device or device
+    if not re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", http_device) or posixpath.normpath(http_device) != http_device:
+        raise ValueError("invalid expected HTTP device")
+    if storage_device(http_state) != http_device:
+        raise ValueError(f"HTTP filesystem does not match expected device {http_device}")
     actual_partuuid = command("lsblk", "-dnro", "PARTUUID", device)
     if not actual_partuuid or actual_partuuid != partuuid:
         raise ValueError("root PARTUUID does not match the requested identity")
@@ -172,7 +201,7 @@ def resolve(user, stage, cache, keys, partuuid, data, policy=None, devices=None,
     validator = Path(__file__).resolve().parents[1] / "recipe/pib-public-keys.py"
     subprocess.run([sys.executable, str(validator), keys], stdout=subprocess.DEVNULL, check=True)
     return dict(schema_version=1, user=user, group=group, home=home,
-                stage_root=stage, cache_root=cache, data_root=data, http_state_root=http_state, authorized_keys=keys,
+                stage_root=stage, cache_root=cache, data_root=data, http_state_root=http_state, http_device=http_device, authorized_keys=keys,
                 stage_device=devices["stage"], cache_device=devices["cache"], data_device=devices["data"],
                 root_device=device, root_partuuid=partuuid, cache_policy=policy or {})
 
@@ -180,7 +209,7 @@ def resolve(user, stage, cache, keys, partuuid, data, policy=None, devices=None,
 def validate(config):
     required = {"schema_version", "user", "group", "home", "stage_root", "cache_root",
                 "data_root", "authorized_keys", "stage_device", "cache_device", "data_device",
-                "root_device", "root_partuuid", "http_state_root"}
+                "root_device", "root_partuuid", "http_state_root", "http_device"}
     if not isinstance(config, dict) or set(config) - required - {"cache_policy"} or required - set(config):
         raise ValueError("invalid host settings fields")
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
@@ -192,7 +221,7 @@ def validate(config):
             raise ValueError(f"invalid {key}")
     for key in ("home", "stage_root", "cache_root", "data_root", "http_state_root", "authorized_keys"):
         safe_path(config[key])
-    for key in ("root_device", "stage_device", "cache_device", "data_device"):
+    for key in ("root_device", "stage_device", "cache_device", "data_device", "http_device"):
         if not re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", config[key]) or posixpath.normpath(config[key]) != config[key]:
             raise ValueError(f"invalid {key}")
     if not re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)+", config["root_partuuid"]):
@@ -214,6 +243,15 @@ def validate(config):
     return config
 
 
+def http_port():
+    environment = command("systemctl", "show", "pib-image-http.service", "-p", "Environment", "--value")
+    values = dict(item.split("=", 1) for item in shlex.split(environment) if "=" in item)
+    port = int(values.get("PIB_IMAGE_HTTP_PORT", "8765"))
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid HTTP port")
+    return port
+
+
 def check_storage(config):
     for name in ("stage", "cache", "data"):
         path = Path(config[name + "_root"])
@@ -224,17 +262,29 @@ def check_storage(config):
                 raise ValueError(f"symlink in {name} path: {parent}")
         if storage_device(path) != config[name + "_device"]:
             raise ValueError(f"{name} filesystem changed: {path}")
+        require_owner(path, config["user"])
         require_writable(path, config["user"])
+    check_http_storage(config)
 
 
-def load_config():
+def check_http_storage(config):
+    http = Path(config["http_state_root"])
+    if not http.is_dir() or any(p.is_symlink() for p in (http, *http.parents)):
+        raise ValueError(f"HTTP state directory is missing or unsafe: {http}")
+    if storage_device(http) != config["http_device"]:
+        raise ValueError(f"HTTP state filesystem changed: {http}")
+    require_owner(http, config["user"])
+    require_writable(http, config["user"])
+
+
+def load_config(http_device=None):
     for path in (CONFIG.parent, CONFIG):
         st = path.lstat()
         if st.st_uid != 0 or st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode):
             raise ValueError(f"unsafe host settings: {path}")
     if not CONFIG.is_file():
         raise ValueError("host settings is not a regular file")
-    return validate(upgrade_config(json.loads(CONFIG.read_text(encoding="utf-8"))))
+    return validate(upgrade_config(json.loads(CONFIG.read_text(encoding="utf-8")), http_device))
 
 
 HOST_USER_FILES = {
@@ -255,19 +305,71 @@ HOST_USER_FILES = {
 }
 
 
+# Explicit host bindings for each rendered file. Image-internal paths are not
+# deployment bindings. Substitution is a single pass so configured paths cannot
+# be interpreted again as template defaults.
+HOST_PATH_TOKENS = {'pishrink': '/home/pib/pib-image-stage/tools/pishrink-',
+ 'stage_root': '/home/pib/pib-image-stage',
+ 'data_root': '/var/lib/pib-image-build/data',
+ 'http_state_root': '/home/pib/.local/state/pib-image-http',
+ 'root_device': '/dev/nvme0n1p2',
+ 'root_partuuid': '33b0dc54-02',
+ 'cache_root': '$staging_root/cache/downloads'}
+
+HOST_PATH_BINDINGS = {'Invoke-PibBuilderHostSetup.ps1': ['root_device', 'root_partuuid'],
+ 'bootstrap-pib-host-install.sh': ['stage_root', 'root_device'],
+ 'cleanup-failed-build-raw.sh': ['stage_root', 'data_root', 'http_state_root', 'root_device'],
+ 'export-published-manifests.py': ['data_root'],
+ 'pib-acquire-assets': ['stage_root', 'cache_root'],
+ 'pib-acquire-base-os': ['stage_root', 'cache_root'],
+ 'pib-acquire-containers': ['stage_root', 'cache_root'],
+ 'pib-acquire-ollama': ['stage_root'],
+ 'pib-bootstrap-builder': ['pishrink', 'stage_root', 'data_root', 'http_state_root', 'root_device'],
+ 'pib-build-client': ['stage_root', 'data_root', 'root_device'],
+ 'pib-build-worker': ['pishrink', 'stage_root', 'data_root', 'root_device', 'root_partuuid'],
+ 'pib-check-builder': ['pishrink', 'stage_root', 'data_root', 'root_device'],
+ 'pib-finalize-inputs': ['stage_root'],
+ 'pib-flash-interlock': ['stage_root', 'data_root', 'root_device'],
+ 'pib-flash-worker': ['stage_root', 'data_root', 'root_device'],
+ 'pib-fork-prepared-run': ['stage_root'],
+ 'pib-image-http-server': ['stage_root', 'data_root', 'http_state_root'],
+ 'pib-image-http.service': ['stage_root', 'http_state_root'],
+ 'pib-image-preflight': ['root_device'],
+ 'pib-inspect-sd-firstboot': ['stage_root', 'root_device'],
+ 'pib-mark-release-prepared': ['stage_root', 'root_device'],
+ 'pib-mark-release-ready': ['stage_root', 'root_device'],
+ 'pib-prepare-inputs': ['stage_root'],
+ 'pib-prepare-payload': ['stage_root'],
+ 'pib-prepare-worker': ['stage_root'],
+ 'pib-render-pifile': ['data_root'],
+ 'pib-resolve-release-prepared-run': ['stage_root'],
+ 'pib-resolve-release-run': ['stage_root'],
+ 'pib-resolve-version': ['stage_root'],
+ 'pib-set-build-password': ['stage_root'],
+ 'pib-set-image-variant': ['root_device', 'root_partuuid'],
+ 'pib-validate-build-lock': ['stage_root'],
+ 'recover-build-host-space-install.sh': ['data_root', 'http_state_root', 'root_device'],
+ 'update-pib-host-helpers-install.sh': ['root_device']}
+
+
+def bind_host_paths(text, name, cfg):
+    fields = HOST_PATH_BINDINGS.get(name, [])
+    # Match the most specific token first, including the PiShrink installation path.
+    import re
+    pattern = re.compile("|".join(re.escape(token) for token in sorted(HOST_PATH_TOKENS.values(), key=len, reverse=True)))
+    keys = {token: key for key, token in HOST_PATH_TOKENS.items()}
+    def replace(match):
+        key = keys[match.group()]
+        if key not in fields:
+            raise ValueError(f"undeclared host path binding in {name}: {key}")
+        if key == "pishrink":
+            return "/usr/local/lib/pib-image-build/pishrink-"
+        return cfg[key]
+    return pattern.sub(replace, text)
+
+
 def render(text, name, cfg):
-    # These paths refer to the host in every recipe file. /home/pib/app
-    # and other target-image paths must remain unchanged.
-    for old, new in (
-        ("/home/pib/pib-image-stage", cfg["stage_root"]),
-        ("/var/lib/pib-image-build/data", cfg["data_root"]),
-        ("/home/pib/.local/state/pib-image-http", cfg["http_state_root"]),
-        ("/dev/nvme0n1p2", cfg["root_device"]),
-        ("33b0dc54-02", cfg["root_partuuid"]),
-        ("$staging_root/cache/downloads", cfg["cache_root"]),
-    ):
-        text = text.replace(old, new)
-    text = text.replace(cfg["stage_root"] + "/tools/pishrink-", "/usr/local/lib/pib-image-build/pishrink-")
+    text = bind_host_paths(text, name, cfg)
     if name == "pib-build-worker":
         text = text.replace("/home/pib/.ssh/authorized_keys", cfg["authorized_keys"])
     if name == "pib-image-http.service":
@@ -390,13 +492,16 @@ def main():
         r = sub.add_parser(action)
         for name in ("user", "stage", "cache", "keys", "partuuid", "data", "http-state"):
             r.add_argument("--" + name, default="")
+        r.add_argument("--http-device", default="")
         for name in ("stage-device", "cache-device", "data-device"):
             r.add_argument("--" + name, required=True)
         for name in ("cache-max-age-days", "cache-max-size-bytes", "cache-target-free-bytes", "cache-partial-age-days"):
             r.add_argument("--" + name, type=int)
     sub.add_parser("show")
-    sub.add_parser("export-upgraded-config")
+    sub.add_parser("export-upgraded-config").add_argument("--http-device", default=None)
     sub.add_parser("check-storage")
+    sub.add_parser("http-port")
+    sub.add_parser("check-http-storage")
     g = sub.add_parser("get")
     g.add_argument("key")
     t = sub.add_parser("render-tree")
@@ -412,15 +517,21 @@ def main():
             ("target_free_bytes", args.cache_target_free_bytes), ("partial_age_days", args.cache_partial_age_days)
         ) if value is not None}
         result = resolve(args.user, args.stage, args.cache, args.keys, args.partuuid, args.data, policy,
-                         {kind: getattr(args, kind + "_device") for kind in ("stage", "cache", "data")}, args.http_state)
+                         {kind: getattr(args, kind + "_device") for kind in ("stage", "cache", "data")}, args.http_state, args.http_device)
         validate(result)
         if args.action == "preflight":
             preflight(result)
         else:
             print(json.dumps(result, indent=2))
     else:
-        cfg = load_config()
-        if args.action == "check-storage":
+        cfg = load_config(getattr(args, "http_device", None))
+        if args.action == "export-upgraded-config" and storage_device(cfg["http_state_root"]) != cfg["http_device"]:
+            raise ValueError("HTTP filesystem does not match the supplied device")
+        if args.action == "check-http-storage":
+            check_http_storage(cfg)
+        elif args.action == "http-port":
+            print(http_port())
+        elif args.action == "check-storage":
             check_storage(cfg)
         elif args.action in ("show", "export-upgraded-config"):
             print(json.dumps(cfg, indent=2))

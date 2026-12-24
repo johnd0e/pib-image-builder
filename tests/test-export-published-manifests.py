@@ -71,14 +71,28 @@ class ExportTests(unittest.TestCase):
         document = json.loads((self.root / "out/pib5edu-v0.7.24.rpi-imager-manifest").read_text())
         self.assertIn(RUN, document["os_list"][0]["url"])
 
+    def test_http_storage_rejects_changed_device(self):
+        import stat
+        from types import SimpleNamespace
+        original_stat = os.stat
+        device = "/dev/pib-test-device"
+        def fake_stat(path, *args, **kwargs):
+            if str(path) == device:
+                return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=-1)
+            return original_stat(path, *args, **kwargs)
+        with patch.object(imager, "HTTP_STORAGE", (self.root, device)), \
+             patch.object(os, "stat", side_effect=fake_stat):
+            with self.assertRaisesRegex(SystemExit, "HTTP state storage unavailable"):
+                imager.guard_http_storage()
+
     def test_host_paths(self):
         previous = imager.STATE_FILE
         try:
             with patch.dict(os.environ):
                 exporter["configure_host_paths"]({"home": str(self.root / "home"), "stage_root": str(self.root / "stage"),
-                                                   "data_root": str(self.root / "data")})
+                                                   "data_root": str(self.root / "data"), "http_state_root": str(self.root / "custom-publications")})
                 self.assertEqual(os.environ["PIB_IMAGE_LOGS_ROOT"], str(self.root / "data/logs"))
-                self.assertEqual(imager.STATE_FILE, self.root / "home/.local/state/pib-image-http/publications.json")
+                self.assertEqual(imager.STATE_FILE, self.root / "custom-publications/publications.json")
         finally:
             imager.STATE_FILE = previous
 

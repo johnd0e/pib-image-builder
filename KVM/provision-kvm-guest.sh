@@ -57,7 +57,10 @@ import json
 from pathlib import Path
 import sys
 path = Path("/usr/local/lib/pib-kvm-guest/host-profile.json")
-path.write_text(json.dumps({"root_device": sys.argv[1], "root_partuuid": sys.argv[2]}))
+layout = {"stage_root": "/home/pib/pib-image-stage",
+          "cache_root": "/home/pib/pib-image-stage/cache/downloads",
+          "data_root": "/var/lib/pib-image-build/data", "user": "pib", "group": "pib"}
+path.write_text(json.dumps({"root_device": sys.argv[1], "root_partuuid": sys.argv[2], "layout": layout}))
 path.chmod(0o644)
 PYPROFILE
 tmp="$(mktemp)"

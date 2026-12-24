@@ -44,6 +44,15 @@ exec 8<>"$build_lock"
 flock -w 600 8 || { echo 'Build is active; helper refresh timed out.' >&2; exit 1; }
 [[ "$(stat -Lc '%d:%i' /proc/$$/fd/8)" == "$(stat -c '%d:%i' "$build_lock")" ]] || { echo 'Build lock changed.' >&2; exit 1; }
 if [[ "$lock_only" != true ]]; then
+  # Refuse customized units before changing any installed helper or snapshot.
+  installed_unit=/etc/systemd/system/pib-image-http.service
+  if [[ -e "$installed_unit" || -L "$installed_unit" ]]; then
+    [[ -f "$installed_unit" && ! -L "$installed_unit" && "$(stat -c '%U:%G' "$installed_unit")" == root:root ]] \
+      && cmp -s "$temporary/tree/recipe/pib-image-http.service" "$installed_unit" \
+      || { echo 'Installed HTTP unit differs; preserve and review its settings before cutover.' >&2; exit 1; }
+  fi
+  visudo -c -f "$temporary/tree/recipe/pib-build-control.sudoers"
+  systemd-analyze verify "$temporary/tree/recipe/pib-image-http.service"
   settings_source="$project/scripts/host-settings.py"
   python3 -c 'import sys; p=sys.argv[1]; compile(open(p, encoding="utf-8").read(), p, "exec")' "$settings_source"
   settings_target=/usr/local/libexec/pib-host-settings

@@ -8,8 +8,10 @@ die() { echo "E2 image variant update refused: $*" >&2; exit 1; }
 image="$(realpath -e -- "$1")" || die 'Image does not exist.'
 variant="$2"
 case "$variant" in pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;; *) die "Unsupported variant: $variant" ;; esac
-[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'Running root is not the expected NVMe partition.'
-[[ "$(lsblk -nro PARTUUID /dev/nvme0n1p2)" == 33b0dc54-02 ]] || die 'Running root PARTUUID changed.'
+root_device="${PIB_IMAGE_EXPECTED_ROOT_DEVICE:-/dev/nvme0n1p2}"
+root_partuuid="${PIB_IMAGE_EXPECTED_ROOT_PARTUUID:-33b0dc54-02}"
+[[ "$(findmnt -nro SOURCE /)" == "$root_device" ]] || die 'Running root is not the expected NVMe partition.'
+[[ "$(lsblk -nro PARTUUID "$root_device")" == "$root_partuuid" ]] || die 'Running root PARTUUID changed.'
 [[ -z "$(losetup -j "$image")" ]] || die 'Image is already attached to a loop device.'
 
 work="$(mktemp -d /mnt/pib-variant.XXXXXX)"

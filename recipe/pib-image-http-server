@@ -24,6 +24,41 @@ RUN_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
 VARIANTS = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
 PORT = int(os.environ.get("PIB_IMAGE_HTTP_PORT", "8765"))
 STATE_FILE = Path(os.environ.get("PIB_IMAGE_HTTP_PUBLICATIONS", "/home/pib/.local/state/pib-image-http/publications.json"))
+HTTP_STORAGE = None
+
+
+def configure_host_storage():
+    """Load the installed, validated host settings when running on a builder."""
+    global HTTP_STORAGE, PORT
+    helper = Path("/usr/local/libexec/pib-host-settings")
+    if not helper.is_file() and not os.environ.get("PIB_IMAGE_HTTP_REQUIRE_HOST_CONFIG"):
+        return
+    config = json.loads(subprocess.check_output([str(helper), "show"], text=True))
+    subprocess.run([str(helper), "check-http-storage"], check=True)
+    expected = Path(config["http_state_root"]) / "publications.json"
+    if STATE_FILE != expected:
+        fail("publication path differs from the installed host settings")
+    HTTP_STORAGE = (expected.parent, config["http_device"])
+    if "PIB_IMAGE_HTTP_PORT" not in os.environ:
+        PORT = int(subprocess.check_output([str(helper), "http-port"], text=True).strip())
+    if not 1 <= PORT <= 65535:
+        fail("invalid HTTP port")
+
+
+def guard_http_storage():
+    # Recheck the device after startup too: a detached mount must never redirect
+    # a publication to the underlying directory.
+    if HTTP_STORAGE is None:
+        return
+    directory, device = HTTP_STORAGE
+    try:
+        if any(p.is_symlink() for p in (directory, *directory.parents)) or not directory.is_dir():
+            raise OSError("HTTP state directory is missing or unsafe")
+        block = os.stat(device)
+        if not stat.S_ISBLK(block.st_mode) or directory.stat().st_dev != block.st_rdev:
+            raise OSError("HTTP state filesystem changed")
+    except OSError as error:
+        fail(f"HTTP state storage unavailable: {error}")
 BUILD_LOCK_FILE = Path("/run/lock/pib-image-build.lock")
 ICON = b'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="20" fill="#202b3c"/><text x="64" y="78" text-anchor="middle" font-family="sans-serif" font-size="42" font-weight="bold" fill="#fff">PIB</text></svg>'''
 
@@ -216,6 +251,7 @@ def same_candidate_identity(existing: dict, candidate: dict) -> bool:
 
 @contextlib.contextmanager
 def publication_lock():
+    guard_http_storage()
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(BUILD_LOCK_FILE, flags, 0o660)
     try:
@@ -224,6 +260,7 @@ def publication_lock():
         import fcntl
 
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        guard_http_storage()
         yield
     finally:
         os.close(descriptor)
@@ -398,6 +435,11 @@ def serve() -> None:
 
         def _send(self, head_only: bool):
             try:
+                guard_http_storage()
+            except SystemExit:
+                self.send_error(503, "HTTP state storage unavailable")
+                return
+            try:
                 remote = ipaddress.ip_address(self.client_address[0])
             except ValueError:
                 self.send_error(403)
@@ -483,6 +525,7 @@ def main() -> None:
     combined.add_argument("--variants", required=True, help="Comma-separated variants")
     sub.add_parser("serve")
     args = parser.parse_args()
+    configure_host_storage()
     if args.command == "publish":
         publish(args.run_id, args.variant)
     elif args.command == "publish-combined":

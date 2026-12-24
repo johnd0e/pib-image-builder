@@ -121,15 +121,16 @@ class TransferTests(unittest.TestCase):
 
     def test_guest_worker_uses_provisioned_identity(self):
         worker = (ROOT / "recipe/pib-build-worker").read_text()
-        worker = worker.replace("/dev/nvme0n1p2", "/dev/nvme2n1p4").replace("33b0dc54-02", "abcd-04")
-        adapted = guest.adapt_worker(worker, "/dev/nvme1n1p3", "1234-03")
-        self.assertIn("lsblk -nro PARTUUID /dev/nvme1n1p3", adapted)
-        self.assertIn("expected_root_partuuid='1234-03'", adapted)
-        self.assertNotIn("/dev/nvme2n1p4", adapted)
+        env = guest.worker_environment(worker, "/dev/nvme1n1p3", "1234-03")
+        self.assertEqual(env["PIB_IMAGE_EXPECTED_ROOT_DEVICE"], "/dev/nvme1n1p3")
+        self.assertEqual(env["PIB_IMAGE_EXPECTED_ROOT_PARTUUID"], "1234-03")
         with self.assertRaises(ValueError):
-            guest.adapt_worker(worker, "/dev/sda1", "1234-03")
+            guest.worker_environment(worker, "/dev/sda1", "1234-03")
         with self.assertRaises(ValueError):
-            guest.adapt_worker(worker, "/dev/nvme1n1p3", "invalid")
+            guest.worker_environment(worker, "/dev/nvme1n1p3", "invalid")
+        with self.assertRaises(ValueError):
+            guest.worker_environment(worker.replace("/home/pib/pib-image-stage", "/srv/stage"),
+                                     "/dev/nvme1n1p3", "1234-03")
 
     def test_pack_rejects_unprepared_run(self):
         with tempfile.TemporaryDirectory() as tmp:

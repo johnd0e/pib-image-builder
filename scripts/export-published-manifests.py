@@ -101,7 +101,7 @@ def configure_host_paths(config):
     os.environ["PIB_IMAGE_RUNS_ROOT"] = str(Path(config["stage_root"]) / "runs")
     os.environ["PIB_IMAGE_LOGS_ROOT"] = str(Path(config["data_root"]) / "logs")
     os.environ["PIB_IMAGE_CANDIDATE_ROOT"] = str(Path(config["data_root"]) / "candidate")
-    imager.STATE_FILE = Path(config["home"]) / ".local/state/pib-image-http/publications.json"
+    imager.STATE_FILE = Path(config["http_state_root"]) / "publications.json"
 
 
 def main():
@@ -113,8 +113,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        config = runpy.run_path(str(ROOT / "scripts/host-settings.py"))["load_config"]()
+        host = runpy.run_path(str(ROOT / "scripts/host-settings.py"))
+        config = host["load_config"]()
+        host["check_http_storage"](config)
         configure_host_paths(config)
+        imager.PORT = host["http_port"]()
         export(args.version, args.variants.split(","), args.run_ids.split(",") if args.run_ids else [], args.output)
         if args.combined:
             write_combined(args.version, args.variants.split(","), args.output)

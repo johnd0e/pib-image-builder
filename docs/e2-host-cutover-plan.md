@@ -4,7 +4,11 @@ Switch the authorized host to the renamed builder during a maintenance window. R
 
 ## Prepare
 
-- Record the host identity, old and target commits, runner service and label, and the effective host configuration at `/etc/pib-image-builder/host.json`. Record the expected mounts and filesystem identities for stage, cache, data and HTTP state. Record the current lock path, device/inode and permissions, the service configuration and drop-ins, and a live feed, icon and artifact to check.
+- Verify the HTTP state device with `findmnt -nro SOURCE --target PATH`, using
+  the existing publication directory. Export the candidate settings with
+  `python3 scripts/host-settings.py export-upgraded-config --http-device /dev/DEVICE`.
+  The export refuses a device mismatch and does not change the installed file.
+  Record the host identity, old and target commits, runner service and label, and the effective host configuration at `/etc/pib-image-builder/host.json`. Record the expected mounts and filesystem identities for stage, cache, data and HTTP state. Record the current lock path, device/inode and permissions, the service configuration and drop-ins, and a live feed, icon and artifact to check.
 - Keep an administrator session and a protected recovery copy of the old installed files, configuration, staged recipe, trusted selector and snapshot. Record the effective storage paths and completed steps. Use the reviewed install procedure for the changed helpers, sudoers and HTTP unit. The ordinary helper refresh alone does not install all three. Test the procedure and its reversal on fixtures before using it on the host.
 - Record the default-branch workflow revision and the controls for disabling and restoring the build, inspection and publication workflows. Coordinate the publication and dispatch freeze with operators and external automation, including release-tag pushes. Record the switch and rollback order for the workflow routing and runner label.
 

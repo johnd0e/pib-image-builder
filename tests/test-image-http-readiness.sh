@@ -9,8 +9,17 @@ cat >"$tmp/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$PROBE_STATE.systemctl"
 EOF
+cat >"$tmp/bin/python3" <<'EOF'
+#!/usr/bin/env bash
+case "$2" in
+  check-http-storage) exit 0 ;;
+  http-port) echo 9123 ;;
+  *) exit 1 ;;
+esac
+EOF
 cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
+[[ "$*" == *"http://127.0.0.1:9123/healthz"* ]] || exit 2
 count=0
 [[ ! -f "$PROBE_STATE" ]] || read -r count <"$PROBE_STATE"
 count=$((count + 1))

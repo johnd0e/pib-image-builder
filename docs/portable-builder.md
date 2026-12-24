@@ -70,6 +70,12 @@ to preflight. For custom storage, use `--stage`, `--cache` and `--data` at
 preflight, and the corresponding `--stage-root`, `--cache-root` and
 `--data-root` during bootstrap. The [cache flags](#shared-cache) can
 also be passed to both. Use `--http-state` in preflight and `--http-state-root` at bootstrap to select a publication state directory.
+The HTTP state device defaults to the root device. If the state is on a separate
+filesystem, pass `--http-device /dev/DEVICE` to both commands after mounting it.
+For existing settings without an HTTP device, verify the mounted filesystem
+with `findmnt -nro SOURCE --target PATH` using the existing publication directory.
+Export the upgraded settings with `export-upgraded-config --http-device /dev/DEVICE`.
+The export checks the device and never changes the installed configuration.
 
 Require `PIB_PORTABLE_BOOTSTRAP=PASS`. Bootstrap records resolved settings
 in root-owned `/etc/pib-image-builder/host.json` and installs a trusted
@@ -148,7 +154,7 @@ limits unset until cold and warm runs establish a safe limit.
    in a root-owned backup directory.
 2. Follow the [host cutover procedure](e2-host-cutover-plan.md) before
    installing the renamed helpers. Preserve the effective stage, cache, data
-   and HTTP state paths. `export-upgraded-config` prints the explicit settings
+   and HTTP state paths. `export-upgraded-config --http-device /dev/DEVICE` prints the explicit settings
    without modifying the installed file. Back up the original before installing
    the reviewed output as root. The old implicit HTTP path is retained.
 3. Stage the new recipe and refresh the root-owned helpers only after draining

@@ -32,7 +32,7 @@ class HostTests(unittest.TestCase):
         self.config = dict(schema_version=1, user="operator", group="builders",
                            home="/home/operator", http_state_root="/home/operator/.local/state/pib-image-http", stage_root="/srv/pib-stage",
                            cache_root="/srv/pib-cache", data_root="/srv/pib-data", authorized_keys="/srv/keys/public",
-                           stage_device="/dev/sdb1", cache_device="/dev/sdb1", data_device="/dev/sdb1",
+                           stage_device="/dev/sdb1", cache_device="/dev/sdb1", data_device="/dev/sdb1", http_device="/dev/sda2",
                            root_device="/dev/sda2", root_partuuid="abcd-1234")
 
     def render(self, name):
@@ -233,7 +233,7 @@ class HostTests(unittest.TestCase):
                  patch.object(host.subprocess, "run"):
                 result = host.resolve("", str(root / "stage"), str(root / "cache"),
                                       str(keys), "abcd-1234", str(root / "data"),
-                                      devices=dict(stage="/dev/sdb1", cache="/dev/sdb1", data="/dev/sdb1"))
+                                      devices=dict(stage="/dev/sdb1", cache="/dev/sdb1", data="/dev/sdb1"), http_device="/dev/sdb1")
                 self.assertEqual(result["user"], "operator")
                 self.assertEqual(result["group"], "builders")
                 self.assertEqual(result["cache_device"], "/dev/sdb1")

@@ -31,9 +31,10 @@ one-time administration. The marker must be present for provisioning.
 
 Inside the guest, copy the repository's KVM/provision-kvm-guest.sh,
 KVM/kvm-guest.py and KVM/pib-kvm-build.service into one directory.
-Run the provisioning script as root there. It records the guest root device
-and PARTUUID in the sealed base. Builds check them against the running guest
-before adapting the worker. Reprovision the base if its root identity changes.
+Run the provisioning script as root there. It records the guest root device, PARTUUID and fixed guest layout in the sealed base. Builds check them against the running guest
+before starting the worker with explicit guest identity settings. The guest uses
+the canonical stage and data layout; runs rendered for a different layout are
+rejected. Reprovision the base if its root identity changes.
 The script installs pinned build tools,
 Docker and an internal pib account in the guest only. Shut down the guest,
 remove any provisioning credentials and temporary checkout, and seal the

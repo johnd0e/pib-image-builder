@@ -23,7 +23,7 @@ sudo -n /usr/local/sbin/pib-build-control check
 bash scripts/check-build-host.sh
 ```
 
-- `check-storage` checks the recorded stage, cache and data filesystem devices
+- `check-storage` checks the recorded stage, cache, data and HTTP state filesystem devices
   and rejects symlinks in their paths.
 - The guarded `check` verifies installed host readiness. It checks the
   configured root and PARTUUID, storage guards, build data capacity, cgroup v2,

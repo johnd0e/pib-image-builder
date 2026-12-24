@@ -5,7 +5,7 @@ usage() {
   cat <<'EOF'
 Usage: sudo bash scripts/bootstrap-pib-image-builder.sh --expected-root-partuuid ID \
   --authorized-keys FILE [--user NAME] [--stage-root PATH] [--cache-root PATH] [--data-root PATH] [--http-state-root PATH] \
-  --stage-device /dev/DEVICE --cache-device /dev/DEVICE --data-device /dev/DEVICE
+  --stage-device /dev/DEVICE --cache-device /dev/DEVICE --data-device /dev/DEVICE [--http-device /dev/DEVICE]
   [--cache-max-age-days N] [--cache-max-size-bytes N] [--cache-target-free-bytes N]
   [--cache-partial-age-days N]
 
@@ -16,14 +16,14 @@ EOF
 die() { echo "PIB host bootstrap refused: $*" >&2; exit 1; }
 [[ "$EUID" -eq 0 ]] || die 'run through sudo on the target Linux host'
 user='' stage='' cache='' data='' http_state='' keys='' partuuid=''
-stage_device='' cache_device='' data_device=''
+stage_device='' cache_device='' data_device='' http_device=''
 policy=()
 while (($#)); do
   case "$1" in
     --cache-max-age-days|--cache-max-size-bytes|--cache-target-free-bytes|--cache-partial-age-days)
       (($# >= 2)) || { usage >&2; exit 2; }
       policy+=("$1" "$2"); shift 2 ;;
-    --user|--stage-root|--cache-root|--data-root|--http-state-root|--stage-device|--cache-device|--data-device|--authorized-keys|--expected-root-partuuid)
+    --user|--stage-root|--cache-root|--data-root|--http-state-root|--stage-device|--cache-device|--data-device|--http-device|--authorized-keys|--expected-root-partuuid)
       (($# >= 2)) || { usage >&2; exit 2; }
       case "$1" in
         --user) user=$2 ;;
@@ -34,6 +34,7 @@ while (($#)); do
         --stage-device) stage_device=$2 ;;
         --cache-device) cache_device=$2 ;;
         --data-device) data_device=$2 ;;
+        --http-device) http_device=$2 ;;
         --authorized-keys) keys=$2 ;;
         --expected-root-partuuid) partuuid=$2 ;;
       esac
@@ -55,10 +56,10 @@ cleanup() {
 trap cleanup EXIT
 python3 "$project/scripts/host-settings.py" preflight --user "$user" --stage "$stage" \
   --cache "$cache" --data "$data" --http-state "$http_state" --keys "$keys" --partuuid "$partuuid" \
-  --stage-device "$stage_device" --cache-device "$cache_device" --data-device "$data_device" "${policy[@]}"
+  --stage-device "$stage_device" --cache-device "$cache_device" --data-device "$data_device" --http-device "$http_device" "${policy[@]}"
 python3 "$project/scripts/host-settings.py" resolve --user "$user" --stage "$stage" \
   --cache "$cache" --data "$data" --http-state "$http_state" --keys "$keys" --partuuid "$partuuid" \
-  --stage-device "$stage_device" --cache-device "$cache_device" --data-device "$data_device" "${policy[@]}" >"$temporary/host.json"
+  --stage-device "$stage_device" --cache-device "$cache_device" --data-device "$data_device" --http-device "$http_device" "${policy[@]}" >"$temporary/host.json"
 
 if [[ -e /run/lock/pib-build-e2-image.lock && ! -e /run/lock/pib-image-build.lock ]]; then
   die 'legacy build lock detected; follow the host cutover plan'

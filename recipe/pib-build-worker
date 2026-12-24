@@ -4,9 +4,10 @@ set -Eeuo pipefail
 root='/var/lib/pib-image-build/data'
 stage='/home/pib/pib-image-stage'
 pimod='/usr/local/lib/pib-image-build/pimod/pimod.sh'
-pishrink='/home/pib/pib-image-stage/tools/pishrink-v26.03.16.sh'
+pishrink="${PIB_IMAGE_PISHRINK:-/home/pib/pib-image-stage/tools/pishrink-v26.03.16.sh}"
 pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777'
-expected_root_partuuid='33b0dc54-02'
+expected_root_partuuid="${PIB_IMAGE_EXPECTED_ROOT_PARTUUID:-33b0dc54-02}"
+expected_root_device="${PIB_IMAGE_EXPECTED_ROOT_DEVICE:-/dev/nvme0n1p2}"
 seed_headroom=48318382080
 variant_headroom=32212254720
 
@@ -30,8 +31,8 @@ case "$#" in
   *) usage; exit 2 ;;
 esac
 
-[[ "$(findmnt -nro SOURCE /)" == '/dev/nvme0n1p2' ]] || die 'The running root filesystem is not the expected NVMe partition.'
-[[ "$(lsblk -nro PARTUUID /dev/nvme0n1p2)" == "$expected_root_partuuid" ]] || die 'The running root partition identity changed.'
+[[ "$(findmnt -nro SOURCE /)" == "$expected_root_device" ]] || die 'The running root filesystem is not the expected NVMe partition.'
+[[ "$(lsblk -nro PARTUUID "$expected_root_device")" == "$expected_root_partuuid" ]] || die 'The running root partition identity changed.'
 [[ -x "$pimod" ]] || die "PIMOD is missing: $pimod"
 [[ -s "$pishrink" ]] || die "Pinned PiShrink is missing: $pishrink"
 grep -qx 'version="v26.03.16"' "$pishrink" || die 'PiShrink version mismatch.'

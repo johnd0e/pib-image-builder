@@ -59,7 +59,8 @@ while IFS= read -r runner_work; do
   [[ -n "$runner_work" ]] || continue
   du -x -B1 --max-depth=1 "$runner_work" 2>/dev/null | sort -n | tail -n 16 || printf 'DU_FAILED=%s\n' "$runner_work"
 done < <(find "$host_home" -mindepth 1 -maxdepth 5 -type d -name _work -print 2>/dev/null || true)
-publication_index="$host_home/.local/state/pib-image-http/publications.json"
+http_state="$(python3 "$repo_root/scripts/host-settings.py" get http_state_root)"
+publication_index="$http_state/publications.json"
 if [[ -f "$publication_index" && ! -L "$publication_index" ]]; then
   python3 - "$publication_index" <<'PY'
 import json

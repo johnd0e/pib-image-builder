@@ -70,8 +70,9 @@ def main():
         fail("root device or PARTUUID mismatch")
     stage = Path(setting("stage_root"))
     data = Path(setting("data_root"))
-    home = Path(setting("home"))
-    index = home / ".local/state/pib-image-http/publications.json"
+    helper = Path(__file__).with_name("host-settings.py")
+    subprocess.run(["python3", str(helper), "check-http-storage"], check=True)
+    index = Path(setting("http_state_root")) / "publications.json"
     for directory in (stage, data, stage / "runs", data / "candidate", data / "work", data / "logs"):
         if not directory.is_dir() or directory.is_symlink():
             fail(f"unsafe root {directory}")

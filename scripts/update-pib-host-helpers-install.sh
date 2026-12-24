@@ -109,6 +109,13 @@ if [[ "$lock_only" != true ]]; then
   unit_source="$repo_root/recipe/pib-image-http.service"
   visudo -c -f "$sudoers_source"
   systemd-analyze verify "$unit_source"
+  installed_unit=/etc/systemd/system/pib-image-http.service
+  if [[ -e "$installed_unit" || -L "$installed_unit" ]]; then
+    [[ -f "$installed_unit" && ! -L "$installed_unit" && "$(stat -c '%U:%G' "$installed_unit")" == root:root ]] \
+      || die 'unsafe installed HTTP unit'
+    cmp -s "$unit_source" "$installed_unit" \
+      || die 'installed HTTP unit differs; preserve its settings and review the unit in the host cutover procedure'
+  fi
   install_checked_file() {
     local source=$1 destination=$2 mode=$3 staged
     [[ -f "$source" && ! -L "$source" ]] || die "unsafe source: $source"
@@ -125,10 +132,27 @@ if [[ "$lock_only" != true ]]; then
   install_checked_file "$sudoers_source" /etc/sudoers.d/pib-build-control 0440
   visudo -c -f /etc/sudoers.d/pib-build-control
   install_checked_file "$unit_source" /etc/systemd/system/pib-image-http.service 0644
-  if [[ "$changed" == true ]]; then
-    systemctl daemon-reload
-    systemctl restart pib-image-http.service
-  fi
+  # Always reload and restart on refresh, including retries after a failed restart.
+  systemctl daemon-reload
+  systemctl restart pib-image-http.service
+  http_port="$(systemctl show pib-image-http.service -p Environment --value | python3 -c '
+import shlex, sys
+env = dict(item.split("=", 1) for item in shlex.split(sys.stdin.read()) if "=" in item)
+port = int(env.get("PIB_IMAGE_HTTP_PORT", "8765"))
+if not 1 <= port <= 65535: raise SystemExit("invalid HTTP port")
+print(port)
+')"
+  ready=false
+  for attempt in {1..20}; do
+    if headers="$(curl --fail --silent --connect-timeout 1 --max-time 2 --dump-header - --output /dev/null "http://127.0.0.1:$http_port/healthz" 2>/dev/null)" \
+      && grep -iq '^X-PIB-Catalog-Format: 2' <<<"$headers" \
+      && systemctl is-active --quiet pib-image-http.service; then
+      ready=true; break
+    fi
+    sleep 1
+  done
+  [[ "$ready" == true ]] || die 'HTTP service did not become ready after refresh'
+
 fi
 temporary="$(mktemp '/etc/tmpfiles.d/.pib-build-lock.XXXXXX')"
 install -o root -g root -m 0644 "$lock_rule_source" "$temporary"
