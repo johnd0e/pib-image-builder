@@ -66,7 +66,7 @@ fi
 mkdir -p "$temporary/tree/scripts" "$temporary/tree/recipe"
 python3 "$project/scripts/host-settings.py" render-tree "$project/recipe" "$temporary/tree/recipe"
 python3 "$project/scripts/host-settings.py" render-file \
-  "$project/scripts/bootstrap-pib-e2-host-install.sh" "$temporary/tree/scripts/bootstrap-pib-e2-host.sh"
+  "$project/scripts/bootstrap-pib-host-install.sh" "$temporary/tree/scripts/bootstrap-pib-e2-host.sh"
 python3 "$project/scripts/host-settings.py" render-file \
   "$project/scripts/cleanup-failed-build-raw.sh" "$temporary/tree/scripts/cleanup-failed-build-raw.sh"
 install -d -o root -g root -m 0755 /usr/local/libexec

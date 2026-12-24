@@ -33,7 +33,7 @@ trap cleanup EXIT
 mkdir -p "$temporary/tree/scripts" "$temporary/tree/recipe"
 python3 "$project/scripts/host-settings.py" render-tree "$project/recipe" "$temporary/tree/recipe"
 python3 "$project/scripts/host-settings.py" render-file \
-  "$project/scripts/update-pib-e2-host-helpers-install.sh" "$temporary/tree/scripts/update-pib-e2-host-helpers.sh"
+  "$project/scripts/update-pib-host-helpers-install.sh" "$temporary/tree/scripts/update-pib-e2-host-helpers.sh"
 python3 "$project/scripts/host-settings.py" render-file \
   "$project/scripts/cleanup-failed-build-raw.sh" "$temporary/tree/scripts/cleanup-failed-build-raw.sh"
 if [[ "$lock_only" != true ]]; then

@@ -185,7 +185,7 @@ def load_config():
 
 
 HOST_USER_FILES = {
-    "bootstrap-pib-e2-host-install.sh", "update-pib-e2-host-helpers-install.sh",
+    "bootstrap-pib-host-install.sh", "update-pib-host-helpers-install.sh",
     "recover-build-host-space-install.sh",
     "pib-e2-bootstrap-runner", "pib-e2-check-runner",
     "pib-e2-ci-runner-privileged", "pib-e2-ci-runner.sudoers",
@@ -237,7 +237,7 @@ def render(text, name, cfg):
         )
         for old, new in replacements:
             text = text.replace(old, new)
-    if name in ("bootstrap-pib-e2-host-install.sh", "bootstrap-pib-e2-host.sh", "pib-e2-bootstrap-runner"):
+    if name in ("bootstrap-pib-host-install.sh", "bootstrap-pib-e2-host.sh", "pib-e2-bootstrap-runner"):
         text = text.replace('chown -R pib:', f'chown -R {cfg["user"]}:')
         text = text.replace('install -d -o pib -g pib', f'install -d -o {cfg["user"]} -g {cfg["group"]}')
     if name == "pib-e2-bootstrap-runner":
@@ -245,7 +245,7 @@ def render(text, name, cfg):
         text = text.replace('usermod -aG docker pib', f'usermod -aG docker {cfg["user"]}')
         text = text.replace('chown root:pib', f'chown root:{cfg["group"]}')
         text = text.replace("a Group=pi", f'a Group={cfg["group"]}')
-    if name in ("bootstrap-pib-e2-host-install.sh", "bootstrap-pib-e2-host.sh"):
+    if name in ("bootstrap-pib-host-install.sh", "bootstrap-pib-e2-host.sh"):
         text = text.replace('chown -R pib:', f'chown -R {cfg["user"]}:')
     if name.startswith("pib-e2-") and name in {
         "pib-e2-acquire-assets", "pib-e2-acquire-base-os", "pib-e2-acquire-containers",
@@ -303,7 +303,7 @@ def render(text, name, cfg):
                 raise ValueError("preparation cache policy insertion point is missing")
             command = f'python3 "$stage/pib_download_cache.py" --root {cfg["cache_root"]} prune {flags} --apply\n'
             text = text.replace(marker, marker + command)
-    if name == "bootstrap-pib-e2-host-install.sh":
+    if name == "bootstrap-pib-host-install.sh":
         text = text.replace('bash "$recipe_target/pib-e2-check-runner"', "/usr/local/sbin/pib-e2-check-runner")
     if name in ("cleanup-failed-build-raw.sh", "recover-build-host-space.sh", "recover-build-host-space-install.sh"):
         text = text.replace("df -B1 --output=avail /", f'df -B1 --output=avail {cfg["data_root"]}')

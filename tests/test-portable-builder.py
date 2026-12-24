@@ -179,14 +179,14 @@ class HostTests(unittest.TestCase):
                 host.validate(dict(self.config, cache_policy=policy))
 
     def test_bootstrap_does_not_execute_staged_root_code(self):
-        source = (ROOT / "scripts/bootstrap-pib-e2-host-install.sh").read_text(encoding="utf-8")
-        rendered = host.render(source, "bootstrap-pib-e2-host-install.sh", self.config)
+        source = (ROOT / "scripts/bootstrap-pib-host-install.sh").read_text(encoding="utf-8")
+        rendered = host.render(source, "bootstrap-pib-host-install.sh", self.config)
         self.assertNotIn('bash "$recipe_target/pib-e2-check-runner"', rendered)
         self.assertIn('/usr/local/sbin/pib-e2-check-runner', rendered)
         self.assertIn('id operator', rendered)
         self.assertNotIn('id pib ', rendered)
-        updater = host.render((ROOT / "scripts/update-pib-e2-host-helpers-install.sh").read_text(encoding="utf-8"),
-                              "update-pib-e2-host-helpers-install.sh", self.config)
+        updater = host.render((ROOT / "scripts/update-pib-host-helpers-install.sh").read_text(encoding="utf-8"),
+                              "update-pib-host-helpers-install.sh", self.config)
         self.assertIn('getent group builders', updater)
         self.assertIn('root:builders:660', updater)
         self.assertNotIn('root:pib', updater)
