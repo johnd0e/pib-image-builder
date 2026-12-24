@@ -28,7 +28,6 @@ recorded="$(python3 "$settings" get root_partuuid)"
 group="$(python3 "$settings" get group)"
 if [[ "$lock_only" != true ]]; then python3 "$settings" check-storage; fi
 work_dir="$(mktemp -d)"
-temporary="$work_dir"
 selector_tmp=''
 cleanup() {
   [[ -z "$selector_tmp" ]] || rm -f -- "$selector_tmp"
@@ -36,12 +35,12 @@ cleanup() {
   rm -rf -- "$work_dir"
 }
 trap cleanup EXIT
-mkdir -p "$temporary/tree/scripts" "$temporary/tree/recipe"
+mkdir -p "$work_dir/tree/scripts" "$work_dir/tree/recipe"
 if [[ "$lock_only" == true ]]; then
-  python3 "$settings" render-file "$project/recipe/pib-image-build-lock.conf" "$temporary/tree/recipe/pib-image-build-lock.conf"
+  python3 "$settings" render-file "$project/recipe/pib-image-build-lock.conf" "$work_dir/tree/recipe/pib-image-build-lock.conf"
 else
-  python3 "$settings" render-tree "$project/recipe" "$temporary/tree/recipe"
-  python3 "$settings" render-file "$project/scripts/cleanup-failed-build-raw.sh" "$temporary/tree/scripts/cleanup-failed-build-raw.sh"
+  python3 "$settings" render-tree "$project/recipe" "$work_dir/tree/recipe"
+  python3 "$settings" render-file "$project/scripts/cleanup-failed-build-raw.sh" "$work_dir/tree/scripts/cleanup-failed-build-raw.sh"
 fi
 # Refuse a legacy host before changing any installed helper. Cutover drains
 # the old lock and creates the new one under the separate procedure.
@@ -51,8 +50,7 @@ exec 8<>"$build_lock"
 flock -w 600 8 || { echo 'Build is active; helper refresh timed out.' >&2; exit 1; }
 lock_identity="$(stat -Lc '%d:%i' /proc/$$/fd/8)"
 [[ "$lock_identity" == "$(stat -c '%d:%i' "$build_lock")" ]] || die 'Build lock changed.'
-build_lock_file="$build_lock"
-repo_root="$temporary/tree"
+repo_root="$work_dir/tree"
 declare -A helpers=(
   [pib-build-control]="$repo_root/recipe/pib-build-control"
   [pib-validate-build-lock]="$repo_root/recipe/pib-validate-build-lock"
@@ -89,7 +87,7 @@ if [[ "$lock_only" != true ]]; then
   fi
 fi
 if [[ "$lock_only" != true ]]; then
-  visudo -c -f "$temporary/tree/recipe/pib-build-control.sudoers"
+  visudo -c -f "$work_dir/tree/recipe/pib-build-control.sudoers"
   settings_source="$project/scripts/host-settings.py"
   python3 -c 'import sys; p=sys.argv[1]; compile(open(p, encoding="utf-8").read(), p, "exec")' "$settings_source"
   settings_target=/usr/local/libexec/pib-host-settings
@@ -114,7 +112,7 @@ if [[ "$lock_only" != true ]]; then
   cmp -s -- "$source" "$selector_tmp" || { echo 'Selector copy changed.' >&2; exit 1; }
   mv -fT -- "$selector_tmp" "$selector"
   selector_tmp=''
-  "$selector" install "$temporary/tree/recipe" >/dev/null
+  "$selector" install "$work_dir/tree/recipe" >/dev/null
 fi
 if [[ "$lock_only" != true ]]; then
 for name in "${!helpers[@]}"; do
@@ -123,7 +121,6 @@ for name in "${!helpers[@]}"; do
   temporary_file="$(mktemp "/usr/local/sbin/.${name}.XXXXXX")"
   install -o root -g root -m 0755 "$source" "$temporary_file"
   if ! cmp -s "$source" "$temporary_file"; then die "staged helper does not match source: $name"; fi
-  bash -n "$temporary_file"
   mv -f -- "$temporary_file" "$destination"
   temporary_file=''
   printf 'HOST_HELPER_UPDATED name=%s sha256=%s\n' "$name" "$(sha256sum "$destination" | awk '{print $1}')"
@@ -131,7 +128,6 @@ done
 fi
 if [[ "$lock_only" != true ]]; then
   sudoers_source="$repo_root/recipe/pib-build-control.sudoers"
-  visudo -c -f "$sudoers_source"
   install_checked_file() {
     local source=$1 destination=$2 mode=$3 staged
     [[ -f "$source" && ! -L "$source" ]] || die "unsafe source: $source"
@@ -153,11 +149,11 @@ cmp -s "$lock_rule_source" "$temporary_file" || die 'staged lock rule does not m
 mv -f -- "$temporary_file" "$lock_rule_target"
 temporary_file=''
 systemd-tmpfiles --create "$lock_rule_target"
-[[ -f "$build_lock_file" && ! -L "$build_lock_file" ]] || die 'systemd-tmpfiles did not create the shared build lock'
-[[ "$(stat -c '%d:%i' "$build_lock_file")" == "$lock_identity" ]] \
+[[ -f "$build_lock" && ! -L "$build_lock" ]] || die 'systemd-tmpfiles did not create the shared build lock'
+[[ "$(stat -c '%d:%i' "$build_lock")" == "$lock_identity" ]] \
   || die 'shared image-build lock inode changed during update'
-chown "root:$group" "$build_lock_file"
-chmod 0660 "$build_lock_file"
-[[ "$(stat -c '%U:%G:%a' "$build_lock_file")" == "root:$group:660" ]] || die 'shared build lock has unexpected ownership or mode'
+chown "root:$group" "$build_lock"
+chmod 0660 "$build_lock"
+[[ "$(stat -c '%U:%G:%a' "$build_lock")" == "root:$group:660" ]] || die 'shared build lock has unexpected ownership or mode'
 printf 'HOST_HELPER_UPDATED name=pib-image-build-lock.conf sha256=%s\n' "$(sha256sum "$lock_rule_target" | awk '{print $1}')"
 printf 'PIB_HOST_HELPERS_UPDATE=PASS root=%s partuuid=%s\n' "$device" "$expected"

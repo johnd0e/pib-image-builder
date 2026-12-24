@@ -121,10 +121,9 @@ required_recipe.update({
     "pib-lock-budget", "pib-fetch-ghcr-image.py", "pib-public-keys.py",
     "pib_download_cache.py", "pib-open-hardware-ids",
 })
-files = recipe_manifest.get("files")
-if not isinstance(files, list) or {Path(item.get("path", "")).name for item in files if isinstance(item, dict)} != required_recipe:
-    raise SystemExit("frozen recipe manifest has a missing, extra, or malformed file entry")
-for item in files:
+if set(names) != required_recipe:
+    raise SystemExit("frozen recipe manifest has a missing or extra file entry")
+for item in entries:
     rel = item.get("path", "")
     path_rel = Path(rel)
     if path_rel.is_absolute() or ".." in path_rel.parts:
@@ -140,7 +139,7 @@ for item in files:
         raise SystemExit(f"frozen recipe file checksum mismatch: {rel}")
 if maintenance is not None:
     frozen_validator_sha = next(
-        (item.get("sha256") for item in files if Path(item.get("path", "")).name == "pib-validate-build-lock"),
+        (item.get("sha256") for item in entries if Path(item.get("path", "")).name == "pib-validate-build-lock"),
         None,
     )
     if maintenance["build_lock_validator_sha256"] != frozen_validator_sha:
