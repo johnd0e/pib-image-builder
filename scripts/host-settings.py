@@ -247,20 +247,23 @@ def http_candidate_port(unit):
     # Support the documented service-specific port override. Refuse other
     # effective drop-ins instead of interpreting arbitrary systemd syntax.
     overrides = {}
-    for directory in command("systemd-analyze", "unit-paths").splitlines():
-        base = Path(directory)
-        for name in ("service.d", "pib-.service.d", "pib-image-.service.d",
-                     "pib-image-http.service.d"):
-            path = base / name
-            if not path.exists():
-                continue
-            for entry in path.glob("*.conf"):
-                if name != "pib-image-http.service.d" or entry.is_symlink() or not entry.is_file():
-                    raise ValueError(f"HTTP unit override requires manual review: {entry}")
-                overrides.setdefault(entry.name, entry)
+    directories = [Path(p) for p in command("systemd-analyze", "unit-paths").splitlines()]
+    # More specific drop-ins override equally named generic ones. Within a
+    # scope, unit-paths lists directories in descending priority.
+    for name in ("pib-image-http.service.d", "pib-image-.service.d",
+                 "pib-.service.d", "service.d"):
+        for base in directories:
+            for entry in (base / name).glob("*.conf"):
+                if not entry.name.startswith("."):
+                    overrides.setdefault(entry.name, (name, entry))
+    for base in directories:
         alternative = base / "pib-image-http.service"
         if base != Path("/etc/systemd/system") and (alternative.exists() or alternative.is_symlink()):
             raise ValueError(f"alternative HTTP unit requires manual review: {alternative}")
+        for alias in base.glob("*.service"):
+            if alias.is_symlink() and alias.name != "pib-image-http.service":
+                if Path(os.readlink(alias)).name == "pib-image-http.service":
+                    raise ValueError(f"HTTP unit alias requires manual review: {alias}")
     lines = Path(unit).read_text(encoding="utf-8").splitlines()
     if any(line.rstrip().endswith(chr(92)) for line in lines):
         raise ValueError("continued HTTP unit directives require manual review")
@@ -282,8 +285,11 @@ def http_candidate_port(unit):
         raise ValueError("HTTP unit must specify one valid port")
     port = int(ports[0])
     for name in sorted(overrides):
+        scope, entry = overrides[name]
+        if scope != "pib-image-http.service.d" or entry.is_symlink() or not entry.is_file():
+            raise ValueError(f"HTTP unit override requires manual review: {entry}")
         section = ""
-        for line in overrides[name].read_text(encoding="utf-8").splitlines():
+        for line in entry.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith(("#", ";")):
                 continue
@@ -292,7 +298,7 @@ def http_candidate_port(unit):
                 continue
             match = re.fullmatch(r"Environment=PIB_IMAGE_HTTP_PORT=([0-9]+)", line)
             if section != "[Service]" or not match or not 1 <= int(match[1]) <= 65535:
-                raise ValueError(f"HTTP unit override requires manual review: {overrides[name]}")
+                raise ValueError(f"HTTP unit override requires manual review: {entry}")
             port = int(match[1])
     return port
 

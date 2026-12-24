@@ -88,6 +88,21 @@ class HostPaths(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         host.http_candidate_port(unit)
 
+    def test_http_candidate_ignores_hidden_and_shadowed_dropins(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unit = root / "candidate.service"
+            unit.write_text("[Service]\nEnvironment=PIB_IMAGE_HTTP_PORT=9123\n")
+            generic = root / "service.d"
+            specific = root / "pib-image-http.service.d"
+            generic.mkdir()
+            specific.mkdir()
+            (generic / "10-port.conf").write_text("[Service]\nEnvironmentFile=/bad\n")
+            (specific / "10-port.conf").write_text("[Service]\nEnvironment=PIB_IMAGE_HTTP_PORT=9234\n")
+            (specific / ".backup.conf").write_text("[Service]\nEnvironmentFile=/bad\n")
+            with patch.object(host, "command", return_value=str(root)):
+                self.assertEqual(host.http_candidate_port(unit), 9234)
+
     def test_storage_checks_configured_http_device_and_access(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
