@@ -158,3 +158,59 @@ Its default mode uses the system temporary directory. The opt-in
 `PIB_LAB_DISK=1` mode also synchronizes files and advises input eviction.
 Run disk experiments only after checking host identity, free space and
 active workers.
+## Revised benchmark plan: real image sizes
+
+The 128 MiB and 256 MiB experiments above establish functional behavior and
+small-buffer overhead only. Their timing results cannot determine whether
+streaming helps real builds. In particular, tmpfs results and the short NVMe
+trial do not establish physical read savings. Treat the earlier performance
+recommendations as provisional until the large-file measurements pass.
+
+The v0.7.24 pib5edu manifest records 15,556,772,352 raw bytes and
+7,653,909,318 compressed bytes. On 2026-12-24 the ARM64 worker reported
+8,449,638,400 bytes of RAM, approximately 7,548,403,712 available, and
+230,073,397,248 bytes of available root-filesystem space. The raw image
+exceeds total RAM. The compressed artifact also competes with the OS,
+other processes and the raw image for page cache. Recheck all values before
+any experiment.
+
+### Proposed procedure
+
+1. Prefer a disposable ARM64 host with matching NVMe, ext4 and memory.
+   Record host identity, RAM, swap, filesystem, free space, CPU, zstd/xz
+   versions, thread settings, thermal state and concurrent load. Use a
+   dedicated experiment directory and cache namespace. On the shared worker,
+   schedule a quiet window and obtain authorization for the I/O load.
+   Abort if a build starts, identity differs or reserved headroom is threatened.
+2. Use a retained, verified image and its manifest as the source. Copy or
+   decode into the experiment directory, verify its full raw and compressed
+   identities, and keep the original untouched. Budget space for the raw
+   input, compressed source, one output and safety margin. At these sizes
+   the first three alone need about 28.7 GiB. Set a hard experiment budget
+   and preserve the configured production free-space reserve. Reuse output
+   slots sequentially within the experiment directory.
+3. Compare the current file compression plus separate raw and compressed
+   hashes against streaming both hashes. Start with production zstd settings
+   and identical input, then vary threads only as a separate experiment.
+   Include output synchronization and equivalent integrity work in both
+   timed paths. Verify decoded size and SHA-256 independently outside the
+   timed section. Keep publication checks unchanged.
+4. Run at least three alternating pairs in each cache condition. For cold-ish
+   reads, sync private files and use per-file POSIX_FADV_DONTNEED where
+   supported. Record that eviction is advisory. Never drop global page
+   caches on the shared host. For warm repeats, measure actual read bytes
+   and available memory; a full raw image cannot be warm in RAM. Report
+   persistent cache state separately from page-cache state.
+5. Collect elapsed and CPU time, peak memory, swap, temperature/throttling,
+   process read/write bytes and backing-device counters where available.
+   Record background I/O and writeback. Report medians, ranges and paired
+   differences. Distinguish logical reads from physical reads. Stop if
+   results are contaminated by production activity.
+6. Apply the same size-aware method to XZ extraction and cache copy/hash.
+   Use actual pinned archives and cache objects, including cold and warm
+   hits, partials and corruption fixtures in the isolated namespace.
+   Measure one change at a time. Test failures on disposable storage only.
+   Adopt changes only after integrity checks and the gates in section 1 pass.
+
+No production recipe change or large-file experiment was performed as part
+of this plan revision.
