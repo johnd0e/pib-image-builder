@@ -12,10 +12,7 @@
 
 ## Configuration decision before cutover
 
-Implement and validate the [host configuration design](active-e2-naming-plan.md#host-configuration-and-optional-multiple-instances) before changing installed paths. Decide whether multiple pipelines on one host warrant instance isolation. If the cost is substantial, retain one instance per host and document that restriction. Do not require multi-instance migration for the single-instance cutover.
-
-If multiple instances are adopted, inventory all instances and shared host resources before maintenance. Check path, port, runner, service and privilege collisions. Drain every consumer of a shared lock or resource before changing it, and verify unaffected instances after cutover and rollback. Preserve host-wide locks for operations that cannot safely overlap.
-
+Implement and validate the [host configuration design](active-e2-naming-plan.md#host-configuration-and-instance-decision) before changing installed paths. This cutover supports one installed pipeline per OS. Use fixtures or a controlled serial canary for temporary checks, and a disposable ARM64 environment for independent installation acceptance. Preserve host-wide locks and shared-cache coordination.
 ## Operator inputs and prerequisites
 
 - Record the authorized host and device identity, exact old and new revisions, release maintenance window, build user/group, runner registration, absolute stage/cache/data roots and filesystem/device identity from the root-owned host config. Follow [host setup](host-setup.md) for privilege boundaries and [portable builder](portable-builder.md) for settings. Capture settings and metadata without logging credential material.
@@ -59,7 +56,7 @@ through the authorized GitHub control plane and records their results.
 ## Task 3 — Validate and reopen
 
 - [ ] As the configured build account, run `sudo -n /usr/local/sbin/pib-build-control check` and `bash scripts/check-build-host.sh` from the exact deployed checkout. Verify sudo policy lookup, new tmpfiles and lock identity, installed helper comparison and matching trusted recipe. Review `systemctl status pib-image-http.service --no-pager --full` and the journal if a check fails.
-- [ ] Verify the configured paths are writable by the intended accounts and backed by the expected mounted filesystems. Check that missing mounts are rejected in fixtures. If multi-instance support was adopted, verify each instance's health, publication and cleanup independently and check shared-resource serialization.
+- [ ] Verify the configured paths are writable by the intended accounts and backed by the expected mounted filesystems. Check that missing mounts are rejected in fixtures. Verify the installed service's health, publication and cleanup with the configured paths.
 - [ ] Verify `/healthz` locally and through the configured LAN origin. Fetch the recorded live feed and icon, and check the recorded artifact using the ordinary authorized publication read path. Compare published URLs and byte size with the pre-cutover checks. Confirm the new service reads the migrated index and uses the new global mutex for publication writes.
 - [ ] Re-enable runner connectivity for the one canary using the new revision. Prepare new inputs, verify selected trusted snapshot, build one reviewed variant, observe the new transient service and status, and verify manifest, candidate and checksums. Use a disposable/authorized target. Avoid public release tagging or publication unless specifically authorized. Keep broad admission closed until the canary is terminal and all checks pass.
 - [ ] Reopen regular requests. Record the exact revision, runner label, lock device/inode, health and feed checks, new run ID, terminal state and any remaining hardware acceptance work. Keep the rollback set until the authorized release owner closes the window. Historic markers and files follow existing retention.
