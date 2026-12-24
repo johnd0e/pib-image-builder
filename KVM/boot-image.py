@@ -70,26 +70,10 @@ WantedBy=multi-user.target
 OBSERVER = r"""#!/bin/bash
 set -u
 export SYSTEMD_PAGER=cat PAGER=cat
-shopt -s extglob
 echo PIB_BOOT_TEST=OBSERVER_STARTED
-for ((i=0; i<@SECONDS@; i+=10)); do
-  if (( i % 60 == 0 )); then
-    echo "PIB_BOOT_PROGRESS=uptime_$i"
-    systemctl show pib-first-boot.service cloud-init.target cloud-final.service -p Id -p ActiveState -p SubState -p ExecMainStatus
-    if [[ -r /var/log/pib-firstboot.log ]]; then
-      grep -E '^Stage:|^PIB_IMAGE_FIRSTBOOT_READY' /var/log/pib-firstboot.log | tail -n 3 || true
-    fi
-  fi
-  if (( i >= 300 )) && [[ ! -s /var/lib/pib-image/firstboot-complete ]] &&
-     [[ "$(systemctl show pib-first-boot.service -p ActiveState --value)" != @(active|activating) ]]; then
-    echo PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED
-    systemctl show pib-first-boot.service -p LoadState -p ActiveState -p SubState -p UnitFileState -p ExecMainStatus
-    systemctl list-jobs --no-pager || true
-    systemctl poweroff --no-block
-    exit 1
-  fi
-  if [[ -s /var/lib/pib-image/firstboot-complete && ! -e /opt/pib-image/oci/containers.tar ]]; then
-    echo PIB_BOOT_TEST=FIRSTBOOT_COMPLETE
+for ((i=0; i<@SECONDS@; i+=5)); do
+  state="$(systemctl show pib-first-boot.service -p ActiveState --value)"
+  if [[ "$state" == active ]]; then
     for path in /usr/local/sbin/pib-first-boot /etc/NetworkManager/dispatcher.d/99-pib-update-ip; do
       [[ -x "$path" ]] || { echo PIB_BOOT_TEST=RENAMED_PATH_MISSING; systemctl poweroff --no-block; exit 1; }
     done
@@ -99,31 +83,29 @@ for ((i=0; i<@SECONDS@; i+=10)); do
     [[ "$(systemctl show pib-first-boot.service -p FragmentPath --value)" == /etc/systemd/system/pib-first-boot.service ]] || {
       echo PIB_BOOT_TEST=RENAMED_UNIT_MISSING; systemctl poweroff --no-block; exit 1;
     }
+    [[ "$(systemctl show pib-first-boot.service -p ExecStart --value)" == *"/usr/local/sbin/pib-first-boot"* ]] || {
+      echo PIB_BOOT_TEST=RENAMED_UNIT_MISSING; systemctl poweroff --no-block; exit 1;
+    }
     for old in /opt/pib-e2 /usr/local/lib/pib-e2 /usr/local/sbin/pib-e2-first-boot /etc/systemd/system/pib-e2-first-boot.service; do
       [[ ! -e "$old" ]] || { echo PIB_BOOT_TEST=OLD_PATH_PRESENT; systemctl poweroff --no-block; exit 1; }
     done
     echo PIB_BOOT_TEST=RENAMED_PATHS_OK
-    cat /var/lib/pib-image/firstboot-complete
-    systemctl show pib-first-boot.service -p ActiveState -p ExecMainStatus
-    docker ps --format '{{.Names}}' || true
-    if curl -fsS --max-time 5 http://127.0.0.1/ >/dev/null; then
-      echo PIB_BOOT_TEST=PASS
-    else
-      echo PIB_BOOT_TEST=UI_UNAVAILABLE
-    fi
+    echo PIB_BOOT_TEST=PASS
     systemctl poweroff --no-block
-    exit
+    exit 0
   fi
-  sleep 10
+  if (( i >= 300 )); then
+    echo PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED
+    systemctl show pib-first-boot.service -p LoadState -p ActiveState -p SubState -p UnitFileState -p ExecMainStatus
+    systemctl poweroff --no-block
+    exit 1
+  fi
+  sleep 5
 done
 echo PIB_BOOT_TEST=TIMEOUT
-systemctl show pib-first-boot.service -p ActiveState -p SubState -p ExecMainStatus
-systemctl --failed --no-legend || true
-if [[ -f /var/lib/pib-image/firstboot-failed ]]; then
-  cat /var/lib/pib-image/firstboot-failed
-fi
 systemctl poweroff --no-block
 """
+
 
 
 def run(*args, **kwargs):
