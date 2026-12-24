@@ -47,10 +47,14 @@ class HostPaths(unittest.TestCase):
             host.bind_host_paths(source, "unknown-helper", config)
 
     def test_http_port_uses_service_environment(self):
-        with patch.object(host, "command", return_value='PIB_IMAGE_HTTP_PORT=9123 OTHER=value'):
+        def service_command(port, files="", unset=""):
+            return lambda *args: {"EnvironmentFiles": files, "UnsetEnvironment": unset,
+                                  "Environment": "PIB_IMAGE_HTTP_PORT=" + port}[args[-2]]
+        with patch.object(host, "command", side_effect=service_command("9123")):
             self.assertEqual(host.http_port(), 9123)
-        with patch.object(host, "command", return_value='PIB_IMAGE_HTTP_PORT=70000'):
-            with self.assertRaises(ValueError):
+        for settings in (service_command("70000"), service_command("9123", files="/etc/secret"),
+                         service_command("9123", unset="PIB_IMAGE_HTTP_PORT")):
+            with patch.object(host, "command", side_effect=settings), self.assertRaises(ValueError):
                 host.http_port()
 
     def test_storage_checks_configured_http_device_and_access(self):

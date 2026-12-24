@@ -89,8 +89,13 @@ class ExportTests(unittest.TestCase):
         previous = imager.STATE_FILE
         try:
             with patch.dict(os.environ):
-                exporter["configure_host_paths"]({"home": str(self.root / "home"), "stage_root": str(self.root / "stage"),
-                                                   "data_root": str(self.root / "data"), "http_state_root": str(self.root / "custom-publications")})
+                from types import SimpleNamespace
+                with patch("grp.getgrnam", return_value=SimpleNamespace(gr_gid=1234)):
+                    exporter["configure_host_paths"]({"group": "builders", "home": str(self.root / "home"),
+                                                       "stage_root": str(self.root / "stage"),
+                                                       "data_root": str(self.root / "data"),
+                                                       "http_state_root": str(self.root / "custom-publications")})
+                self.assertEqual(imager.LOCK_GID, 1234)
                 self.assertEqual(os.environ["PIB_IMAGE_LOGS_ROOT"], str(self.root / "data/logs"))
                 self.assertEqual(imager.STATE_FILE, self.root / "custom-publications/publications.json")
         finally:
@@ -178,6 +183,20 @@ class ExportTests(unittest.TestCase):
         restored = json.loads(imager.STATE_FILE.read_text())
         self.assertEqual(restored["current_run_id"], RUN)
         self.assertNotIn("current_catalog", restored)
+
+    def test_publish_uses_nondefault_http_port(self):
+        imager.STATE_FILE.write_text(json.dumps({"schema_version": 1, "releases": {}}))
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.headers = {"Content-Length": str(len(b"test image")), "X-PIB-Catalog-Format": "2"}
+        with patch.object(imager, "PORT", 9123), \
+             patch.object(imager.urllib.request, "urlopen", return_value=response) as probe, \
+             patch.object(imager, "private_lan_ip", return_value="192.168.1.1"):
+            imager.publish(RUN, "pib5edu")
+        probe.assert_called_once_with("http://192.168.1.1:9123/healthz", timeout=3)
+        state = json.loads(imager.STATE_FILE.read_text())
+        self.assertIn(":9123/", state["releases"][RUN]["os_list"]["os_list"][0]["url"])
 
     def test_combined_failure_leaves_index_unchanged(self):
         second = self.add_pib4_run()

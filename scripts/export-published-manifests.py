@@ -102,6 +102,8 @@ def configure_host_paths(config):
     os.environ["PIB_IMAGE_LOGS_ROOT"] = str(Path(config["data_root"]) / "logs")
     os.environ["PIB_IMAGE_CANDIDATE_ROOT"] = str(Path(config["data_root"]) / "candidate")
     imager.STATE_FILE = Path(config["http_state_root"]) / "publications.json"
+    import grp
+    imager.LOCK_GID = grp.getgrnam(config["group"]).gr_gid
 
 
 def main():

@@ -244,6 +244,12 @@ def validate(config):
 
 
 def http_port():
+    # EnvironmentFile overrides Environment and may contain unrelated secrets.
+    # Require the port to be set explicitly in the unit or a reviewed drop-in.
+    files = command("systemctl", "show", "pib-image-http.service", "-p", "EnvironmentFiles", "--value")
+    unset = command("systemctl", "show", "pib-image-http.service", "-p", "UnsetEnvironment", "--value")
+    if files or any(item.split("=", 1)[0] == "PIB_IMAGE_HTTP_PORT" for item in shlex.split(unset)):
+        raise ValueError("HTTP unit must use Environment= for its port and no EnvironmentFile")
     environment = command("systemctl", "show", "pib-image-http.service", "-p", "Environment", "--value")
     values = dict(item.split("=", 1) for item in shlex.split(environment) if "=" in item)
     port = int(values.get("PIB_IMAGE_HTTP_PORT", "8765"))

@@ -131,17 +131,20 @@ if [[ "$lock_only" != true ]]; then
   changed=false
   install_checked_file "$sudoers_source" /etc/sudoers.d/pib-build-control 0440
   visudo -c -f /etc/sudoers.d/pib-build-control
+  unit_was_present=false
+  [[ ! -e /etc/systemd/system/pib-image-http.service ]] || unit_was_present=true
   install_checked_file "$unit_source" /etc/systemd/system/pib-image-http.service 0644
+  # A newly installed builder service must survive reboot.
+  if [[ "$unit_was_present" == false ]]; then
+    systemctl daemon-reload
+    systemctl enable pib-image-http.service
+  fi
   # Always reload and restart on refresh, including retries after a failed restart.
   systemctl daemon-reload
   systemctl restart pib-image-http.service
-  http_port="$(systemctl show pib-image-http.service -p Environment --value | python3 -c '
-import shlex, sys
-env = dict(item.split("=", 1) for item in shlex.split(sys.stdin.read()) if "=" in item)
-port = int(env.get("PIB_IMAGE_HTTP_PORT", "8765"))
-if not 1 <= port <= 65535: raise SystemExit("invalid HTTP port")
-print(port)
-')"
+  http_port="$(/usr/local/libexec/pib-host-settings http-port)"
+  [[ "$(systemctl is-enabled pib-image-http.service)" == enabled ]] \
+    || die 'HTTP service is disabled; restore its intended enablement during cutover'
   ready=false
   for attempt in {1..20}; do
     if headers="$(curl --fail --silent --connect-timeout 1 --max-time 2 --dump-header - --output /dev/null "http://127.0.0.1:$http_port/healthz" 2>/dev/null)" \

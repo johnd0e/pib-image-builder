@@ -25,11 +25,13 @@ VARIANTS = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
 PORT = int(os.environ.get("PIB_IMAGE_HTTP_PORT", "8765"))
 STATE_FILE = Path(os.environ.get("PIB_IMAGE_HTTP_PUBLICATIONS", "/home/pib/.local/state/pib-image-http/publications.json"))
 HTTP_STORAGE = None
+LOCK_GID = None
+LOCK_UID = 0
 
 
 def configure_host_storage():
     """Load the installed, validated host settings when running on a builder."""
-    global HTTP_STORAGE, PORT
+    global HTTP_STORAGE, PORT, LOCK_GID
     helper = Path("/usr/local/libexec/pib-host-settings")
     if not helper.is_file() and not os.environ.get("PIB_IMAGE_HTTP_REQUIRE_HOST_CONFIG"):
         return
@@ -39,8 +41,12 @@ def configure_host_storage():
     if STATE_FILE != expected:
         fail("publication path differs from the installed host settings")
     HTTP_STORAGE = (expected.parent, config["http_device"])
-    if "PIB_IMAGE_HTTP_PORT" not in os.environ:
-        PORT = int(subprocess.check_output([str(helper), "http-port"], text=True).strip())
+    import grp
+    LOCK_GID = grp.getgrnam(config["group"]).gr_gid
+    service_port = int(subprocess.check_output([str(helper), "http-port"], text=True).strip())
+    if "PIB_IMAGE_HTTP_PORT" in os.environ and PORT != service_port:
+        fail("HTTP port differs from the service configuration")
+    PORT = service_port
     if not 1 <= PORT <= 65535:
         fail("invalid HTTP port")
 
@@ -252,14 +258,30 @@ def same_candidate_identity(existing: dict, candidate: dict) -> bool:
 @contextlib.contextmanager
 def publication_lock():
     guard_http_storage()
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(BUILD_LOCK_FILE, flags, 0o660)
+    if LOCK_GID is None:
+        fail("build/publication lock group is not configured")
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            fail("E2 build/publication lock is not a regular file")
+        descriptor = os.open(BUILD_LOCK_FILE, flags)
+    except OSError as error:
+        fail(f"cannot open existing build/publication lock: {error}")
+    def verify_lock():
+        opened = os.fstat(descriptor)
+        try:
+            current = os.stat(BUILD_LOCK_FILE, follow_symlinks=False)
+        except OSError as error:
+            fail(f"build/publication lock disappeared: {error}")
+        if (not stat.S_ISREG(opened.st_mode) or not stat.S_ISREG(current.st_mode)
+                or opened.st_uid != LOCK_UID or opened.st_gid != LOCK_GID
+                or stat.S_IMODE(opened.st_mode) != 0o660
+                or (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)):
+            fail("build/publication lock ownership, mode or inode is unsafe")
+    try:
+        verify_lock()
         import fcntl
 
         fcntl.flock(descriptor, fcntl.LOCK_EX)
+        verify_lock()
         guard_http_storage()
         yield
     finally:

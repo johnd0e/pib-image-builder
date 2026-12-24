@@ -28,7 +28,7 @@ bash scripts/check-build-host.sh
 - The guarded `check` verifies installed host readiness. It checks the
   configured root and PARTUUID, storage guards, build data capacity, cgroup v2,
   `unshare`, pinned tools, Docker, the loop control device, the constrained
-  sudoers policy, the persistent build lock and the Imager service. The
+  sudoers policy, the persistent build lock and the enabled, active Imager service. The
   Docker OCI probe loads and removes a uniquely named small image. On the
   tested Docker Engine, the containerd image store accepted it and classic
   overlay2 rejected it. Require `RUNNER_CHECK=PASS`. Use the wrapper so checks

@@ -64,6 +64,7 @@ jobs:
           python3 tests/test-current-recipe-names.py
           python3 tests/test-host-path-contract.py
           python3 tests/test-host-entrypoints.py
+          python3 tests/test-http-lock.py
           python3 KVM/test-kvm-build.py
           python3 tests/test-export-published-manifests.py
           python3 tests/test-cleanup-obsolete-builds.py
