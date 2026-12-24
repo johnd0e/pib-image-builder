@@ -76,6 +76,20 @@ for firmware in /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/AAVMF/AAVMF_VARS.fd; d
   [[ ! -r "$firmware" ]] || printf 'BOOT_FIRMWARE=%s\n' "$firmware"
 done
 
+echo '== virtual boot kit prerequisites =='
+for tool in apt-cache apt-get dpkg-deb depmod modprobe mkfs.ext4 cpio gzip; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    printf 'BOOT_KIT_TOOL=%s path=%s\n' "$tool" "$(command -v "$tool")"
+  else
+    printf 'BOOT_KIT_TOOL=%s status=missing\n' "$tool"
+  fi
+done
+apt-cache policy linux-image-arm64 linux-image-cloud-arm64 busybox-static 2>/dev/null || true
+candidate="$(python3 "$repo_root/scripts/host-settings.py" get data_root)/candidate"
+if [[ -d "$candidate" ]]; then
+  find "$candidate" -maxdepth 2 -type f -name '*.img.zst' -printf 'BOOT_IMAGE=%p bytes=%s\n' | sort | tail -n 10
+fi
+
 echo '== filesystem capacity =='
 df -B1 --output=avail,size,target /
 
