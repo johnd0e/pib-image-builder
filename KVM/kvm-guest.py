@@ -143,7 +143,7 @@ def run():
         subprocess.run(["install", "-o", "root", "-g", "pib", "-m", "0660", "/dev/null",
                         "/run/lock/pib-build-e2-image.lock"], check=True)
         subprocess.run(["systemctl", "start", "docker"], check=True)
-        command = ["runuser", "-u", "pib", "--", "/bin/bash", str(STAGE / "recipe/pib-e2-prepare-inputs"),
+        command = ["runuser", "-u", "pib", "--", "/bin/bash", str(STAGE / "recipe/pib-prepare-inputs"),
                    "--worker", "--version", version, "--variant", variant]
         if request.get("direct"):
             command.append("--direct-llm")
@@ -174,7 +174,10 @@ def run():
     key.chmod(0o600)
     Path("/run/lock/pib-build-e2-image.lock").touch()
     recipe = STAGE / "runs" / run_id / "recipe"
-    worker = (recipe / "pib-build-e2-locked-variants").read_text()
+    workers = [recipe / name for name in ("pib-build-e2-locked-variants", "pib-build-locked-variants")
+               if (recipe / name).is_file() and not (recipe / name).is_symlink()]
+    require(len(workers) == 1, "frozen recipe must contain exactly one known build worker")
+    worker = workers[0].read_text()
     preflight = (recipe / "pib-e2-image-preflight").read_text()
     require("PIB_E2_EXPECTED_ROOT_DEVICE" in preflight or
             f"== {profile['root_device']} ]]" in preflight,

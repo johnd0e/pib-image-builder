@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as temporary:
             else:
                 raise AssertionError("accepted " + user)
         host.render_tree("/source/recipe", root / "rendered", custom)
-        payload = (root / "rendered/pib-e2-prepare-payload").read_text()
+        payload = (root / "rendered/pib-prepare-payload").read_text()
         assert '[[ "$root_source" == /dev/sda2 ]]' in payload
         assert "^/dev/nvme[" not in payload
         assert "/home/pib/.ssh/authorized_keys" in (root / "rendered/pib-e2-configure-base").read_text()

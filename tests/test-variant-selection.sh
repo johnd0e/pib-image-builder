@@ -2,7 +2,7 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../recipe" && pwd)"
-selector="$script_dir/pib-e2-select-variants"
+selector="$script_dir/pib-select-variants"
 expected_all=$'pib4advanced\npib4edu\npib5advanced\npib5edu\npib5museum'
 select_variants() { bash "$selector" "$@"; }
 

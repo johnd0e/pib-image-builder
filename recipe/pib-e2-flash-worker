@@ -7,7 +7,7 @@ if [[ "$#" -ne 1 ]]; then
 fi
 
 root='/var/lib/pib-image-build/e2'
-variant="$(bash /home/pib/e2-stage/recipe/pib-e2-select-variants --variant "$1")"
+variant="$(bash /home/pib/e2-stage/recipe/pib-select-variants --variant "$1")"
 image="$root/candidate/pib-e2-v0.7.19-${variant}-r2.img"
 target=/dev/mmcblk0
 expected_cid=035344534b3634478634e3235101a700

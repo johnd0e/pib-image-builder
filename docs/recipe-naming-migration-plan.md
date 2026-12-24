@@ -7,7 +7,7 @@ service names, paths, lock files, runner labels, environment variables, log
 markers and image names unchanged. Preserve all existing prepared runs and
 root-owned snapshots byte for byte.
 
-## Proposed names
+## Names
 
 Start with the active build-time files below. The destination replaces
 `pib-e2-` with `pib-`, `pib-build-e2-` with `pib-build-`, and
@@ -60,3 +60,11 @@ because they distinguish behavior.
 
 Keep old support until no retained prepared run needs it and the rollback
 window has closed. Remove it only after checking the retained run inventory.
+
+## Deployment status
+
+The source supports both complete naming schemes for frozen runs. Refresh the
+root-owned host helpers and trusted snapshot from the updated checkout before
+preparing or starting new runs. Host preflight checks the trusted snapshot and
+installed helper versions. This source change does not update a running host.
+Retain old snapshots while any prepared run references them.

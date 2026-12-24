@@ -5,7 +5,7 @@ stage='/home/pib/e2-stage/recipe'
 runs='/home/pib/e2-stage/runs'
 die() { echo "E2 input finalization refused: $*" >&2; exit 1; }
 [[ "$EUID" -ne 0 ]] || die 'run as pib, not root'
-[[ "$#" -eq 1 ]] || { echo 'Usage: pib-e2-finalize-inputs BUILD_LOCK.json' >&2; exit 2; }
+[[ "$#" -eq 1 ]] || { echo 'Usage: pib-finalize-inputs BUILD_LOCK.json' >&2; exit 2; }
 lock_file="$(realpath -e -- "$1")" || die 'build lock is missing'
 case "$lock_file" in "$runs"/*/build-lock.json) ;; *) die 'build lock must be under the E2 runs directory' ;; esac
 run_dir="$(dirname -- "$lock_file")"
@@ -35,23 +35,23 @@ if [[ -n "$cleanup_candidate_run_ids_csv" ]]; then
 fi
 files=(
   pib-e2-lock-budget
-  pib-e2-resolve-version
-  pib-e2-acquire-containers
+  pib-resolve-version
+  pib-acquire-containers
   pib-e2-fetch-ghcr-image.py
   pib_download_cache.py
   pib-e2-public-keys.py
-  pib-e2-acquire-assets
-  pib-e2-acquire-base-os
-  pib-e2-acquire-ollama
-  pib-e2-prepare-payload
-  pib-e2-prepare-inputs
-  pib-e2-finalize-inputs
+  pib-acquire-assets
+  pib-acquire-base-os
+  pib-acquire-ollama
+  pib-prepare-payload
+  pib-prepare-inputs
+  pib-finalize-inputs
   pib-e2-validate-build-lock
-  pib-e2-select-variants
-  pib-e2-render-locked-pifile
-  pib-e2-set-image-variant
-  pib-build-e2-locked-variants
-  pib-blockly-e2-locked.Pifile
+  pib-select-variants
+  pib-render-locked-pifile
+  pib-set-image-variant
+  pib-build-locked-variants
+  pib-locked.Pifile
   pib-e2-image-preflight
   pib-e2-apt-diagnostics
   pib-e2-os-packages

@@ -4,7 +4,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 awk "/^current_stage='provision_robot_model_from_selected_backend_release'/{copy=1} /^current_stage='write_asset_manifest'/{copy=0} copy{print}" \
-  "$root/recipe/pib-e2-acquire-assets" >"$tmp/provision.sh"
+  "$root/recipe/pib-acquire-assets" >"$tmp/provision.sh"
 [[ -s "$tmp/provision.sh" ]]
 die() { echo "$*" >&2; exit 1; }
 run_dir="$tmp/run"

@@ -44,7 +44,7 @@ lock records the exact commits and assets used for that image.
   models through the pinned installer, including its robot-model bundle alias.
   Both voice model payloads are required for an image even though the live
   installer can continue after a Whisper provisioning failure.
-  [Asset acquisition](../recipe/pib-e2-acquire-assets),
+  [Asset acquisition](../recipe/pib-acquire-assets),
   [recipe maintenance](maintaining-image-recipe.md).
 - **System settings and network.** Use the pinned helpers for persistent
   settings, full KMS and ROS setup. Apply APT retries and timeouts in the build

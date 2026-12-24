@@ -29,14 +29,14 @@ reject() {
 }
 for version in v1.2.3-rc1 v1.2.3.dev v1.2.3-extra; do
   reject 'supply an explicit release version' "$root/scripts/prepare-run.sh" prepare --version "$version"
-  reject 'version must be an explicit release tag' "$root/recipe/pib-e2-resolve-version" --version "$version"
+  reject 'version must be an explicit release tag' "$root/recipe/pib-resolve-version" --version "$version"
   run="20261211T120000Z-$version-123"
   for operation in resume fork build; do
     reject 'malformed RUN_ID' "$root/scripts/prepare-run.sh" "$operation" "$run"
   done
 done
 # A stable version passes validation and reaches the guarded host check.
-if output="$(bash "$root/recipe/pib-e2-resolve-version" --version v1.2.3 2>&1)"; then
+if output="$(bash "$root/recipe/pib-resolve-version" --version v1.2.3 2>&1)"; then
   echo 'Expected the stubbed host check to fail.' >&2
   exit 1
 fi

@@ -87,7 +87,7 @@ if [[ -n "$run_id" ]]; then
   version="${version%-*}"
   echo "== matching build processes: $run_id =="
   ps -eo pid,ppid,stat,etime,pcpu,pmem,comm,args --sort=-pcpu \
-    | awk -v run_id="$run_id" 'NR == 1 { print; next } (index($0, run_id) || $0 ~ /pib-build-e2-locked-variants|pimod|apt-get|dpkg|qemu|pib-e2-first-boot/) && shown++ < 40 { print }'
+    | awk -v run_id="$run_id" 'NR == 1 { print; next } (index($0, run_id) || $0 ~ /pib-build-(e2-)?locked-variants|pimod|apt-get|dpkg|qemu|pib-e2-first-boot/) && shown++ < 40 { print }'
   raw="$data_root/work/$run_id/$version-common.raw.img"
   if [[ -f "$raw" && ! -L "$raw" ]]; then
     echo '== active raw image allocation =='

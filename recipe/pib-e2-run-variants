@@ -2,7 +2,7 @@
 set -euo pipefail
 
 stage='/home/pib/e2-stage'
-selector="$stage/recipe/pib-e2-select-variants"
+selector="$stage/recipe/pib-select-variants"
 worker="$stage/recipe/pib-build-e2-variants"
 
 case "$#" in

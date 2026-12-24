@@ -1,7 +1,7 @@
 #!/bin/bash
 set -Eeuo pipefail
 
-usage() { echo 'Usage: pib-e2-set-image-variant IMAGE VARIANT' >&2; }
+usage() { echo 'Usage: pib-set-image-variant IMAGE VARIANT' >&2; }
 die() { echo "E2 image variant update refused: $*" >&2; exit 1; }
 [[ "$EUID" -eq 0 ]] || die 'Run as root.'
 [[ "$#" -eq 2 ]] || { usage; exit 2; }

@@ -14,7 +14,7 @@ else
   [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
 fi
 if [[ "$2" != all ]]; then
-  bash "$(dirname -- "$0")/pib-e2-select-variants" --variant "$2" >/dev/null
+  bash "$(dirname -- "$0")/pib-select-variants" --variant "$2" >/dev/null
 fi
 [[ "$(id -un)" == pib && "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]]
 run_root="${PIB_E2_RUNS_ROOT:-/home/pib/e2-stage/runs}"

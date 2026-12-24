@@ -3,7 +3,7 @@ set -Eeuo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-script="$root/recipe/pib-e2-acquire-ollama"
+script="$root/recipe/pib-acquire-ollama"
 awk "/^current_stage='resolve_ollama_policy'/ { copy=1 } copy { print }" "$script" >"$tmp/discovery.sh"
 [[ -s "$tmp/discovery.sh" ]]
 mkdir -p "$tmp/backend/setup/ollama" "$tmp/run"

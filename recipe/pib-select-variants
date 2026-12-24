@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-usage() { echo 'Usage: pib-e2-select-variants [--variant NAME[,NAME...] | --all]' >&2; }
+usage() { echo 'Usage: pib-select-variants [--variant NAME[,NAME...] | --all]' >&2; }
 all=(pib4advanced pib4edu pib5advanced pib5edu pib5museum)
 case "$#" in
   0) printf '%s\n' pib4edu pib5edu; exit 0 ;;

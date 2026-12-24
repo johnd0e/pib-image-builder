@@ -9,7 +9,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 recipe = root / "recipe"
-finalizer = (recipe / "pib-e2-finalize-inputs").read_text(encoding="utf-8")
+finalizer = (recipe / "pib-finalize-inputs").read_text(encoding="utf-8")
 apps = (recipe / "pib-e2-build-apps").read_text(encoding="utf-8")
 runner_check = (recipe / "pib-e2-check-runner").read_text(encoding="utf-8")
 host_preflight = (root / "scripts" / "check-build-host.sh").read_text(encoding="utf-8")
@@ -23,7 +23,7 @@ missing = sorted(name for name in names if not (recipe / name).is_file())
 if missing:
     raise SystemExit("finalizer references missing checked-in recipe files: " + ", ".join(missing))
 
-template = (recipe / "pib-blockly-e2-locked.Pifile").read_text(encoding="utf-8")
+template = (recipe / "pib-locked.Pifile").read_text(encoding="utf-8")
 root_mode = template.find("RUN chmod 0755 /")
 first_apt = template.find("bootstrap-update apt-get update")
 if root_mode < 0 or first_apt < 0 or root_mode > first_apt:

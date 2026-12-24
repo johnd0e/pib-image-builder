@@ -12,13 +12,13 @@ touch "$fixture/stage/.recipe-stage.lock" "$fixture/build.lock"
 # Redirect only the copied worker's host paths. No production files or locks are used.
 sed -e "s|/home/pib/e2-stage|$fixture/stage|g" \
     -e "s|/run/lock/pib-build-e2-image.lock|$fixture/build.lock|g" \
-    "$repo_root/recipe/pib-e2-prepare-inputs" >"$fixture/worker"
-for helper in pib-e2-resolve-version pib-e2-acquire-containers pib-e2-acquire-assets \
-  pib-e2-acquire-base-os pib-e2-acquire-ollama pib-e2-prepare-payload \
-  pib-e2-finalize-inputs pib-e2-validate-build-lock; do
+    "$repo_root/recipe/pib-prepare-inputs" >"$fixture/worker"
+for helper in pib-resolve-version pib-acquire-containers pib-acquire-assets \
+  pib-acquire-base-os pib-acquire-ollama pib-prepare-payload \
+  pib-finalize-inputs pib-e2-validate-build-lock; do
   printf '%s\n' '# fixture' >"$fixture/stage/recipe/$helper"
 done
-printf '%s\n' '#!/usr/bin/env bash' 'echo FIXTURE_RESOLVER_REACHED' 'exit 42' >"$fixture/stage/recipe/pib-e2-resolve-version"
+printf '%s\n' '#!/usr/bin/env bash' 'echo FIXTURE_RESOLVER_REACHED' 'exit 42' >"$fixture/stage/recipe/pib-resolve-version"
 printf '%s\n' '#!/usr/bin/env bash' 'echo /dev/nvme0n1p2' >"$fixture/bin/findmnt"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$fixture/bin/tmux"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$fixture/bin/flock"

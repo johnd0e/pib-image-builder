@@ -37,7 +37,7 @@ image=''
 
 [[ "$EUID" -eq 0 ]] || { echo 'Run this helper through sudo.' >&2; exit 10; }
 [[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || { echo 'Refusing: running root is not the NVMe build host.' >&2; exit 11; }
-variant="$(bash "$stage/pib-e2-select-variants" --variant "$variant")"
+variant="$(bash "$stage/pib-select-variants" --variant "$variant")"
 [[ -d "$run_logs" && -d "$candidate_dir" ]] || { echo "Refusing: selected run does not exist: $run_id" >&2; exit 12; }
 [[ -s "$worker" ]] || { echo 'Refusing: versioned flash worker is missing.' >&2; exit 13; }
 flash_scope='full_matrix'

@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 usage() {
-  echo 'Usage: pib-e2-acquire-containers /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2
+  echo 'Usage: pib-acquire-containers /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2
 }
 die() { echo "E2 container acquisition refused: $*" >&2; exit 1; }
 

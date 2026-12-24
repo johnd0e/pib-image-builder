@@ -13,7 +13,7 @@ grep -Fq 'Type=Link' "$preflight"
 grep -Fq 'URL=pib-cerebra://open' "$preflight"
 grep -Fqx 'Exec=/usr/local/bin/pib-e2-open-hardware-ids' "$finalize"
 grep -Fq 'pib-cerebra://hardware-ids) url=http://127.0.0.1/system/hardware-ids' "$finalize"
-grep -Fq 'INSTALL 755 @@RECIPE_DIR@@/pib-e2-open-hardware-ids' recipe/pib-blockly-e2-locked.Pifile
+grep -Fq 'INSTALL 755 @@RECIPE_DIR@@/pib-e2-open-hardware-ids' recipe/pib-locked.Pifile
 shortcut_tmp=$(mktemp -d)
 trap 'rm -rf -- "$shortcut_tmp"' EXIT
 sed -n "/^cat >\/home\/pib\/Desktop\/Cerebra.desktop <<'DESKTOP'/,/^DESKTOP$/p" "$finalize" |

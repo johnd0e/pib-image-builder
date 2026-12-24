@@ -59,7 +59,7 @@ case "$event" in
 esac
 
 if [[ "$variant" != all ]]; then
-  bash "$script_dir/../recipe/pib-e2-select-variants" --variant "$variant" >/dev/null
+  bash "$script_dir/../recipe/pib-select-variants" --variant "$variant" >/dev/null
 fi
 
 printf 'run_id=%s\nversion=%s\nvariant=%s\nprepare=%s\nrelease=%s\nfork_from_run_id=%s\n' \

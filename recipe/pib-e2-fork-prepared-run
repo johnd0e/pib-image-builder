@@ -145,12 +145,12 @@ temporary.replace(destination)
 Path(destination.parent, 'fork-source.txt').write_text(source_run_id+'\n', encoding='ascii')
 PY
 sha256sum "$new_run_dir/build-lock.json" >"$new_run_dir/build-lock.json.sha256"
-for helper in pib-e2-finalize-inputs pib-e2-validate-build-lock; do
+for helper in pib-finalize-inputs pib-e2-validate-build-lock; do
   [[ -s "$stage/$helper" ]] || die "staged helper is missing: $helper"
 done
 
 current_step='freeze_new_recipe_and_validate'
-bash "$stage/pib-e2-finalize-inputs" "$new_run_dir/build-lock.json"
+bash "$stage/pib-finalize-inputs" "$new_run_dir/build-lock.json"
 printf 'result=PASS\nsource_run_id=%s\nrun_id=%s\nversion=%s\nvariants=%s\nstate=prepared\nupdated_at=%s\n' \
   "$source_run_id" "$new_run_id" "$version" "$variants" "$(date -Is)" \
   >"$new_run_dir/logs/fork-prepared.status"

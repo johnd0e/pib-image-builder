@@ -37,7 +37,7 @@ first_failed_stage=''
 first_failed_exit=0
 
 [[ "$EUID" -eq 0 ]] || { echo 'Flash worker requires root.' >&2; exit 10; }
-variant="$(bash "$stage/pib-e2-select-variants" --variant "$variant")"
+variant="$(bash "$stage/pib-select-variants" --variant "$variant")"
 [[ -d "$run_logs" && -d "$candidate_dir" ]] || { echo 'Selected build run is missing.' >&2; exit 11; }
 shopt -s nullglob
 manifest_matches=("$candidate_dir/"*"-$variant.img.zst.manifest.json")

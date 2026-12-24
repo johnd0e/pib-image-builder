@@ -2,14 +2,14 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-finalizer="$repo_root/recipe/pib-e2-finalize-inputs"
+finalizer="$repo_root/recipe/pib-finalize-inputs"
 validator="$repo_root/recipe/pib-e2-validate-build-lock"
-worker="$repo_root/recipe/pib-build-e2-locked-variants"
+worker="$repo_root/recipe/pib-build-locked-variants"
 workflow="$repo_root/.github/workflows/pib-image-builder.yml"
 host_preflight="$repo_root/scripts/check-build-host.sh"
 wrapper="$repo_root/recipe/pib-e2-ci-runner-privileged"
 prepare="$repo_root/scripts/prepare-run.sh"
-prepare_worker="$repo_root/recipe/pib-e2-prepare-inputs"
+prepare_worker="$repo_root/recipe/pib-prepare-inputs"
 dispatch="$repo_root/scripts/dispatch-build.sh"
 
 grep -Fq "stage_root='/home/pib/e2-stage'" "$prepare_worker"

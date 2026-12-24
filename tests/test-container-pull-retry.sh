@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-function_text="$(sed -n '/^pull_image_with_retry() {/,/^}/p' "$root/recipe/pib-e2-acquire-containers")"
+function_text="$(sed -n '/^pull_image_with_retry() {/,/^}/p' "$root/recipe/pib-acquire-containers")"
 [[ -n "$function_text" ]]
 source /dev/stdin <<< "$function_text"
 calls=0

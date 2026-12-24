@@ -94,18 +94,48 @@ if target.get("package_install_or_upgrade") is not False or target.get("docker_p
 recipe_path = input_file("recipe", "files_manifest_path", "files_manifest_sha256")
 recipe_manifest = json.loads(recipe_path.read_text(encoding="utf-8"))
 required_recipe = {
-    "pib-e2-resolve-version", "pib-e2-acquire-containers", "pib-e2-acquire-assets",
-    "pib-e2-acquire-base-os", "pib-e2-acquire-ollama", "pib-e2-prepare-payload",
-    "pib-e2-prepare-inputs", "pib-e2-finalize-inputs",
-    "pib-e2-validate-build-lock", "pib-e2-render-locked-pifile", "pib-e2-set-image-variant",
-    "pib-e2-select-variants",
-    "pib-build-e2-locked-variants", "pib-blockly-e2-locked.Pifile", "pib-e2-image-preflight",
+    "pib-resolve-version", "pib-acquire-containers", "pib-acquire-assets",
+    "pib-acquire-base-os", "pib-acquire-ollama", "pib-prepare-payload",
+    "pib-prepare-inputs", "pib-finalize-inputs",
+    "pib-e2-validate-build-lock", "pib-render-locked-pifile", "pib-set-image-variant",
+    "pib-select-variants",
+    "pib-build-locked-variants", "pib-locked.Pifile", "pib-e2-image-preflight",
     "pib-e2-apt-diagnostics", "pib-e2-os-packages", "pib-e2-configure-base", "pib-e2-read-variant", "pib-e2-build-apps",
     "pib-e2-install-parity-services", "pib-e2-audio-defaults", "pib-e2-audio-defaults.service",
     "pib-e2-finalize", "pib-e2-first-boot", "pib-e2-firstboot-display", "pib-e2-first-boot.service",
     "pib-e2-enable-wifi-radio-first-boot", "pib-e2-wifi-radio-first-boot.service", "pib-e2-ollama.service",
     "pib-voice-hermes-view.service", "99-pib-e2-update-ip", "docker-compose.offline.yaml",
 }
+# Frozen runs retain their original names. Accept exactly one complete naming
+# scheme; the exact file-set check below rejects mixed or incomplete manifests.
+legacy_names = {
+    'pib-resolve-version': 'pib-e2-resolve-version',
+    'pib-acquire-assets': 'pib-e2-acquire-assets',
+    'pib-acquire-base-os': 'pib-e2-acquire-base-os',
+    'pib-acquire-containers': 'pib-e2-acquire-containers',
+    'pib-acquire-ollama': 'pib-e2-acquire-ollama',
+    'pib-prepare-payload': 'pib-e2-prepare-payload',
+    'pib-prepare-inputs': 'pib-e2-prepare-inputs',
+    'pib-finalize-inputs': 'pib-e2-finalize-inputs',
+    'pib-select-variants': 'pib-e2-select-variants',
+    'pib-render-locked-pifile': 'pib-e2-render-locked-pifile',
+    'pib-set-image-variant': 'pib-e2-set-image-variant',
+    'pib-build-locked-variants': 'pib-build-e2-locked-variants',
+    'pib-locked.Pifile': 'pib-blockly-e2-locked.Pifile',
+}
+entries = recipe_manifest.get("files")
+if not isinstance(entries, list) or any(
+    not isinstance(item, dict) or not isinstance(item.get("path"), str)
+    or item["path"] != "recipe/" + Path(item["path"]).name
+    for item in entries
+):
+    raise SystemExit("frozen recipe manifest has a malformed or unsafe path")
+names = [Path(item["path"]).name for item in entries]
+if len(names) != len(set(names)):
+    raise SystemExit("frozen recipe manifest contains duplicate entries")
+if "pib-build-e2-locked-variants" in names:
+    required_recipe = {legacy_names.get(name, name) for name in required_recipe}
+
 if any(isinstance(item, dict) and Path(item.get("path", "")).name == "pib-e2-open-hardware-ids"
        for item in recipe_manifest.get("files", [])):
     required_recipe.add("pib-e2-open-hardware-ids")
@@ -134,7 +164,10 @@ for item in files:
     path_rel = Path(rel)
     if path_rel.is_absolute() or ".." in path_rel.parts:
         raise SystemExit("frozen recipe manifest contains an unsafe path")
-    path = (run_dir / path_rel).resolve(strict=True)
+    candidate = run_dir / path_rel
+    if (run_dir / "recipe").is_symlink() or candidate.is_symlink() or not candidate.is_file():
+        raise SystemExit(f"frozen recipe file is missing or unsafe: {rel}")
+    path = candidate.resolve(strict=True)
     if root not in path.parents or path.stat().st_size != item.get("size_bytes"):
         raise SystemExit(f"frozen recipe file path/size mismatch: {rel}")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()

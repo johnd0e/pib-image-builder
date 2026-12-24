@@ -141,7 +141,7 @@ class HostTests(unittest.TestCase):
         self.assertIn("/srv/pib-stage/runs", wrapper)
         self.assertIn("--uid=operator --gid=builders", wrapper)
         self.assertIn("== /dev/sda2", wrapper)
-        worker = self.render("pib-build-e2-locked-variants")
+        worker = self.render("pib-build-locked-variants")
         self.assertIn("/srv/keys/public", worker)
         self.assertIn("chgrp builders", worker)
         target = self.render("pib-e2-configure-base")
@@ -150,7 +150,7 @@ class HostTests(unittest.TestCase):
         self.assertNotIn("/home/operator", target)
 
     def test_prepare_payload_uses_configured_root_device(self):
-        payload = self.render("pib-e2-prepare-payload")
+        payload = self.render("pib-prepare-payload")
         self.assertIn('[[ "$root_source" == /dev/sda2 ]]', payload)
         self.assertNotIn('^/dev/nvme[', payload)
 
@@ -169,7 +169,7 @@ class HostTests(unittest.TestCase):
         wrapper = self.render("pib-e2-ci-runner-privileged")
         self.assertIn('cache filesystem changed', wrapper)
         self.assertIn('"$(realpath -e -- /srv/pib-stage)" == /srv/pib-stage', wrapper)
-        preparation = self.render("pib-e2-prepare-inputs")
+        preparation = self.render("pib-prepare-inputs")
         self.assertIn('prune --older-than-days 30 --max-size-bytes 100 --apply', preparation)
         self.assertLess(preparation.index('pib_e2_wait_lock 9 shared image-build'),
                         preparation.index('prune --older-than-days 30'))
@@ -250,7 +250,7 @@ class HostTests(unittest.TestCase):
             root = Path(tmp)
             source = root / "source"
             source.mkdir()
-            (source / "pib-build-e2-locked-variants").write_bytes(b"worker")
+            (source / "pib-build-locked-variants").write_bytes(b"worker")
             with patch.object(trusted, "ROOT", root / "snapshots"), \
                  patch.object(trusted.os, "geteuid", return_value=0), \
                  patch.object(trusted, "ensure_root_directory", side_effect=lambda path: path.mkdir(parents=True, exist_ok=True)), \
@@ -259,10 +259,10 @@ class HostTests(unittest.TestCase):
                 trusted.install(source)
                 trusted.install(source)
                 snapshot = next((root / "snapshots").iterdir())
-                (snapshot / "pib-build-e2-locked-variants").write_bytes(b"changed")
+                (snapshot / "pib-build-locked-variants").write_bytes(b"changed")
                 with self.assertRaises(ValueError):
                     trusted.install(source)
-                (source / "pib-build-e2-locked-variants").write_bytes(b"new worker")
+                (source / "pib-build-locked-variants").write_bytes(b"new worker")
                 with patch.object(trusted.shutil, "copyfile",
                                   side_effect=lambda src, dst: dst.write_bytes(b"corrupted copy")):
                     with self.assertRaises(ValueError):
@@ -301,10 +301,10 @@ class HostTests(unittest.TestCase):
             snapshot = root / ("a" * 64)
             snapshot.mkdir()
             data = b"trusted worker"
-            (snapshot / "pib-build-e2-locked-variants").write_bytes(data)
+            (snapshot / "pib-build-locked-variants").write_bytes(data)
             manifest = root / "manifest.json"
             manifest.write_text(json.dumps({"files": [{
-                "path": "recipe/pib-build-e2-locked-variants",
+                "path": "recipe/pib-build-locked-variants",
                 "sha256": hashlib.sha256(data).hexdigest()}]}), encoding="utf-8")
             with patch.object(trusted, "ROOT", root), patch.object(trusted, "require_root_directory"), \
                  patch.object(trusted, "require_root_file"):
@@ -313,7 +313,7 @@ class HostTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     trusted.select(manifest)
                 self.assertEqual(output.getvalue().strip(), str(snapshot))
-                (snapshot / "pib-build-e2-locked-variants").write_bytes(b"changed")
+                (snapshot / "pib-build-locked-variants").write_bytes(b"changed")
                 with self.assertRaises(ValueError):
                     trusted.select(manifest)
 
@@ -441,7 +441,7 @@ class CacheTests(unittest.TestCase):
         build_lock.touch()
 
         # Redirect only host identity checks and paths into the fixture.
-        for name in ("pib-e2-fork-prepared-run", "pib-e2-finalize-inputs", "pib-e2-validate-build-lock"):
+        for name in ("pib-e2-fork-prepared-run", "pib-finalize-inputs", "pib-e2-validate-build-lock"):
             path = recipe / name
             script = path.read_text(encoding="utf-8").replace("/home/pib/e2-stage", str(stage))
             script = script.replace('[[ "$EUID" -ne 0 ]]', 'true')
@@ -496,7 +496,7 @@ class CacheTests(unittest.TestCase):
         lock_file.write_text(json.dumps(lock), encoding="utf-8")
         (source / "build-lock.json.sha256").write_text(
             hashlib.sha256(lock_file.read_bytes()).hexdigest() + "  build-lock.json\n", encoding="ascii")
-        run(recipe / "pib-e2-finalize-inputs", lock_file)
+        run(recipe / "pib-finalize-inputs", lock_file)
         self.cache.prune(clear=True, apply=True)
         self.assertFalse((self.cache.objects / self.key).exists())
         original_lock = lock_file.read_bytes()

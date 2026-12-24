@@ -12,7 +12,7 @@ variant="$3"
 variant_file="$4"
 output_pifile="$5"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-selector="$script_dir/pib-e2-select-variants"
+selector="$script_dir/pib-select-variants"
 
 variant="$(bash "$selector" --variant "$variant")"
 [[ -s "$template" ]] || { echo "PIMOD template is missing: $template" >&2; exit 3; }

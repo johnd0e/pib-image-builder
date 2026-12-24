@@ -10,6 +10,6 @@ recipe_dir="${PIB_E2_RECIPE_DIR:-$stage_root/recipe}"
 builder="$recipe_dir/pib-e2-ci-build"
 [[ -x "$builder" ]] || { echo "Prepared PIB builder is missing: $builder" >&2; exit 1; }
 if [[ "$selection" != all ]]; then
-  bash "$recipe_dir/pib-e2-select-variants" --variant "$selection" >/dev/null
+  bash "$recipe_dir/pib-select-variants" --variant "$selection" >/dev/null
 fi
 exec bash "$builder" "$selector" "$selection" "${3:-21600}"

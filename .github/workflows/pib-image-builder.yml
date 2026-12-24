@@ -61,6 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/test-portable-builder.py
+          python3 tests/test-recipe-naming-compatibility.py
           python3 KVM/test-kvm-build.py
           python3 tests/test-export-published-manifests.py
           python3 tests/test-cleanup-obsolete-builds.py
@@ -286,7 +287,7 @@ jobs:
           sparse-checkout: |
             scripts/publish-release-manifest.py
             scripts/publish-workflow-manifest.sh
-            recipe/pib-e2-select-variants
+            recipe/pib-select-variants
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:

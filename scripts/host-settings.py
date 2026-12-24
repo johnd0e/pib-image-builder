@@ -193,9 +193,9 @@ HOST_USER_FILES = {
     "pib-e2-ci-prepare-worker", "pib-e2-ci-build",
     "pib-e2-set-build-password", "pib-e2-mark-release-prepared",
     "pib-e2-mark-release-ready", "pib-e2-run-locked-variants",
-    "pib-build-e2-locked-variants", "pib-build-e2-variants",
+    "pib-build-locked-variants", "pib-build-e2-variants",
     "pib-build-e2-image", "pib-e2-run-payload",
-    "pib-e2-finalize-inputs", "pib-e2-prepare-inputs",
+    "pib-finalize-inputs", "pib-prepare-inputs",
     "pib-e2-ci-image-http-server",
     "bootstrap-pib-e2-host.sh",
     "cleanup-failed-build-raw.sh", "recover-build-host-space.sh",
@@ -216,7 +216,7 @@ def render(text, name, cfg):
     ):
         text = text.replace(old, new)
     text = text.replace(cfg["stage_root"] + "/tools/pishrink-", "/usr/local/lib/pib-image-build/pishrink-")
-    if name in ("pib-build-e2-locked-variants", "pib-build-e2-variants", "pib-build-e2-image"):
+    if name in ("pib-build-locked-variants", "pib-build-e2-variants", "pib-build-e2-image"):
         text = text.replace("/home/pib/.ssh/authorized_keys", cfg["authorized_keys"])
     if name == "pib-e2-image-http.service":
         text = text.replace("WorkingDirectory=/home/pib", f'WorkingDirectory={cfg["home"]}')
@@ -247,19 +247,19 @@ def render(text, name, cfg):
         text = text.replace("a Group=pi", f'a Group={cfg["group"]}')
     if name in ("bootstrap-pib-host-install.sh", "bootstrap-pib-e2-host.sh"):
         text = text.replace('chown -R pib:', f'chown -R {cfg["user"]}:')
-    if name.startswith("pib-e2-") and name in {
-        "pib-e2-acquire-assets", "pib-e2-acquire-base-os", "pib-e2-acquire-containers",
-        "pib-e2-acquire-ollama", "pib-e2-fork-prepared-run", "pib-e2-prepare-inputs", "pib-e2-prepare-payload",
-        "pib-e2-prepare-payload", "pib-e2-resolve-version",
+    if name in {
+        "pib-acquire-assets", "pib-acquire-base-os", "pib-acquire-containers",
+        "pib-acquire-ollama", "pib-e2-fork-prepared-run", "pib-prepare-inputs", "pib-prepare-payload",
+        "pib-prepare-payload", "pib-resolve-version",
     }:
         text = text.replace(
             r'[[ "$root_source" =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]]',
             f'[[ "$root_source" == {cfg["root_device"]} ]]',
         )
     if name in {
-        "pib-e2-acquire-assets", "pib-e2-acquire-base-os", "pib-e2-acquire-containers",
-        "pib-e2-acquire-ollama", "pib-e2-prepare-payload", "pib-e2-fork-prepared-run",
-        "pib-e2-resolve-version",
+        "pib-acquire-assets", "pib-acquire-base-os", "pib-acquire-containers",
+        "pib-acquire-ollama", "pib-prepare-payload", "pib-e2-fork-prepared-run",
+        "pib-resolve-version",
     }:
         for variable in ("staging_root", "runs"):
             text = text.replace(f'--target "${variable}")" == "$root_source"',
@@ -290,7 +290,7 @@ def render(text, name, cfg):
             path, device = cfg[kind + "_root"], cfg[kind + "_device"]
             guards += f'[[ -d {path} && ! -L {path} && "$(realpath -e -- {path})" == {path} && "$(findmnt -nro SOURCE --target {path})" == {device} ]] || die "{kind} filesystem changed"\n'
         text = text.replace(marker, guards + marker)
-    if name == "pib-e2-prepare-inputs":
+    if name == "pib-prepare-inputs":
         policy = cfg.get("cache_policy", {})
         options = {"max_age_days": "--older-than-days", "max_size_bytes": "--max-size-bytes",
                    "target_free_bytes": "--target-free-bytes", "partial_age_days": "--partial-older-than-days"}

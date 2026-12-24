@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 wrapper = (root / "recipe/pib-e2-ci-runner-privileged").read_text()
-build = (root / "recipe/pib-build-e2-locked-variants").read_text()
+build = (root / "recipe/pib-build-locked-variants").read_text()
 embedded = wrapper.split("<<'PYACCESS'\n", 1)[1].split("\nPYACCESS", 1)[0]
 compile(embedded, "publication-access", "exec")
 assert 'repair-publication)' in wrapper

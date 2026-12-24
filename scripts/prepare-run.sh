@@ -92,7 +92,7 @@ project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 recipe_source="$project_root/recipe"
 recipe_target="$stage_root/recipe"
 runs_root="$stage_root/runs"
-[[ -d "$recipe_source" && -s "$recipe_source/pib-e2-prepare-inputs" ]] || die 'public recipe checkout is incomplete'
+[[ -d "$recipe_source" && -s "$recipe_source/pib-prepare-inputs" ]] || die 'public recipe checkout is incomplete'
 [[ -d "$stage_root" && -d "$runs_root" ]] || die 'E2 staging tree is missing; bootstrap the host first'
 [[ "$(findmnt -nro SOURCE --target "$runs_root")" == "$stage_device" ]] || die 'E2 run storage is on an unexpected filesystem'
 
@@ -189,11 +189,11 @@ case "$operation" in
   stage) printf 'E2_RECIPE_STAGE_SHA256=%s\n' "$recipe_digest"; echo 'E2_RECIPE_STAGE_ONLY=PASS' ;;
   prepare)
     if ((ci_mode)); then
-      exec bash "$recipe_target/pib-e2-prepare-inputs" --worker --version "$version" "${variant_args[@]}"
+      exec bash "$recipe_target/pib-prepare-inputs" --worker --version "$version" "${variant_args[@]}"
     fi
-    exec bash "$recipe_target/pib-e2-prepare-inputs" --version "$version" "${variant_args[@]}"
+    exec bash "$recipe_target/pib-prepare-inputs" --version "$version" "${variant_args[@]}"
     ;;
-  resume) exec bash "$recipe_target/pib-e2-prepare-inputs" --resume "$run_id" ;;
+  resume) exec bash "$recipe_target/pib-prepare-inputs" --resume "$run_id" ;;
   fork)
     if ((ci_mode)); then
       exec bash "$recipe_target/pib-e2-fork-prepared-run" --worker --from "$run_id"

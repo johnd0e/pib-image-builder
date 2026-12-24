@@ -83,7 +83,7 @@ command -v gh >/dev/null 2>&1 || die 'GitHub CLI (gh) is required'
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd -- "$repo_root"
 if [[ "$variant" != all ]]; then
-  bash recipe/pib-e2-select-variants --variant "$variant" >/dev/null
+  bash recipe/pib-select-variants --variant "$variant" >/dev/null
 fi
 
 if [[ -z "$repo" ]]; then

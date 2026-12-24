@@ -8,7 +8,7 @@ pishrink='/home/pib/e2-stage/tools/pishrink-v26.03.16.sh'
 base='/var/lib/pib-image-build/e1/input/2026-12-01-raspios-trixie-arm64.img'
 base_sha='e9fcb1e72fea42a2d2ebd5f4f789865e2d7ba8fd5218310634b213ca85f34bba'
 pishrink_sha='71026f0c02ac099e588a3eb8f70760c1b680aa8ea3acde61a0141fbaeb68c777'
-selector="$stage/recipe/pib-e2-select-variants"
+selector="$stage/recipe/pib-select-variants"
 variants_text="$(bash "$selector" "$@")"
 mapfile -t variants <<<"$variants_text"
 

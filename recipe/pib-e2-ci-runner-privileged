@@ -254,7 +254,6 @@ readonly validator='/usr/local/sbin/pib-e2-validate-build-lock'
 # Finalization deliberately stores immutable recipe inputs as mode 0644. This
 # worker is invoked explicitly through /bin/bash below, so readability (not the
 # executable bit) is the relevant safety check here.
-[[ -f "$run_dir/recipe/pib-build-e2-locked-variants" && -r "$run_dir/recipe/pib-build-e2-locked-variants" && ! -L "$run_dir/recipe/pib-build-e2-locked-variants" ]] || die 'locked build worker is missing, unreadable, or unsafe'
 [[ -s "$lock_file.sha256" ]] || die 'build-lock checksum sidecar is missing'
 (cd -- "$run_dir" && sha256sum --check --status build-lock.json.sha256) || die 'build-lock checksum failed'
 [[ -x "$validator" && ! -L "$validator" ]] || die 'root-owned build-lock validator is missing'
@@ -311,7 +310,16 @@ case "$action" in
     [[ ! -e "$status_file" ]] || die 'this run already has a worker exit marker; query status instead of restarting it'
     trusted_dir="$(/usr/local/libexec/pib-e2-trusted-recipe select "$run_dir/recipe-manifest.json")" \
       || die 'frozen recipe has no matching root-owned snapshot; refresh helpers and fork the run'
-    worker="$trusted_dir/pib-build-e2-locked-variants"
+    # Select only a known worker from the verified root-owned snapshot.
+    worker=''
+    for name in pib-build-e2-locked-variants pib-build-locked-variants; do
+      if [[ -e "$trusted_dir/$name" || -L "$trusted_dir/$name" ]]; then
+        [[ -z "$worker" && -f "$trusted_dir/$name" && ! -L "$trusted_dir/$name" ]] \
+          || die 'trusted snapshot has an ambiguous or unsafe worker'
+        worker="$trusted_dir/$name"
+      fi
+    done
+    [[ -n "$worker" ]] || die 'trusted snapshot has no known build worker'
     now="$(date +%s)"
     worker_deadline=$((now + runtime_limit_seconds))
     if [[ $# == 5 ]]; then (( $5 < worker_deadline )) && worker_deadline=$5; fi

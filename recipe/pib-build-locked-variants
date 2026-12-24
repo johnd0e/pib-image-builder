@@ -10,7 +10,7 @@ expected_root_partuuid='33b0dc54-02'
 seed_headroom=48318382080
 variant_headroom=32212254720
 
-usage() { echo 'Usage: pib-build-e2-locked-variants BUILD_LOCK.json [--variant NAME[,NAME...] | --all]' >&2; }
+usage() { echo 'Usage: pib-build-locked-variants BUILD_LOCK.json [--variant NAME[,NAME...] | --all]' >&2; }
 die() {
   local message="E2 locked variant build refused: $*"
   echo "$message" >&2
@@ -40,8 +40,8 @@ bash -n "$pishrink"
 for tool in /usr/sbin/losetup /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/parted /usr/bin/zstd; do
   [[ -x "$tool" ]] || die "Required image tool is missing: $tool"
 done
-for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \
-  pib-blockly-e2-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
+for helper in pib-e2-validate-build-lock pib-select-variants pib-render-locked-pifile pib-set-image-variant \
+  pib-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
   pib-e2-read-variant pib-e2-build-apps pib-e2-install-parity-services pib-e2-audio-defaults pib-e2-audio-defaults.service pib-e2-finalize pib-e2-first-boot \
   pib-e2-first-boot.service pib-e2-firstboot-display pib-e2-open-hardware-ids pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
   pib-e2-ollama.service pib-voice-hermes-view.service \
@@ -77,7 +77,7 @@ profile_suffix=smart-chats
 if [[ "${selection[0]}" == '--all' ]]; then
   variants=("${locked_variants[@]}")
 else
-  mapfile -t variants < <(bash "$locked_recipe_dir/pib-e2-select-variants" "${selection[@]}")
+  mapfile -t variants < <(bash "$locked_recipe_dir/pib-select-variants" "${selection[@]}")
 fi
 for variant in "${variants[@]}"; do
   [[ " ${locked_variants[*]} " == *" $variant "* ]] || die "Selected variant $variant is not part of run $run_id."
@@ -115,8 +115,8 @@ pib_e2_wait_lock 9 exclusive image-build "$admission_deadline" || exit $?
 mkdir -p "$logs_root"
 [[ -z "$cleanup_run_ids_csv" ]] || die 'failed-raw cleanup must run in workflow preflight before immutable input preparation; fork a clean prepared run'
 mkdir -p "$root/input" "$run_root/recipe" "$work_root" "$candidate_root" "$logs_root"
-for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \
-  pib-blockly-e2-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
+for helper in pib-e2-validate-build-lock pib-select-variants pib-render-locked-pifile pib-set-image-variant \
+  pib-locked.Pifile pib-e2-image-preflight pib-e2-apt-diagnostics pib-e2-os-packages pib-e2-configure-base \
   pib-e2-read-variant pib-e2-build-apps pib-e2-install-parity-services pib-e2-audio-defaults pib-e2-audio-defaults.service pib-e2-finalize pib-e2-first-boot \
   pib-e2-first-boot.service pib-e2-firstboot-display pib-e2-open-hardware-ids pib-e2-enable-wifi-radio-first-boot pib-e2-wifi-radio-first-boot.service \
   pib-e2-ollama.service pib-voice-hermes-view.service \
@@ -316,8 +316,8 @@ ensure_seed() {
   current_stage='capacity_check_seed'
   check_capacity "$seed_headroom" || { echo 'Less than 45 GiB is free for one PIMOD raw image.' >&2; return 44; }
   local seed_bytes seed_shrunk_bytes pifile_sha
-  run_stage pifile_render /bin/bash "$locked_recipe_dir/pib-e2-render-locked-pifile" \
-    "$locked_recipe_dir/pib-blockly-e2-locked.Pifile" "$lock_file" "$seed_raw" "$seed_variant" "$seed_variant_file" "$seed_pifile" || return $?
+  run_stage pifile_render /bin/bash "$locked_recipe_dir/pib-render-locked-pifile" \
+    "$locked_recipe_dir/pib-locked.Pifile" "$lock_file" "$seed_raw" "$seed_variant" "$seed_variant_file" "$seed_pifile" || return $?
   # PIMOD recursively binds /sys and recursively unmounts its chroot.
   # Keep those mounts private so teardown cannot propagate to the host.
   run_stage pimod_build unshare --mount --propagation private -- "$pimod" --trace "$seed_pifile" || return $?
@@ -361,7 +361,7 @@ build_one() {
     current_stage='capacity_check_variant'
     check_capacity "$variant_headroom" || { echo 'Less than 30 GiB is free for one copied image and compression output.' >&2; return 42; }
     run_stage clone_common_image /bin/cp --reflink=auto --sparse=always -- "$seed_raw" "$raw" || return $?
-    run_stage set_variant /bin/bash "$locked_recipe_dir/pib-e2-set-image-variant" "$raw" "$variant" || return $?
+    run_stage set_variant /bin/bash "$locked_recipe_dir/pib-set-image-variant" "$raw" "$variant" || return $?
   fi
   run_stage image_preflight /bin/bash "$locked_recipe_dir/pib-e2-image-preflight" "$raw" "$variant" "$root/input/authorized_keys" || return $?
   run_stage zstd_compress /usr/bin/zstd -T0 -3 -o "$compressed_tmp" "$raw" || return $?

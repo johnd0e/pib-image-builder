@@ -12,7 +12,7 @@ fi
 
 root='/var/lib/pib-image-build/e2'
 stage='/home/pib/e2-stage/recipe'
-variant="$(bash "$stage/pib-e2-select-variants" --variant "$variant")"
+variant="$(bash "$stage/pib-select-variants" --variant "$variant")"
 image="$root/candidate/pib-e2-v0.7.19-${variant}-r2.img"
 manifest="$image.manifest.tsv"
 build_status="$root/logs/build-${variant}-r2.status"

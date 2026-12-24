@@ -6,7 +6,7 @@ id=$1 version=$2 variant=$3
 export PIB_E2_JOB_DEADLINE_EPOCH="$4"
 [[ $(id -un) == pib ]] || exit 1
 if [[ "$variant" != all ]]; then
-  bash "/home/pib/e2-stage/recipe/pib-e2-select-variants" --variant "$variant" >/dev/null
+  bash "/home/pib/e2-stage/recipe/pib-select-variants" --variant "$variant" >/dev/null
 fi
 directory=/home/pib/e2-stage/ci-prepare
 umask 027
@@ -49,4 +49,4 @@ fi
 export PIB_E2_MIN_FREE_GIB="$min_free_gib"
 args=(--version "$version")
 if [[ "$variant" == all ]]; then args+=(--all); else args+=(--variant "$variant"); fi
-bash /home/pib/e2-stage/recipe/pib-e2-prepare-inputs --worker "${args[@]}"
+bash /home/pib/e2-stage/recipe/pib-prepare-inputs --worker "${args[@]}"

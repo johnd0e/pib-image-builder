@@ -98,8 +98,9 @@ def select(manifest):
         if rel != "recipe/" + name or not NAME.fullmatch(name) or not SHA.fullmatch(digest) or name in expected:
             raise ValueError("invalid recipe entry")
         expected[name] = digest
-    if "pib-build-e2-locked-variants" not in expected:
-        raise ValueError("missing build worker")
+    workers = {"pib-build-e2-locked-variants", "pib-build-locked-variants"}
+    if len(workers.intersection(expected)) != 1:
+        raise ValueError("recipe must contain exactly one known build worker")
     for candidate in sorted(ROOT.iterdir()):
         if not SHA.fullmatch(candidate.name) or candidate.is_symlink():
             continue

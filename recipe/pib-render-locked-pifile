@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 if [[ "$#" -ne 6 ]]; then
-  echo 'Usage: pib-e2-render-locked-pifile TEMPLATE BUILD_LOCK RAW_IMAGE VARIANT VARIANT_FILE OUTPUT_PIFILE' >&2
+  echo 'Usage: pib-render-locked-pifile TEMPLATE BUILD_LOCK RAW_IMAGE VARIANT VARIANT_FILE OUTPUT_PIFILE' >&2
   exit 2
 fi
 

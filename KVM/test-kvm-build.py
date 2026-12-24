@@ -120,7 +120,7 @@ class TransferTests(unittest.TestCase):
                     self.assertEqual(request["export_cache"], enabled)
 
     def test_guest_worker_uses_provisioned_identity(self):
-        worker = (ROOT / "recipe/pib-build-e2-locked-variants").read_text()
+        worker = (ROOT / "recipe/pib-build-locked-variants").read_text()
         worker = worker.replace("/dev/nvme0n1p2", "/dev/nvme2n1p4").replace("33b0dc54-02", "abcd-04")
         adapted = guest.adapt_worker(worker, "/dev/nvme1n1p3", "1234-03")
         self.assertIn("lsblk -nro PARTUUID /dev/nvme1n1p3", adapted)

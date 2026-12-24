@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-usage() { echo 'Usage: pib-e2-prepare-payload /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
+usage() { echo 'Usage: pib-prepare-payload /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2; }
 die() { echo "E2 payload preparation refused: $*" >&2; exit 1; }
 
 [[ "$#" -eq 1 ]] || { usage; exit 2; }

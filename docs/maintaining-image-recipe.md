@@ -7,9 +7,9 @@ build route and the evidence needed to reconsider it.
 
 The selected `pib-backend` release is the reference for installation behavior. The matching Cerebra release supplies the frontend. The image recipe is maintained in this repository; no tool currently translates `setup-pib.sh` into a Pifile automatically.
 
-1. `pib-e2-resolve-version` resolves the release tags to commits and records them in the run lock. Preparation fetches the source trees and input assets.
-2. `pib-e2-acquire-assets` invokes the pinned `setup/setup-pib.sh --models` and the selected hardware variant's robot-model installer. Container images and the base OS are acquired separately.
-3. `pib-blockly-e2-locked.Pifile` defines the image build order. The renderer fills in paths from the prepared run. `pib-e2-os-packages`, `pib-e2-configure-base`, `pib-e2-build-apps`, and `pib-e2-finalize` perform the build-time work. The app helper sources selected upstream helpers for ROS and display settings and adapts operations that need a live system.
+1. `pib-resolve-version` resolves the release tags to commits and records them in the run lock. Preparation fetches the source trees and input assets.
+2. `pib-acquire-assets` invokes the pinned `setup/setup-pib.sh --models` and the selected hardware variant's robot-model installer. Container images and the base OS are acquired separately.
+3. `pib-locked.Pifile` defines the image build order. The renderer fills in paths from the prepared run. `pib-e2-os-packages`, `pib-e2-configure-base`, `pib-e2-build-apps`, and `pib-e2-finalize` perform the build-time work. The app helper sources selected upstream helpers for ROS and display settings and adapts operations that need a live system.
 4. `pib-e2-first-boot` loads the prepared container images and starts the offline profile. Preflight checks the resulting image. The lock, recipe manifest and build plan record the selected inputs and recipe hashes.
 
 ## Principles for installer parity
@@ -36,12 +36,12 @@ The ordinary installer configures a running Pi. The image builder also owns the 
 
 | Image step | Difference from the running installer | Owner |
 | --- | --- | --- |
-| Resolve and freeze inputs | Pin backend and Cerebra commits, base OS, container identities, assets and recipe hashes for an immutable run. | `pib-e2-resolve-version`, `pib-e2-acquire-*`, `pib-e2-finalize-inputs` |
-| Build the root filesystem | Apply the Pifile to the base disk image with PIMOD and a private mount namespace. Install OS packages and configure the offline filesystem, adapting live-system operations. | `pib-blockly-e2-locked.Pifile`, `pib-e2-os-packages`, `pib-e2-configure-base`, `pib-e2-build-apps` |
+| Resolve and freeze inputs | Pin backend and Cerebra commits, base OS, container identities, assets and recipe hashes for an immutable run. | `pib-resolve-version`, `pib-e2-acquire-*`, `pib-finalize-inputs` |
+| Build the root filesystem | Apply the Pifile to the base disk image with PIMOD and a private mount namespace. Install OS packages and configure the offline filesystem, adapting live-system operations. | `pib-locked.Pifile`, `pib-e2-os-packages`, `pib-e2-configure-base`, `pib-e2-build-apps` |
 | Configure Chromium and Cerebra | Install Chromium through APT and mirror the installer's `--password-store=basic` desktop override for Trixie. Install the non-executable PR-2449 desktop link and user-local URI handler targeting /usr/local/bin/pib-cerebra, a symlink to the selected backend launcher or the embedded PR-2449 fallback. Keep the image-specific readiness launcher for Hardware IDs. App mode does not guarantee kiosk fullscreen. | `pib-e2-os-packages`, `pib-e2-finalize`, `pib-e2-image-preflight` |
-| Prepare offline startup | Stage container archives, model assets, service units and first-boot logic. On the device, load and verify the pinned images, start Compose without pulling or building, and check readiness. | `pib-e2-acquire-containers`, `pib-e2-finalize`, `pib-e2-first-boot` |
-| Validate the disk | Check filesystem integrity, partitions, configuration, services and variant-specific settings. Shrink the common image and validate each selected variant. | `pib-build-e2-locked-variants`, `pib-e2-image-preflight`, PiShrink |
-| Publish the artifact | Compress the image, record checksums and provenance, publish the verified image to the LAN catalog and generate the Imager manifest. A release workflow uploads the manifest without replacing release notes. | `pib-build-e2-locked-variants`, `.github/workflows/pib-image-builder.yml` |
+| Prepare offline startup | Stage container archives, model assets, service units and first-boot logic. On the device, load and verify the pinned images, start Compose without pulling or building, and check readiness. | `pib-acquire-containers`, `pib-e2-finalize`, `pib-e2-first-boot` |
+| Validate the disk | Check filesystem integrity, partitions, configuration, services and variant-specific settings. Shrink the common image and validate each selected variant. | `pib-build-locked-variants`, `pib-e2-image-preflight`, PiShrink |
+| Publish the artifact | Compress the image, record checksums and provenance, publish the verified image to the LAN catalog and generate the Imager manifest. A release workflow uploads the manifest without replacing release notes. | `pib-build-locked-variants`, `.github/workflows/pib-image-builder.yml` |
 
 The finalizer uses the selected backend's Cerebra launcher when its installer defines and calls the desktop shortcut step and the launcher is present. It checks the launcher with Bash before installing it. Older backend releases use the embedded PR-2449 launcher. The build log records the selected source. This capability check supports shallow checkouts and cherry-picked implementations.
 

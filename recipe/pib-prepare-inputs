@@ -19,8 +19,8 @@ original_args=("$@")
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  pib-e2-prepare-inputs --version vX.Y.Z [--variant NAME[,NAME...] | --all] [--direct-llm]
-  pib-e2-prepare-inputs --resume RUN_ID
+  pib-prepare-inputs --version vX.Y.Z [--variant NAME[,NAME...] | --all] [--direct-llm]
+  pib-prepare-inputs --resume RUN_ID
 
 Resolve or resume one immutable PIB input run, then acquire its containers,
 assets, base OS, Ollama model/runtime, and deterministic application payload.
@@ -141,16 +141,16 @@ admission_deadline="$(pib_e2_deadline)" || exit $?
 pib_e2_wait_lock 8 shared recipe-staging "$admission_deadline" || exit $?
 pib_e2_wait_lock 9 shared image-build "$admission_deadline" || exit $?
 
-for helper in pib-e2-resolve-version pib-e2-acquire-containers pib-e2-acquire-assets \
-  pib-e2-acquire-base-os pib-e2-acquire-ollama pib-e2-prepare-payload \
-  pib-e2-finalize-inputs pib-e2-validate-build-lock; do
+for helper in pib-resolve-version pib-acquire-containers pib-acquire-assets \
+  pib-acquire-base-os pib-acquire-ollama pib-prepare-payload \
+  pib-finalize-inputs pib-e2-validate-build-lock; do
   [[ -s "$stage/$helper" && ! -L "$stage/$helper" ]] || die "staged helper is missing or unsafe: $helper"
 done
 
 if [[ -n "$version" ]]; then
   current_step='version_resolution'
   set +e
-  bash "$stage/pib-e2-resolve-version" --version "$version" "${variant_args[@]}"
+  bash "$stage/pib-resolve-version" --version "$version" "${variant_args[@]}"
   resolver_rc=$?
   set -e
   (( resolver_rc == 0 )) || die "version resolution failed with exit code $resolver_rc"
@@ -181,13 +181,13 @@ PY
 )"
 while :; do
   case "$state" in
-    sources-resolved) helper=pib-e2-acquire-containers; expected=containers-prepared ;;
-    containers-prepared) helper=pib-e2-acquire-assets; expected=assets-prepared ;;
-    assets-prepared) helper=pib-e2-acquire-base-os; expected=base-os-prepared ;;
-    base-os-prepared) helper=pib-e2-acquire-ollama; expected=ollama-prepared ;;
-    ollama-prepared) helper=pib-e2-prepare-payload; expected=payload-prepared ;;
+    sources-resolved) helper=pib-acquire-containers; expected=containers-prepared ;;
+    containers-prepared) helper=pib-acquire-assets; expected=assets-prepared ;;
+    assets-prepared) helper=pib-acquire-base-os; expected=base-os-prepared ;;
+    base-os-prepared) helper=pib-acquire-ollama; expected=ollama-prepared ;;
+    ollama-prepared) helper=pib-prepare-payload; expected=payload-prepared ;;
     payload-prepared)
-      helper=pib-e2-finalize-inputs; expected=prepared ;;
+      helper=pib-finalize-inputs; expected=prepared ;;
     prepared)
       bash "$run_dir/recipe/pib-e2-validate-build-lock" "$lock_file"
       printf 'result=PASS\nrun_id=%s\nstate=prepared\nupdated_at=%s\n' \

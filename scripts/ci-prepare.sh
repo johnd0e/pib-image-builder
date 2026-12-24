@@ -6,7 +6,7 @@ min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
 [[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || { echo 'Invalid minimum free GiB.' >&2; exit 2; }
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 if [[ "$variant" != all ]]; then
-  bash "$script_dir/../recipe/pib-e2-select-variants" --variant "$variant" >/dev/null
+  bash "$script_dir/../recipe/pib-select-variants" --variant "$variant" >/dev/null
 fi
 deadline="${PIB_E2_JOB_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
 [[ "$deadline" =~ ^[1-9][0-9]{0,10}$ ]] || { echo 'Invalid preparation deadline.' >&2; exit 2; }
