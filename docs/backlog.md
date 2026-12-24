@@ -291,13 +291,18 @@ the hostname as an indirect selector is a lower-priority fallback.
 Assess feasibility, compatibility and the implications for image size, offline
 installation and validation before choosing an approach.
 
-## Design robot-face Imager icons
+## Design and name per-variant Imager icons
 
-Create two distinct robot-face icons for PIB 4 and PIB 5, with a clear
-model number (4 or 5) visible at Imager list size. Use SVG or PNG and
-verify the result at small sizes.
+Create robot-face icons with clear model numbers (4 or 5) visible at Imager
+list size. Use SVG or PNG and verify the result at small sizes.
 
-Apply the matching icon to each hardware variant in the builder's Imager
-catalog, GitHub Release manifests, and the shared manifest published to
-files.pib.rocks. Update the publication assets and links as needed, and
-verify that the icon URLs resolve for each published manifest.
+Give each image variant its own icon filename and configurable URL, including
+`pib4edu`, `pib4advanced`, `pib5edu`, `pib5advanced` and `pib5museum`.
+Allow variants to use different artwork even when they share a robot model.
+Replace the single generic builder icon name and route with per-variant
+assets and mapping. Keep the mapping extensible for new variants.
+
+Use the matching icon in the builder's Imager catalog, GitHub Release
+manifests, and the shared manifest published to files.pib.rocks. Update the
+publication assets and links as needed. Verify each manifest entry points
+to its intended icon and each URL returns the expected image.
