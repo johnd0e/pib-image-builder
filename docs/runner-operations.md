@@ -54,11 +54,23 @@ sudo -n "$runner" tail RUN_ID
 The matrix log is under `data_root/logs/RUN_ID/matrix.log`. Check the matrix
 and variant statuses for `result=PASS` and the variant for `preflight=PASS`.
 The worker logs `E2_RESOURCE_USAGE` for capacity diagnostics. If a build
-fails, read the first error in the log and resolve the cause. An interrupted
-preparation can be resumed with `bash scripts/prepare-run.sh resume RUN_ID`.
-After a recipe fix, have an administrator install its trusted snapshot and
-run `bash scripts/prepare-run.sh fork RUN_ID` as the build account. Build the
-new run ID. The fork reuses locked inputs and freezes the current recipe.
+fails, check its first error and any named `PREFLIGHT_CHECK` failures.
+
+A disconnected observer or a cancelled Actions run can leave the root-owned
+systemd worker running. Check the worker status before retrying. With
+operator authorization to stop the worker, use `sudo -n "$runner" cancel RUN_ID`
+and verify the unit ended and the recorded run status. A stopped unit with
+no worker exit marker is reported as `FAIL:125`. The build job gives the
+worker its remaining budget within six hours, with five minutes reserved
+for publication.
+
+The start can be retried on the same prepared run after `RETRYABLE:LOCK_BUSY`
+or an eligible `RETRYABLE:CAPACITY` at seed preflight, before any images
+were created. The worker checks for 45 GiB free before seed creation and
+30 GiB before each variant. Resolve other terminal build failures and
+[fork a new run](release-workflow.md#work-with-immutable-runs). After a
+recipe fix, [refresh the trusted snapshot](host-setup.md#refresh-the-installed-ci-helpers)
+before forking.
 
 ## Runner isolation
 

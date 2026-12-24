@@ -2,74 +2,87 @@
 
 ## Host setup
 
-Use a dedicated ARM64 Debian or Raspberry Pi OS trixie host with a directly identifiable
-local block root filesystem, a PARTUUID, Docker, loop/mount support and sufficient
-space for the 100 GiB free-space gate. Other architectures remain unvalidated.
-Python 3, findmnt and lsblk must already be available. The bootstrap installs the required packages and pinned tools. It requires root
-and changes system services, sudoers and Docker group membership.
+Use a dedicated ARM64 Debian or Raspberry Pi OS trixie host booted with
+systemd. You need administrative sudo access during provisioning, an
+existing non-root build account, Git, Python 3, util-linux and outbound
+HTTPS to GitHub and the pinned upstream asset registries. The account will
+run the builder and any registered runner. Its primary group controls
+shared lock access. Bootstrap installs the pinned build tools and Docker,
+configures the narrow sudoers rule, adds the build account to the Docker
+group and enables the Imager LAN service.
 
-Identify the mounted root and its PARTUUID first:
+Use local block storage for the root filesystem and local ext4, XFS or
+Btrfs for stage, cache and build data. Mount separate storage before
+preflight so the expected devices are recorded. The defaults are
+`HOME/e2-stage` for the build account, `STAGE/cache/downloads` and
+`/var/lib/pib-image-build/e2`. Use dedicated, simple absolute paths with no
+symlink components. Existing directories must belong to the build account.
+Stage and data must be disjoint, as must cache and data. A cache inside
+stage must be under its `cache` directory. The data filesystem needs at
+least 100 GiB free before bootstrap. Allow extra capacity for multiple
+variants, the shared cache and Docker storage.
+
+From the trusted checkout, identify the mounted root and confirm its
+PARTUUID against the intended host:
 
 ```bash
 root_device="$(findmnt -nro SOURCE /)"
-lsblk -o NAME,TYPE,SIZE,FSTYPE,PARTUUID,MOUNTPOINTS "$root_device"
+lsblk -dnro NAME,FSTYPE,PARTUUID "$root_device"
+root_partuuid="$(lsblk -dnro PARTUUID "$root_device")"
 ```
 
-A read-only preflight can be run before installation. Select the account explicitly
-when invoking it without sudo.
+Provide a regular file with the Ed25519 public keys that should be authorized
+for the **image** account. Run preflight as the intended build account in
+this example:
 
 ```bash
-python3 scripts/host-settings.py preflight --user NAME \
-  --partuuid PARTUUID --keys /absolute/path/to/image-public-keys
+image_keys=/absolute/path/to/image-public-keys
+python3 scripts/host-settings.py preflight --user "$(id -un)" \
+  --partuuid "$root_partuuid" --keys "$image_keys"
 ```
 
-From a trusted checkout, as the intended build account:
+Preflight resolves the account, root identity, key file and storage paths.
+It checks OS, architecture, systemd, filesystem types, build data capacity
+and pre-bootstrap tools. It reports installable tools separately and
+warns if `/dev/loop-control` is missing. Require `HOST_PREFLIGHT=PASS`
+and verify the reported `HOST_STORAGE` devices. The
+[installed host check](host-setup.md#verify-the-build-host) checks the
+installed tools and Docker OCI import. Actual image mounts and loop
+attachment are exercised by a build.
+
+After preflight succeeds, bootstrap the host with the same settings:
 
 ```bash
 sudo bash scripts/bootstrap-pib-e2-host.sh \
-  --expected-root-partuuid PARTUUID \
-  --authorized-keys /absolute/path/to/image-public-keys
+  --expected-root-partuuid "$root_partuuid" --authorized-keys "$image_keys"
 ```
 
-The account is the sudo caller. Use `--user NAME` for direct root invocation
-or to select another existing non-root account. The default stage is
-`HOME/e2-stage`, the cache is `STAGE/cache/downloads`, and the build data root
-is `/var/lib/pib-image-build/e2`. Override them with `--stage-root`,
-`--cache-root` and `--data-root`. Paths must be absolute, contain simple
-ASCII path characters and have no symlink components. Existing directories must
-belong to the selected account. Mount separate storage before bootstrap.
-The authorized-keys input is a public-key file for the **image** account.
-Only Ed25519 public keys are accepted and revalidated before image creation.
+Bootstrap repeats preflight. It uses the sudo caller unless `--user NAME`
+selects a different existing non-root account. Pass the same `--user NAME`
+to preflight. For custom storage, use `--stage`, `--cache` and `--data` at
+preflight, and the corresponding `--stage-root`, `--cache-root` and
+`--data-root` during bootstrap. The [cache flags](#shared-cache) can
+also be passed to both.
 
-Resolved settings are stored in root-owned `/etc/pib-image-builder/host.json`.
-Privileged workers use root-owned recipe snapshots under
-`/usr/local/lib/pib-image-builder/recipes`. The stage remains writable by the
-build account. Image contents retain their `/home/pib` paths. Verify setup with:
+Require `PIB_PORTABLE_BOOTSTRAP=PASS`. Bootstrap records resolved settings
+in root-owned `/etc/pib-image-builder/host.json` and installs a trusted
+recipe snapshot under `/usr/local/lib/pib-image-builder/recipes`.
+The stage remains writable by the build account. Image contents retain
+their `/home/pib` paths.
 
-```bash
-python3 scripts/host-settings.py show
-python3 scripts/host-settings.py check-storage
-sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
-bash scripts/check-build-host.sh
-```
-
-Routine version builds use the installed wrapper through `sudo -n`. The host
-preflight checks the root-owned recipe snapshot. After changing any
-recipe file, drain active workers and run
-`sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID`
-from the trusted checkout before preparing or forking a run with the new recipe. CI cannot install privileged
-code from a writable checkout.
-
-Set the image account password interactively as the build account before the
-first build. This stores a password hash in the stage directory.
+Start a new login session as the configured build account to load Docker
+group membership. Review `python3 scripts/host-settings.py show` and run
+the [installed host checks](host-setup.md#verify-the-build-host). Then set
+the image account's password interactively. The helper stores its hash in
+the stage.
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
 bash "$stage/recipe/pib-e2-set-build-password"
 ```
 
-Register the dedicated Actions runner separately using the configured account.
-A new login may be needed after Docker group membership changes.
+[Runner registration](runner-operations.md#register-an-additional-runner)
+is a separate step. Use the configured build account.
 
 ## Shared cache
 
@@ -103,7 +116,7 @@ Automatic cleanup is disabled by default. At initial bootstrap, optional
 `--cache-max-age-days`, `--cache-max-size-bytes`,
 `--cache-target-free-bytes` and `--cache-partial-age-days` set positive
 integer limits. Cleanup runs before preparation downloads. Changing installed
-settings requires a drained host and the migration procedure below.
+settings requires a drained host and a [planned migration](#changing-portable-settings).
 
 For a dedicated 8 GiB host, the initial operating policy is one build at a time,
 20 GiB of cache, 30 days of retention, and 7 days for partial transfers. Set
@@ -118,29 +131,53 @@ Build workers enable systemd CPU and memory accounting. Their exit log includes
 and filesystem free space. Docker memory is a point-in-time measurement. Measure
 its service cgroup separately when assessing peak host memory. Leave hard memory
 limits unset until cold and warm runs establish a safe limit.
+
 ## Existing hosts and rollback
 
-1. Stop scheduling new jobs and drain active workers. Record the current
-   account, root PARTUUID, stage and data paths, publication index, release
-   markers and lock inode. Back up the existing root-owned helpers, sudoers,
-   systemd unit, tmpfiles rule and settings to a root-owned backup directory.
-For legacy hosts using the default paths, `scripts/migrate-legacy-build-host.sh` can perform the guarded migration from a trusted root-owned copy. It requires the root PARTUUID, build user and image public-key file. It backs up installed helpers and installs the pinned PiShrink before updating the helpers.
+1. Stop scheduling new jobs and drain workers. Record the current account,
+   root PARTUUID, stage and data paths, publication index, release markers
+   and lock inode. Back up settings, the trusted selector and recipe
+   snapshots, root-owned helpers, sudoers, systemd and tmpfiles definitions
+   in a root-owned backup directory.
+2. On a legacy host that uses the default paths and has no `host.json`,
+   run the [legacy migration helper](../scripts/migrate-legacy-build-host.sh)
+   as root from a trusted checkout. It requires the root PARTUUID, build
+   user and image public-key file as positional arguments. It backs up
+   managed files, configures the 20 GiB cache policy described above,
+   installs the pinned PiShrink and refreshes the installed helpers.
+   Expect `PIB_LEGACY_MIGRATION=PASS`. Preserve the existing stage, run
+   storage, release markers and publication files.
+3. If bootstrap reports a different staged bootstrap recipe, check the
+   installed settings and confirm they match the intended configuration.
+   Bootstrap may already have written the settings and installed a trusted
+   snapshot before refusing the staged recipe. Ensure the configured cache
+   directory exists with the build account as owner, run
+   `bash scripts/prepare-run.sh stage` as that account, then retry bootstrap
+   with the same options. Follow the
+   [LAN restart procedure](host-setup.md#always-on-imager-lan-service)
+   when the service needs the updated staged code.
+4. Verify the run IDs and publication index, then check the
+   [installed host](host-setup.md#verify-the-build-host) before resuming
+   scheduling. Never replace or delete an active lock inode.
+5. For rollback, drain workers again. Restore the backed-up settings,
+   helpers and service definitions together, including the trusted
+   selector and snapshots. Verify lock ownership, storage, service and
+   host health before resuming. Keep the cache and immutable runs until
+   the restored host is verified.
 
-2. Keep the existing stage and data paths when migrating. Preserve runs and
-   publication files. Install the new settings and helpers from a trusted
-   checkout during the maintenance window. The bootstrap refuses to replace
-   a different existing staged recipe. If this happens, the new host settings
-   have been installed. Create the configured cache directory as the build account if it is absent, then stage the new recipe as that account with
-   `bash scripts/prepare-run.sh stage`, then refresh the root helpers with
-   `sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID`.
-   Rerun bootstrap with the same arguments and verify the health check.
-3. Inspect the publication index and prepared run IDs again. Resume scheduling
-   only after the wrapper, service and storage checks pass. The stage lock
-   precedes the image-build lock. Never replace or delete an active lock inode.
-4. To roll back, drain workers again, restore the backed-up settings, helpers
-   and service definitions together, and verify lock ownership and health
-   before resuming. Keep the cache and immutable runs until the restored
-   environment has been checked.
+## Changing portable settings
 
-Clean-host provisioning and cold/warm image builds require a disposable
-compatible ARM64 host. Physical boot acceptance requires separate authorization.
+Bootstrap accepts existing settings only when the newly resolved
+`host.json` is byte-for-byte identical. The refresh command reads existing
+settings, and the legacy migration helper requires settings to be absent.
+Passing different account, path or cache-policy flags to an installed host
+therefore requires a planned migration. Use the maintenance window and
+backup above. Plan for storage and ownership changes, re-render the
+affected helpers and service definitions together, and verify run and
+publication paths before resuming work. For a rebuilt host, choose the new
+settings during first bootstrap. For one-off cache cleanup with the
+current settings, use the [shared cache commands](#shared-cache).
+
+Use [disposable host acceptance](portable-builder-acceptance.md) to verify
+clean provisioning and cold/warm builds. Physical boot acceptance requires
+separate authorization.

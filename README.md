@@ -15,8 +15,9 @@ For manual setup, follow the [deployment guide](docs/deploy-builder.md).
 1. Ask your agent to build the desired hardware variant using the
    [PIB image-builder workflow skill](skills/pib-image-builder-workflow/SKILL.md),
    or start it from **Actions → PIB image builder → Run workflow**.
-2. Open the finished `.rpi-imager-manifest` in Raspberry Pi Imager 2.x, then
-   flash the image for your robot.
+2. In Raspberry Pi Imager 2.x on the builder's LAN, open the catalog URL from
+   the workflow log. If a GitHub Release manifest was requested, download and
+   open that asset instead. Select and flash the image for your robot.
 3. Boot the robot and check progress and readiness in the
    [first-boot guide](docs/first-boot.md).
 

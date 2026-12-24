@@ -1,104 +1,220 @@
 # Build and publish PIB images
 
-Pull requests run the GitHub-hosted validation job only; image builds run on stable version tag pushes and manual dispatch on the default branch.
+Pull requests run GitHub-hosted validation. Stable tag pushes and manual
+dispatches from the default branch can use the self-hosted builder.
 
-Input preparation and image building run in separate Actions jobs with independent time limits. Each run has its own concurrency key.
+## Manual builds
 
-Pushing a stable `vX.Y.Z` tag triggers the automatic `pib4edu,pib5edu` build. Push it after the matching backend and Cerebra tags are available. The workflow reuses the run selected by `$version.run` or, if absent, `$version.prepared.run`. With neither marker, it prepares the inputs and records `$version.prepared.run`. It records `$version.run` after the build passes. The runner publishes the verified candidate to the Imager catalog and creates the manifest with the direct image download link. A separate GitHub-hosted job creates the GitHub Release if needed and uploads the manifest.
+Use [`scripts/dispatch-build.sh`](../scripts/dispatch-build.sh) from a
+checkout with an authenticated GitHub CLI. It resolves the repository's
+default branch. For example, to prepare and build one variant:
 
-The manifest has a fixed name for each variant and version, for example `pib5edu-vX.Y.Z.rpi-imager-manifest` or `pib-multi-vX.Y.Z.rpi-imager-manifest` when it contains multiple variants. The publisher preserves release metadata and existing assets. An upload fails if the target name is already in use unless explicit replacement is enabled. The publisher verifies the selected variants and the uploaded asset size and SHA-256.
+```bash
+bash scripts/dispatch-build.sh --repo OWNER/REPOSITORY \
+  --version vX.Y.Z --variant pib5edu
+```
 
-Manual dispatch can build directly from a prepared `run_id`, prepare inputs from a supplied `version`, or fork a prepared `fork_run_id` into a fresh immutable run before building. Use the fork option to retry a build with the same verified inputs after correcting a recipe or runner issue; inputs and source trees are hard-linked within the configured run storage, so the fork does not download or duplicate those large files. The requested variant must be present in the source run's locked variant set. Choose any supported variant (`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu`, `pib5museum`, or `all`). Each successful manual build is published to the Imager catalog and gets one standard manifest with direct LAN image links. The optional GitHub manifest upload targets an already-existing matching release; dispatch does not create a release or rewrite its description. Preparation/fork and build are separate six-hour jobs and stream their logs into Actions.
+Choose one input source. Use `--version` for a stable version with matching
+backend and Cerebra tags, `--run-id` for an existing prepared run, or
+`--fork-run-id` for a new immutable run that reuses a prepared run's inputs.
+Use `--variants` (or `--variant`) to select a comma-separated set from
+`pib4advanced`, `pib4edu`, `pib5advanced`, `pib5edu` and `pib5museum`. The
+default set is `pib4edu,pib5edu`. For a fresh version, `all` prepares and
+builds all supported variants. For a prepared or forked run, `all` uses its
+locked variants.
 
-The default release and manual selection is `pib4edu,pib5edu`. A selected
-set is published as one catalog snapshot and one manifest. The current LAN
-catalog is replaced on publication; versioned run URLs remain available while
-their candidates are retained. Independent runs do not automatically merge.
+A successful build publishes to the LAN and generates one Imager manifest.
+For upload to an existing GitHub Release with the same stable tag, add
+`--publish-manifest`. An identical existing asset is accepted. If the
+existing asset differs and replacement is intended, add `--replace-manifest`
+along with `--publish-manifest`. Use
+[existing-image publication](#publish-existing-images) when images are
+already built and a release must be created.
+
+Open the workflow run to follow validation, preparation, build and the
+requested publication. Check each variant's passing build status, preflight
+and image identity. Input preparation and build use separate six-hour jobs
+and per-run concurrency groups. See [runner operations](runner-operations.md)
+for detached worker state and retry behavior.
+
+## Stable tag builds
+
+Push the builder's stable `vX.Y.Z` tag after the matching backend and
+Cerebra tags are available. The workflow builds `pib4edu,pib5edu`. It reuses
+the immutable run selected by `$version.run` or, if absent,
+`$version.prepared.run`. With neither marker, it prepares inputs and records
+`$version.prepared.run`. It records `$version.run` after a passing build.
+The runner publishes the candidates to the LAN catalog and transfers the
+manifest to a GitHub-hosted job. That job creates the GitHub Release if
+needed and uploads the manifest with the build's direct LAN image URLs.
+
+## Work with immutable runs
+
+Run preparation from the trusted checkout on the host as the configured
+build account. Use `resume` for incomplete input preparation and `fork`
+to create a new run after a terminal build failure or a recipe change.
+Interactive preparation, resume and fork use tmux.
+
+```bash
+bash scripts/prepare-run.sh prepare --version vX.Y.Z --variant pib4edu,pib5edu
+bash scripts/prepare-run.sh resume RUN_ID
+bash scripts/prepare-run.sh fork RUN_ID
+bash scripts/build-image.sh RUN_ID pib5edu
+```
+
+Use `--all` to prepare every supported variant or `--direct-llm` for that
+frozen profile. Record the prepared or forked run ID from the terminal.
+A fork hard-links inputs and source trees within the same storage and
+freezes the staged recipe. Select variants present in the run's build lock.
+
+`prepare-run.sh` renders the local checkout into the writable stage under
+the recipe-stage and shared image-build locks. It refuses to replace the
+recipe while a preparation, fork or variant tmux session is active.
+`prepare-run.sh stage` stages the checkout with no worker. After recipe
+changes, drain workers and have an administrator
+[refresh the trusted snapshot](host-setup.md#refresh-the-installed-ci-helpers)
+from the trusted checkout before preparing or forking. Staging neither fetches
+upstream revisions nor installs privileged code.
+
+To select a manually prepared run for the stable tag, wait for
+`E2_INPUT_PREPARATION_PASS` with the requested version and both release
+variants, then record it as the build account:
+
+```bash
+stage="$(python3 scripts/host-settings.py get stage_root)"
+bash "$stage/recipe/pib-e2-mark-release-prepared" RUN_ID
+```
+
+The helper refuses to replace an existing prepared marker. Use a manual
+`fork_run_id` dispatch to build a new run while keeping the tag markers.
+A tag-workflow retry can keep selecting a run with a terminal failure.
 
 ## Use the Imager manifest
 
-The full image exceeds GitHub's release asset size limit. GitHub hosts the
-manifest, and the always-on build host serves the image independently of
-Actions. Open the manifest in Raspberry Pi Imager 2.x from the build host's
-LAN to download the image and use Imager customization. The manifest contains
-the direct download URL, compressed and extracted sizes and SHA-256 values,
-the variant name and preflight result. Run provenance and pinned source revisions are recorded in the candidate local `.manifest.json` sidecar.
+For an ordinary manual dispatch, get `IMAGER_RUN_MANIFEST_URL` from
+**Publish verified image for Imager**. It points to the catalog for that
+specific run. `IMAGER_OS_MANIFEST_URL` points to the current catalog, which
+changes on the next publication. From the builder's LAN, open the desired
+catalog in Raspberry Pi Imager 2.x with `rpi-imager --repo URL` and verify
+the selected entries and their direct image URLs.
+[Raspberry Pi Imager options](https://github.com/raspberrypi/rpi-imager#custom-repository)
 
-Manifest generation checks the compressed artifact against its build status
-and checksum sidecar. When extracted-image identity is missing from provenance,
-it calculates that identity by streaming the image through `zstd` without loading the full image into memory.
+The **Create the Raspberry Pi Imager manifest** step prints
+`PIB_RELEASE_MANIFEST` with the generated file path in the self-hosted
+runner's `RUNNER_TEMP`. A manual build with `publish_manifest=false` leaves
+it there and skips artifact transfer and GitHub Release upload. Use the
+LAN catalog, or retrieve the generated file from the host if needed.
 
-See the [LAN service guide](host-setup.md#always-on-imager-lan-service) for
-catalog access and local publication. Use the
-[workflow skill](../skills/pib-image-builder-workflow/SKILL.md) to dispatch and
-monitor builds, or the [runner guide](runner-operations.md) for runner setup
-and recovery.
+For a stable tag build or a manual dispatch with `publish_manifest=true`,
+look for the `pib-imager-manifest` Actions artifact and the
+`.rpi-imager-manifest` asset on the matching GitHub Release. Use the
+downloaded manifest as a custom repository file in Imager 2.x while
+connected to the builder's LAN. GitHub hosts the manifest and the always-on
+build host serves the image. Verify the actual release asset when release
+publication is requested.
+
+The manifest includes the variant entries and direct URLs, compressed and
+extracted sizes and SHA-256 values, and the `cloudinit-rpi` customization
+format. Check the matching candidate's local `.manifest.json` sidecar for
+passed preflight and pinned source revisions. Manifest generation verifies
+the compressed image against build status and its checksum sidecar. When
+extracted-image identity is missing, it streams the image through `zstd`
+and logs `RAW_IDENTITY_RECONSTRUCT_PASS`. For physical boot verification,
+see [first boot](first-boot.md).
+
+## Publish a run to the LAN
+
+Each successful workflow build publishes its selected candidates before
+generating the manifest. To publish an already built run directly, use the
+[healthy LAN service](host-setup.md#always-on-imager-lan-service) and run as
+the build account:
+
+```bash
+stage="$(python3 scripts/host-settings.py get stage_root)"
+python3 "$stage/recipe/pib-e2-ci-image-http-server" publish RUN_ID pib5edu
+```
+
+Publishing replaces the current LAN catalog with the selected set.
+Versioned catalogs remain available while their candidates are retained.
+Re-publishing the same run can refresh catalog text when its candidate
+identity is unchanged. Choose `all` for all variants in the locked run
+when they have all passed. A changed candidate identity requires a new
+run. Independent runs do not automatically merge.
+
+To generate a portable manifest file outside Actions after publication,
+use the LAN origin from `IMAGER_OS_MANIFEST_URL` without `/os-list.json`:
+
+```bash
+PIB_E2_IMAGER_BASE_URL='http://BUILDER_LAN_IP:8765' \
+  python3 scripts/create-release-manifest.py RUN_ID pib5edu
+```
+
+The generator prints the file path. Copy it to an Imager 2.x workstation
+on the LAN, open it as a custom repository and verify the image URL.
 
 ## Publication security
 
-Restrict release tag publication and host access to authorized operators.
-Keep prepared inputs and generated images on the build host, and keep runner
-tokens and other credentials out of Git and logs. Fork pull requests use
-GitHub-hosted validation. The ARM64 build job has `contents: read` and transfers only the manifest as an
-Actions artifact. The separate GitHub-hosted `publish` job has `contents: write`
-and attaches it to the release. The image remains on the build host.
+Restrict release tags and self-hosted runner access to trusted maintainers
+and workflow code. Keep prepared inputs, images and credentials off Git.
+The self-hosted jobs use `contents: read`. The build job uses the
+`pib-image-builder` environment. Release upload in both workflows runs in
+a separate GitHub-hosted job with `contents: write` and the
+`pib-release-publish` environment. Configure protection rules there when
+release approval is required.
 
-By default, publication uses the automatically issued `GITHUB_TOKEN` for this
-repository. No personal access token or manual secret is required. If a separate
-credential is necessary, create the `pib-release-publish` environment under
-Repository Settings > Environments and add an environment secret named
-`PIB_RELEASE_TOKEN`. Use a fine-grained token restricted to the target repository
-with Contents read/write permission. The publisher uses that secret when set
-and otherwise uses the automatic token. Configure expiration and rotation for
-any separately managed token. Do not put its value in workflow inputs or Git.
+The build workflow uses the automatic repository token unless the
+`pib-release-publish` environment supplies `PIB_RELEASE_TOKEN`. If a
+separate credential is required, use a fine-grained token limited to the
+target repository with Contents read/write permission. Keep the token in
+the environment secret, and configure its expiration and rotation.
+**Publish existing images** uses the automatic repository token. Its
+publishing job requires repository or organization policy to permit
+Contents write. The build workflow also needs that permission when it
+uses the automatic token.
 
-The automatic token also requires repository or organization policy to permit
-Contents write for the publishing job. Environment protection rules can require
-approval before the job receives its credentials. The manifest artifact is
-available to signed-in users with repository read access before release approval.
-Approval controls release publication, not access to the workflow artifact.
-
-The manifest artifact is retained for 30 days. Repository or organization
-retention limits must permit this duration. To transfer artifacts, the runner
-needs outbound HTTPS access to `results-receiver.actions.githubusercontent.com`
-and `*.blob.core.windows.net`. See the
+Only the manifests are transferred as Actions artifacts. Users with
+repository read access can download those artifacts before release approval.
+Build manifests transferred for release have 30-day artifact retention.
+Existing-image export artifacts have seven-day retention. Artifact
+transfer requires outbound HTTPS to the endpoints in the
 [GitHub runner network requirements](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#communication).
-
-Do not commit generated images, prepared inputs or credentials. See the [dependency lifecycle policy](dependency-lifecycle-policy.md) and [build backlog](backlog.md) for component selection and planned work.
 
 ## Publish existing images
 
-Use **Actions → Publish existing images → Run workflow** on the default branch.
-Enter the stable version, such as `v0.7.24`. The default variants are
-`pib5edu,pib5advanced`; change the comma-separated list as needed. If more
-than one published run matches a variant and version, supply the matching
-immutable run IDs in `run_ids` to select them explicitly.
-
-The workflow exports manifests from the worker's existing publication index
-and verifies the recorded build status, provenance, image size and identities
-under the publication lock. It does not rebuild or reread the large image files.
-It relies on the worker preserving the verified candidates. A separate
-GitHub-hosted job creates the release when absent and uploads the manifests.
-For a new tag, the release points to the workflow's default-branch commit.
-Existing release metadata and unrelated assets are preserved. An identical asset is accepted; a different asset with the same name requires explicit replacement through the build workflow.
-
-From a shell with an authenticated GitHub CLI:
+Use **Actions → Publish existing images → Run workflow** on the default
+branch. Enter the stable version and the variants, which default to
+`pib5edu,pib5advanced`. Set `combined=true` for one manifest containing
+the selection. The default emits a separate file for each variant. When
+multiple published runs match, pass the exact comma-separated immutable
+`run_ids` that contain the requested candidates.
 
 ```bash
 gh workflow run publish-existing-images.yml --repo OWNER/REPO --ref main \
   -f version=v0.7.24 -f variants=pib4edu,pib5edu -f combined=true
 ```
 
-The publishing job uses the repository's automatic token with Contents write
-permission. The worker receives read access only. The existing LAN service
-continues to serve the image bytes. This workflow exports a release manifest and does not change the current LAN catalog. Verify that every requested variant is present in the release asset after publication.
+Replace `main` with the actual default branch for repositories that use
+another name. The self-hosted job exports manifests from the publication
+index under the publication lock. It verifies recorded build status,
+provenance, image sizes and identities without rebuilding or rehashing
+the large images. The separate publishing job creates the release if
+absent. If it creates the tag, it points at the workflow's default-branch
+commit. The LAN service continues serving the existing image URLs and the
+current LAN catalog remains as it was.
 
+The build workflows and the existing-image workflow preserve existing
+release metadata and unrelated assets. Asset names are
+`VARIANT-vX.Y.Z.rpi-imager-manifest` for one variant and
+`pib-multi-vX.Y.Z.rpi-imager-manifest` for a set. An identical asset is
+accepted. A differing asset with the same name requires explicit
+replacement through the manual build workflow. Verify the uploaded
+asset's size, SHA-256 and entries for the requested variants.
 
 ## Publish a combined LAN catalog from separate runs
 
-Normal publication replaces the current LAN catalog with the selected run.
-To explicitly select images from separate published runs of the same stable
-version, refresh the staged recipe and restart `pib-e2-image-http.service` with the updated code before running the command on the builder account. The command refuses an older running service:
+To combine separately published runs for the same stable version, first
+[stage and restart the LAN service](host-setup.md#always-on-imager-lan-service)
+if it is running older catalog code. Then run as the build account:
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
@@ -106,13 +222,14 @@ python3 "$stage/recipe/pib-e2-ci-image-http-server" publish-combined \
   --version vX.Y.Z --runs RUN_ID_4,RUN_ID_5 --variants pib4edu,pib5edu
 ```
 
-The command validates the published candidates and checks their HTTP sizes
-before atomically switching the current catalog. It preserves the original
-versioned image URLs and copies no images. Ambiguous or unused run IDs fail
-without changing the catalog. A later normal publication replaces the combined
-catalog. To restore a retained catalog, republish its original run or repeat the
-combined command with its source run IDs. Cleanup preserves all active source
-runs. Once replaced, a source may be removed by cleanup.
+The command validates the published candidates and their HTTP sizes, then
+switches the current catalog atomically. It preserves the original
+versioned image URLs. Ambiguous or unused run IDs fail before the switch.
+Check `/os-list.json` and each image URL from the LAN. A later normal
+publication replaces the combined catalog. To restore it while the
+candidates are retained, repeat the combined command with its source run
+IDs. Cleanup preserves active source runs and may remove inactive ones.
 
-Verify `/os-list.json` and both image URLs from the LAN. Publish the GitHub
-Release separately with **Publish existing images** and `combined=true`.
+For a combined GitHub Release asset, use
+[existing-image publication](#publish-existing-images) with `combined=true`
+and verify the release separately.
