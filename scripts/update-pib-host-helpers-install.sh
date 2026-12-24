@@ -131,18 +131,41 @@ if [[ "$lock_only" != true ]]; then
   changed=false
   install_checked_file "$sudoers_source" /etc/sudoers.d/pib-build-control 0440
   visudo -c -f /etc/sudoers.d/pib-build-control
-  unit_was_present=false
-  [[ ! -e /etc/systemd/system/pib-image-http.service ]] || unit_was_present=true
-  install_checked_file "$unit_source" /etc/systemd/system/pib-image-http.service 0644
-  # A newly installed builder service must survive reboot.
-  if [[ "$unit_was_present" == false ]]; then
+  # BEGIN HTTP ACTIVATION
+  activate_http_unit() {
+    local source=$1 unit=$2 pending=$3 pending_exists=false
+    if [[ -e "$pending" || -L "$pending" ]]; then
+      [[ -f "$pending" && ! -L "$pending" && "$(stat -c '%u:%a' "$pending")" == "$(stat -c '%u' "$(dirname -- "$pending")"):600" ]] \
+        || die 'unsafe HTTP activation marker'
+      pending_exists=true
+    fi
+    if [[ -e "$unit" || -L "$unit" ]]; then
+      [[ -f "$unit" && ! -L "$unit" ]] && cmp -s "$source" "$unit" || die 'HTTP unit differs'
+      if [[ "$pending_exists" != true ]]; then
+        [[ "$(systemctl is-enabled pib-image-http.service)" == enabled ]] || die 'HTTP unit is disabled'
+      fi
+    else
+      if [[ "$pending_exists" != true ]]; then
+        (umask 077; set -C; : >"$pending") || die 'cannot record HTTP activation'
+        pending_exists=true
+      fi
+      install_checked_file "$source" "$unit" 0644
+    fi
     systemctl daemon-reload
-    systemctl enable pib-image-http.service
-  fi
+    if [[ "$pending_exists" == true ]]; then
+      systemctl enable pib-image-http.service
+    fi
+    [[ "$(systemctl is-enabled pib-image-http.service)" == enabled ]] || die 'HTTP unit is not enabled'
+    if [[ "$pending_exists" == true ]]; then rm -- "$pending"; fi
+  }
+  # END HTTP ACTIVATION
+  activate_http_unit "$unit_source" /etc/systemd/system/pib-image-http.service \
+    /etc/systemd/system/.pib-image-http-enable-pending
+  # Validate the effective configuration before restarting a running service.
+  http_port="$(/usr/local/libexec/pib-host-settings http-port)"
   # Always reload and restart on refresh, including retries after a failed restart.
   systemctl daemon-reload
   systemctl restart pib-image-http.service
-  http_port="$(/usr/local/libexec/pib-host-settings http-port)"
   [[ "$(systemctl is-enabled pib-image-http.service)" == enabled ]] \
     || die 'HTTP service is disabled; restore its intended enablement during cutover'
   ready=false

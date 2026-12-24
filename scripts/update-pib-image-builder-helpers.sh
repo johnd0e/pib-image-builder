@@ -50,8 +50,16 @@ if [[ "$lock_only" != true ]]; then
     [[ -f "$installed_unit" && ! -L "$installed_unit" && "$(stat -c '%U:%G' "$installed_unit")" == root:root ]] \
       && cmp -s "$temporary/tree/recipe/pib-image-http.service" "$installed_unit" \
       || { echo 'Installed HTTP unit differs; preserve and review its settings before cutover.' >&2; exit 1; }
-    [[ "$(systemctl is-enabled pib-image-http.service)" == enabled ]] \
-      || { echo 'HTTP unit must be enabled for reboot; review enablement before refresh.' >&2; exit 1; }
+    pending=/etc/systemd/system/.pib-image-http-enable-pending
+    if [[ -e "$pending" || -L "$pending" ]]; then
+      [[ -f "$pending" && ! -L "$pending" && "$(stat -c '%U:%G:%a' "$pending")" == root:root:600 ]] \
+        || { echo 'Unsafe HTTP activation marker.' >&2; exit 1; }
+    else
+      [[ "$(systemctl is-enabled pib-image-http.service)" == enabled ]] \
+        || { echo 'HTTP unit must be enabled for reboot; review enablement before refresh.' >&2; exit 1; }
+      python3 "$project/scripts/host-settings.py" http-port >/dev/null \
+        || { echo 'HTTP service environment is unsupported; correct it before refresh.' >&2; exit 1; }
+    fi
   fi
   visudo -c -f "$temporary/tree/recipe/pib-build-control.sudoers"
   systemd-analyze verify "$temporary/tree/recipe/pib-image-http.service"
