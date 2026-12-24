@@ -15,6 +15,8 @@ import sys
 import tarfile
 import time
 
+from qemu_virt import machine_args
+
 RUN = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+")
 VARIANTS = {"pib4advanced", "pib4edu", "pib5advanced", "pib5edu", "pib5museum"}
 NAMES = {"image.img.zst", "manifest.json", "status", "matrix.log", "build.log", "build-lock.json"}
@@ -342,10 +344,7 @@ def main():
     sock = job / "output.sock"
     require(len(str(sock).encode()) < 100 and all("," not in str(p) for p in (job, args.firmware_code)),
             "path unsuitable for QEMU")
-    command = [
-        "qemu-system-aarch64", "-machine", "virt,accel=kvm", "-cpu", "host",
-        "-smp", str(args.cpus), "-m", str(args.memory_mib), "-display", "none", "-monitor", "none",
-        "-serial", f"file:{job / 'console.log'}",
+    command = machine_args(args.cpus, args.memory_mib, job / "console.log") + [
         "-drive", f"if=pflash,format=raw,readonly=on,file={args.firmware_code.resolve()}",
         "-drive", f"if=pflash,format=raw,file={job / 'vars.fd'}",
         "-drive", f"if=none,id=os,format=qcow2,file={overlay}", "-device", "nvme,drive=os,serial=PIBWORK",

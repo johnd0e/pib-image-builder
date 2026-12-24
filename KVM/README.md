@@ -104,6 +104,33 @@ pib5edu-v0.7.23.rpi-imager-manifest. Multiple variants use
 pib-multi-v0.7.23.rpi-imager-manifest. The run ID remains in the image URL
 and provenance for immutable artifact lookup.
 
+## Test a built image in KVM
+
+The manually dispatched **Test PIB image boot** workflow boots a single
+candidate from an immutable build run. It uses ARM64 KVM and a Debian cloud
+kernel with virtio devices. The source image is decompressed into a private
+job directory and the guest writes only to a disposable qcow2 overlay.
+Network access is restricted by QEMU. The test checks the first-boot completion
+marker, removal of the startup archive and the local Cerebra HTTP endpoint.
+
+The runner needs access to /dev/kvm, QEMU, Debian package indexes and download
+access, and space for the sparse raw image, overlay and kernel kit. The kit is
+downloaded without installing host packages. Console and QEMU logs remain in
+`~/pib-image-boot-tests/<workflow-run>-<attempt>/`; large temporary files are
+removed after the test. Inspect these private logs on the host if the test
+fails. A hard host crash may leave temporary files for manual cleanup.
+
+This test uses a generic kernel and virtual devices. It does not validate the
+Pi firmware, the Pi kernel, hardware-specific services or desktop interaction.
+Physical acceptance remains necessary for those properties.
+
+For a local run on the ARM64 builder, use a new private job directory:
+
+```bash
+python3 KVM/boot-image.py --image /path/to/candidate.img.zst \
+  --job "$HOME/pib-image-boot-tests/local-001" --timeout 3300
+```
+
 ## Local checks
 
 From the repository root, run `python3 KVM/test-kvm-build.py`.

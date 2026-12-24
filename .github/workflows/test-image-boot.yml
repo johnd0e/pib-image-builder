@@ -1,0 +1,39 @@
+name: Test PIB image boot
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Immutable build run ID containing one candidate image
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pib-image-boot-test
+  cancel-in-progress: false
+
+jobs:
+  boot:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot candidate on disposable ARM64 KVM disk
+        env:
+          PIB_RUN_ID: ${{ inputs.run_id }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$PIB_RUN_ID" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+          root="$(python3 scripts/host-settings.py get data_root)/candidate"
+          shopt -s nullglob
+          images=("$root/$PIB_RUN_ID/"*.img.zst)
+          (("${#images[@]}" == 1)) || { echo 'Expected exactly one candidate image'; exit 1; }
+          base="$HOME/pib-image-boot-tests"
+          mkdir -p -m 700 "$base"
+          job="$base/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python3 KVM/boot-image.py --image "${images[0]}" --job "$job" --timeout 3300
