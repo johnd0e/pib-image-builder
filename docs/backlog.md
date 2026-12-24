@@ -290,3 +290,14 @@ the hostname as an indirect selector is a lower-priority fallback.
 
 Assess feasibility, compatibility and the implications for image size, offline
 installation and validation before choosing an approach.
+
+## Design robot-face Imager icons
+
+Create two distinct robot-face icons for PIB 4 and PIB 5, with a clear
+model number (4 or 5) visible at Imager list size. Use SVG or PNG and
+verify the result at small sizes.
+
+Apply the matching icon to each hardware variant in the builder's Imager
+catalog, GitHub Release manifests, and the shared manifest published to
+files.pib.rocks. Update the publication assets and links as needed, and
+verify that the icon URLs resolve for each published manifest.
