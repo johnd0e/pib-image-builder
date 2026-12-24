@@ -34,3 +34,14 @@ Switch the authorized host to the renamed builder during a maintenance window. R
 2. With writers stopped, restore the old config, helpers, staged recipe, trusted selector, sudoers, tmpfiles and HTTP service configuration. Storage stays at its original paths. Preserve valid records written during maintenance. Keep incomplete new runs for diagnosis under existing retention and reject their markers if the old release cannot use them.
 3. Remove the new launch paths and sudo grants from service, restore the previous lock configuration, and verify lock identity and permissions. Restore the previous default-branch workflow routing with a normal revert or a reviewed forward change, and restore the old runner label. Start the restored runner and verify it is online with the old label. Verify the workflow and runner agree before re-enabling admission.
 4. Verify the restored host preflight, trusted snapshot, Imager health, feed, icon and artifact. Use fresh inputs for a rollback canary and apply the same publication controls. Reopen after the restored checks pass. Never rerun Actions runs from before the transition.
+
+## Observed cutover, 2026-12-24
+
+The new HTTP service returned catalog format 2, and the retained catalog,
+icon and artifact responded. Host preflight and trusted recipe checks passed.
+The local pib5edu v0.7.24 canary
+`20261224T194821Z-v0.7.24-412643` passed image preflight and verification
+with exit 0. Evidence is in `/home/pib/pib-cutover-canary.log` on the worker.
+The runner returned online with label `pib-image-builder` and all three
+workflows were enabled. The canary was not published. Rollback and physical
+first boot were not exercised.

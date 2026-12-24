@@ -1,5 +1,7 @@
 # Portable builder and shared download cache
 
+See [experiment status](experiment-status.md) for closed cache and Docker checks and remaining implementation work. The measurements and operator decisions below retain their original scope.
+
 ## Goal
 
 Remove dependencies on a predefined host account and reuse verified downloads across builds. Preserve the target image's PIB account and existing immutable run contracts.

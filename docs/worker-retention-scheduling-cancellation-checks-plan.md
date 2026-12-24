@@ -1,5 +1,7 @@
 # Worker Retention, Scheduling, and Cancellation Verification Plan
 
+Cache eviction, hard links, partials and the rendered hook are verified. See [results](worker-retention-scheduling-cancellation-checks-results.md#cache-partials-and-preparation-hook-2026-12-24). Section 4 remains open. See [experiment status](experiment-status.md).
+
 This plan gathers evidence for [the operational backlog assessment](backlog.md#assess-long-running-operation-cache-retention-and-build-cancellation). Run the live-worker and historical checks first. Run the destructive or lifecycle cases only on a separately authorized disposable runner. Save the evidence in a local report with UTC timestamps, checkout SHA, installed helper hashes, command outcomes and scope.
 
 See the [check results](worker-retention-scheduling-cancellation-checks-results.md) for the completed live snapshot, history review and isolated 64 MiB cache fixtures. The remaining controlled cases below are pending.

@@ -1,5 +1,7 @@
 # Active E2 Naming Implementation Plan
 
+Source changes merged in PR 33. The worker cutover and normal canary passed; see the [cutover record](e2-host-cutover-plan.md) and [experiment status](experiment-status.md) for remaining boundaries.
+
 > **For agentic workers:** Use superpowers:executing-plans to implement this plan task by task after review. The host transition is a separate authorized operation.
 
 **Goal.** Adopt neutral names throughout the active locked image builder and produce one recipe for new preparations.

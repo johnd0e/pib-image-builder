@@ -1,5 +1,7 @@
 # PIB image build optimization plan
 
+Current decisions and open rollout gates are summarized in [experiment status](experiment-status.md). Full-size ARM64 measurements supersede the earlier synthetic trials; do not repeat them without a specific change or new evidence.
+
 ## Goal
 
 Reduce preparation and build time, NVMe traffic, and peak disk use on the dedicated ARM64 builder. Preserve the frozen-run contract, image preflight, compressed and extracted image identity, and Raspberry Pi Imager compatibility. The changes and numeric gates below are proposals. The initial plan contained no measurements. See the synthetic experiment results below.

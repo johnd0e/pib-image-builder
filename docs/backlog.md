@@ -1,5 +1,7 @@
 # Backlog
 
+[Experiment status](experiment-status.md) records closed checks and remaining acceptance work.
+
 ## Discover release capabilities and generate the build plan
 
 See the [dependency lifecycle policy](dependency-lifecycle-policy.md). The build
@@ -101,6 +103,8 @@ Acceptance criteria
 - Test the publisher contract and the URL recorded in the manifest.
 
 ## Assess long-running operation, cache retention and build cancellation
+
+**Status:** Cache eviction and partial cleanup are verified on isolated fixtures. Scheduling and Actions cancellation remain open. See [results](worker-retention-scheduling-cancellation-checks-results.md).
 
 Cache age, size and free-space policies, preview/apply and protection for locked
 entries already exist. Check whether cleanup is sufficient on the actual

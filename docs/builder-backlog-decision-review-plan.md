@@ -1,5 +1,7 @@
 # Builder backlog decision review
 
+Status and subsequent evidence are tracked in [experiment status](experiment-status.md). The decisions below retain their original review context.
+
 Reviewed against checkout d11bc99. This document records proposed priorities and remaining choices. It authorizes no worker changes.
 
 | Backlog item | Disposition and decision |

@@ -35,7 +35,9 @@ For run 51406746719, attempt 1, preparation took 325 s, build 1357 s and the job
 
 The live `systemctl list-units` snapshot showed two active runner services and no matching preparation/build unit. `lslocks -o COMMAND,PID,TYPE,MODE,PATH --notruncate` showed no stage/build lock at that instant. No cancellation was issued. A snapshot cannot establish behavior during active work.
 
-## Remaining checks
+## Earlier remaining checks
+
+Cache pressure, hard-link, partial and rendered-hook checks were completed in the later sections below. Scheduling and cancellation remain open.
 
 Use a separately authorized disposable runner and lab repository for queued/running cancellation, interleaved jobs, worker shutdown, lock release, retries and memory peaks. Compare actual queue policies on the same workload. Verify retention under real pressure and active/partial entries in an isolated filesystem. The small fixture establishes only the tested unshared and hard-linked object behavior.
 

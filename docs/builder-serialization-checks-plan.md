@@ -1,5 +1,7 @@
 # Builder Serialization Verification Plan
 
+The implementation is deployed. Only the [disposable-worker acceptance experiment](builder-admission-plan.md#acceptance-experiment) remains open. Earlier baseline instructions below describe the pre-implementation state.
+
 Use this plan to establish the current behavior and later test a candidate for [serialization and waiting](backlog.md#serialize-builder-operations-and-wait-for-completion). It builds on the [retention, scheduling and cancellation checks](worker-retention-scheduling-cancellation-checks-plan.md). Source review and existing local fixtures establish the current timeout behavior. Do not reproduce the ten-minute timeout on the working runner. The backlog still requires concurrency, cancellation, failure and recovery checks on a disposable worker; these do not require a ten-minute lock hold.
 
 See the [check results](builder-serialization-checks-results.md) for the completed live snapshot, source review and local fixture results. The proposed change still needs checks after implementation. Use local fixtures for deadline behavior and a disposable worker for the concurrency, cancellation, failure and recovery cases required by the backlog.
