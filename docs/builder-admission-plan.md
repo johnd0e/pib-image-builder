@@ -23,3 +23,11 @@ Use a controlled clock to verify that waiting can cross the former 600-second ca
 ## Dependencies
 
 Coordinate the admission section with the trusted-recipe plan. Explicit stopping of an active worker is covered by the cancellation plan. Any future workflow-wide queue or tighter short-budget admission policy needs separate operator approval if it changes how accepted jobs wait.
+
+## Local candidate
+
+The local candidate implements deadline propagation, bounded lock waiting and
+staged recipe verification. See the [verification results](builder-serialization-checks-results.md)
+for local checks and remaining integration limits. The worker and deployed
+helpers require separate rollout. New prepared runs or forks are needed to
+use the new frozen recipe.

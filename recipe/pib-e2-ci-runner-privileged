@@ -23,18 +23,20 @@ valid_selection() {
 action=${1:-}
 case "$action" in
   prepare-start)
-    [[ $# == 4 && $2 =~ ^[0-9]+$ && $3 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
-    prepare_id=$2 prepare_version=$3 prepare_variant=$4
+    [[ $# == 6 && $2 =~ ^[0-9]+$ && $3 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
+    prepare_id=$2 prepare_version=$3 prepare_variant=$4 prepare_deadline=$5 prepare_digest=$6
+    [[ "$prepare_deadline" =~ ^[1-9][0-9]{0,10}$ && ( -z "$prepare_digest" || "$prepare_digest" =~ ^[0-9a-f]{64}$ ) ]] || usage
     valid_selection "$prepare_variant" || usage
     ;;
   start)
-    [[ $# == 3 || $# == 4 ]] || usage
+    [[ $# == 3 || $# == 4 || $# == 5 ]] || usage
     run_id=$2
     selection_name=$3
     runtime_limit_seconds=${4:-21600}
     [[ "$runtime_limit_seconds" =~ ^[0-9]+$ ]] \
       && (( runtime_limit_seconds > 0 && runtime_limit_seconds <= 21600 )) || usage
     [[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+    if [[ $# == 5 ]]; then [[ "$5" =~ ^[1-9][0-9]{0,10}$ ]] || usage; fi
     valid_selection "$selection_name" || usage
     if [[ "$selection_name" == all ]]; then selection=(--all); else selection=(--variant "$selection_name"); fi
     ;;
@@ -169,9 +171,25 @@ if [[ "$action" == prepare-start ]]; then
     exit 0
   fi
   [[ ! -e "$directory/$prepare_id.log" ]] || die 'previous preparation lost its worker; inspect its log'
-  systemd-run --quiet --collect --unit="$unit" --uid=pib --gid=pib \
-    --property=Type=exec --property=RuntimeMaxSec=21600s --property=TimeoutStopSec=30s \
-    /bin/bash /home/pib/e2-stage/recipe/pib-e2-ci-prepare-worker "$prepare_id" "$prepare_version" "$prepare_variant"
+  [[ "$prepare_digest" =~ ^[0-9a-f]{64}$ ]] || die 'new preparation requires a staged recipe digest'
+  now="$(date +%s)"
+  (( prepare_deadline > now )) || { echo E2_DEADLINE_EXPIRED >&2; exit 75; }
+  (( prepare_deadline <= now + 21600 )) || prepare_deadline=$((now + 21600))
+  remaining=$((prepare_deadline - now))
+  # Hold the stage lock while checking and running the selected recipe.
+  gate='
+    set -Eeuo pipefail
+    stage=$1 id=$2 version=$3 variant=$4 deadline=$5 expected=$6
+    source "$stage/recipe/pib-e2-lock-budget"
+    exec 7<"$stage/.recipe-stage.lock"
+    pib_e2_wait_lock 7 shared recipe-staging "$deadline" || exit $?
+    [[ "$(pib_e2_recipe_digest "$stage/recipe")" == "$expected" ]] || { echo E2_RECIPE_STAGE_CHANGED >&2; exit 1; }
+    (( $(pib_e2_now) < deadline )) || { echo E2_DEADLINE_EXPIRED >&2; exit 75; }
+    exec /bin/bash "$stage/recipe/pib-e2-ci-prepare-worker" "$id" "$version" "$variant" "$deadline"
+  '
+  systemd-run --quiet --collect --expand-environment=no --unit="$unit" --uid=pib --gid=pib \
+    --property=Type=exec --property="RuntimeMaxSec=${remaining}s" --property=TimeoutStopSec=30s \
+    /bin/bash --noprofile --norc -c "$gate" -- /home/pib/e2-stage "$prepare_id" "$prepare_version" "$prepare_variant" "$prepare_deadline" "$prepare_digest"
   echo "E2_CI_PREPARE_STARTED id=$prepare_id unit=$unit"
   exit 0
 fi
@@ -294,18 +312,22 @@ case "$action" in
     trusted_dir="$(/usr/local/libexec/pib-e2-trusted-recipe select "$run_dir/recipe-manifest.json")" \
       || die 'frozen recipe has no matching root-owned snapshot; refresh helpers and fork the run'
     worker="$trusted_dir/pib-build-e2-locked-variants"
+    now="$(date +%s)"
+    worker_deadline=$((now + runtime_limit_seconds))
+    if [[ $# == 5 ]]; then (( $5 < worker_deadline )) && worker_deadline=$5; fi
+    (( worker_deadline > now )) || { echo E2_DEADLINE_EXPIRED >&2; exit 75; }
+    runtime_limit_seconds=$((worker_deadline - now))
     printf '%s\n' "$run_id" >"$started_file.tmp"
     mv -- "$started_file.tmp" "$started_file"
     printf -v worker_command '%q ' /bin/bash "$worker" "$lock_file" "${selection[@]}"
     printf -v status_tmp '%q' "$status_file.tmp"
     printf -v status_target '%q' "$status_file"
-    worker_deadline="$(( $(date +%s) + runtime_limit_seconds ))"
     retryable_tmp="$retryable_file.tmp"
     printf -v retryable_tmp_q '%q' "$retryable_tmp"
     printf -v retryable_target_q '%q' "$retryable_file"
     printf -v started_file_q '%q' "$started_file"
     printf -v trusted_dir_q '%q' "$trusted_dir"
-    worker_script="export PIB_E2_TRUSTED_RECIPE_DIR=$trusted_dir_q; export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=600; set +e; $worker_command; rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'E2_CI_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
+    worker_script="export PIB_E2_TRUSTED_RECIPE_DIR=$trusted_dir_q; export PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline PIB_E2_LOCK_WAIT_MAX_SECONDS=21600; set +e; $worker_command; rc=\$?; if [[ \"\$rc\" == 75 ]]; then printf 'LOCK_BUSY\\n' >$retryable_tmp_q; mv -- $retryable_tmp_q $retryable_target_q; rm -f -- $status_tmp $status_target $started_file_q; printf 'E2_CI_WORKER_RETRYABLE reason=lock-busy\\n'; exit 0; fi; printf '%s\\n' \"\$rc\" >$status_tmp; mv -- $status_tmp $status_target; printf 'E2_CI_WORKER_EXIT rc=%s\\n' \"\$rc\"; exit \"\$rc\""
     systemd-run --quiet --collect --expand-environment=no --unit="$systemd_unit" \
       --property=Type=exec --property=Restart=no --property=MemoryAccounting=yes --property=CPUAccounting=yes \
       --property="RuntimeMaxSec=${runtime_limit_seconds}s" --property=TimeoutStopSec=30s \

@@ -296,7 +296,11 @@ def render(text, name, cfg):
                    "target_free_bytes": "--target-free-bytes", "partial_age_days": "--partial-older-than-days"}
         flags = " ".join(f"{options[key]} {value}" for key, value in sorted(policy.items()))
         if flags:
-            marker = "wait_for_lock -s 9 image-build\n"
+            marker = 'pib_e2_wait_lock 9 shared image-build "$admission_deadline" || exit $?\n'
+            if marker not in text:
+                marker = "wait_for_lock -s 9 image-build\n"
+            if marker not in text:
+                raise ValueError("preparation cache policy insertion point is missing")
             command = f'python3 "$stage/pib_download_cache.py" --root {cfg["cache_root"]} prune {flags} --apply\n'
             text = text.replace(marker, marker + command)
     if name == "bootstrap-pib-e2-host-install.sh":

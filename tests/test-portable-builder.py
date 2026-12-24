@@ -171,6 +171,9 @@ class HostTests(unittest.TestCase):
         self.assertIn('"$(realpath -e -- /srv/pib-stage)" == /srv/pib-stage', wrapper)
         preparation = self.render("pib-e2-prepare-inputs")
         self.assertIn('prune --older-than-days 30 --max-size-bytes 100 --apply', preparation)
+        self.assertLess(preparation.index('pib_e2_wait_lock 9 shared image-build'),
+                        preparation.index('prune --older-than-days 30'))
+        self.assertEqual(preparation.count('prune --older-than-days 30'), 1)
         for policy in ({"max_age_days": -1}, {"unknown": 2}, {"max_size_bytes": True}):
             with self.assertRaises(ValueError):
                 host.validate(dict(self.config, cache_policy=policy))

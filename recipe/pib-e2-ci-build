@@ -42,6 +42,8 @@ logs="$logs_root/$run_id"
 printf 'Build log: %s/matrix.log\n' "$logs"
 
 runner="${PIB_E2_CI_RUNNER:-/usr/local/sbin/pib-e2-ci-runner-privileged}"
+deadline="${PIB_E2_JOB_DEADLINE_EPOCH:-$(( $(date +%s) + worker_runtime_seconds ))}"
+[[ "$deadline" =~ ^[1-9][0-9]{0,10}$ ]] || { echo 'Invalid worker deadline.' >&2; exit 2; }
 # The observer may disappear during a network failure. The systemd worker
 # remains bounded by RuntimeMaxSec; cancellation is an explicit runner action.
 trap 'exit 130' INT
@@ -52,7 +54,7 @@ if ! state="$(sudo -n "$runner" status "$run_id" "$2")"; then
 fi
 case "$state" in
   NOT_STARTED)
-    start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds")"
+    start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds" "$deadline")"
     printf '%s\n' "$start_output"
     if grep -Fq "E2_CI_BUILD_STARTED run_id=$run_id " <<<"$start_output"; then
       : # Worker lifetime is independent of this observer.
@@ -64,7 +66,7 @@ case "$state" in
     fi
     ;;
   RETRYABLE:LOCK_BUSY|RETRYABLE:CAPACITY)
-    start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds")"
+    start_output="$(sudo -n "$runner" start "$run_id" "$2" "$worker_runtime_seconds" "$deadline")"
     printf '%s\n' "$start_output"
     if grep -Fq "E2_CI_BUILD_STARTED run_id=$run_id " <<<"$start_output"; then
       : # Worker lifetime is independent of this observer.

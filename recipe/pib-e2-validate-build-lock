@@ -116,6 +116,11 @@ if any(isinstance(item, dict) and Path(item.get("path", "")).name == "pib_downlo
        for item in recipe_manifest.get("files", [])):
     required_recipe.add("pib_download_cache.py")
 
+# Older immutable runs use the previous lock-wait implementation.
+if any(isinstance(item, dict) and Path(item.get("path", "")).name == "pib-e2-lock-budget"
+       for item in recipe_manifest.get("files", [])):
+    required_recipe.add("pib-e2-lock-budget")
+
 # Older immutable runs predate the optional GHCR recovery helper.
 if any(isinstance(item, dict) and Path(item.get("path", "")).name == "pib-e2-fetch-ghcr-image.py"
        for item in recipe_manifest.get("files", [])):

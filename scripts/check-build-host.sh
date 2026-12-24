@@ -87,39 +87,14 @@ if [[ -n "$verify_run_id" ]]; then
   sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged verify-prepared "$verify_run_id"
 fi
 
+source "$repo_root/recipe/pib-e2-lock-budget"
+
 # Do not reject a queued Actions job for transient low disk space while an
 # orphaned systemd worker is still building. Wait for the real lock, with the
 # workflow deadline as an upper bound, before cleanup/capacity checks.
 exec 9>"$lock_file"
-last_lock_report=0
-max_lock_wait_seconds="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-600}"
-[[ "$max_lock_wait_seconds" =~ ^[0-9]+$ && "$max_lock_wait_seconds" -gt 0 ]] \
-  || { echo 'HOST_PREFLIGHT_FAIL invalid maximum build-lock wait' >&2; exit 2; }
-lock_wait_deadline="$(( $(date +%s) + max_lock_wait_seconds ))"
-if [[ -n "${PIB_E2_JOB_DEADLINE_EPOCH:-}" ]]; then
-  [[ "$PIB_E2_JOB_DEADLINE_EPOCH" =~ ^[0-9]+$ ]] || { echo 'HOST_PREFLIGHT_FAIL invalid Actions job deadline' >&2; exit 2; }
-  publication_reserve_deadline="$((PIB_E2_JOB_DEADLINE_EPOCH - 300))"
-  (( publication_reserve_deadline < lock_wait_deadline )) && lock_wait_deadline="$publication_reserve_deadline"
-fi
-(( lock_wait_deadline > $(date +%s) )) || {
-  echo 'HOST_PREFLIGHT_LOCK_BUSY_TIMEOUT: insufficient job budget remains for cleanup or preparation.' >&2
-  exit 75
-}
-# Exclusive lock availability also waits for preparation/fork workers, which
-# hold shared locks while they download or rewrite inputs.
-while ! flock -n -x 9; do
-  now="$(date +%s)"
-  if (( now >= lock_wait_deadline )); then
-    echo 'HOST_PREFLIGHT_LOCK_BUSY_TIMEOUT: active E2 operation still holds the build lock; no cleanup or preparation was started.' >&2
-    exit 75
-  fi
-  if (( now - last_lock_report >= 30 )); then
-    printf 'HOST_PREFLIGHT_LOCK_WAIT active_build=YES remaining_seconds=%s time=%s\n' \
-      "$((lock_wait_deadline-now))" "$(date -Is)"
-    last_lock_report="$now"
-  fi
-  sleep 5
-done
+lock_wait_deadline="$(pib_e2_deadline)" || exit $?
+pib_e2_wait_lock 9 exclusive image-build "$lock_wait_deadline" || exit $?
 printf 'HOST_BUILD_LOCK_IDLE=PASS time=%s\n' "$(date -Is)"
 
 check_runner_health() {

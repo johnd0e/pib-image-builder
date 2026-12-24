@@ -96,23 +96,12 @@ runs_root="$stage_root/runs"
 [[ -d "$stage_root" && -d "$runs_root" ]] || die 'E2 staging tree is missing; bootstrap the host first'
 [[ "$(findmnt -nro SOURCE --target "$runs_root")" == "$stage_device" ]] || die 'E2 run storage is on an unexpected filesystem'
 
+source "$project_root/recipe/pib-e2-lock-budget"
+admission_deadline="$(pib_e2_deadline)" || exit $?
+export PIB_E2_JOB_DEADLINE_EPOCH="$admission_deadline"
 lock_file="$stage_root/.recipe-stage.lock"
 exec 9>"$lock_file"
-wait_for_lock() {
-  local fd="$1" mode="$2" name="$3" now deadline max_wait job_deadline
-  job_deadline="${PIB_E2_JOB_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
-  max_wait="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-21600}"
-  [[ "$job_deadline" =~ ^[0-9]+$ && "$max_wait" =~ ^[0-9]+$ && "$max_wait" -gt 0 ]] || die 'job lock-wait budget is malformed'
-  deadline="$(( $(date +%s) + max_wait ))"
-  (( job_deadline < deadline )) && deadline="$job_deadline"
-  while ! flock -n $mode "$fd"; do
-    now="$(date +%s)"
-    (( now < deadline )) || die "timed out waiting for $name; no preparation or build was started"
-    printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)"
-    sleep 15
-  done
-}
-wait_for_lock 9 '' recipe-staging
+pib_e2_wait_lock 9 exclusive recipe-staging "$admission_deadline" || exit $?
 
 # Hold a shared image-build lock while replacing staged recipe/helper sources.
 # This detects live builds by their real lock, not by whether an old tmux shell
@@ -121,7 +110,7 @@ build_lock_file='/run/lock/pib-build-e2-image.lock'
 [[ -f "$build_lock_file" && ! -L "$build_lock_file" && -r "$build_lock_file" ]] \
   || die 'shared image-build lock is missing or unreadable; rerun the host bootstrap'
 exec 8<"$build_lock_file"
-wait_for_lock 8 -s image-build
+pib_e2_wait_lock 8 shared image-build "$admission_deadline" || exit $?
 
 for session in pib-e2-prepare-inputs pib-e2-fork-prepared pib-e2-variant-build; do
   if tmux has-session -t "$session" 2>/dev/null; then die "E2 session is active: $session"; fi
@@ -140,6 +129,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+(( $(pib_e2_now) < admission_deadline )) || { echo E2_DEADLINE_EXPIRED >&2; exit 75; }
 temporary="$(mktemp -d "$stage_root/.recipe-stage.XXXXXX")"
 python3 "$settings_tool" render-tree "$recipe_source" "$temporary"
 if [[ -e "$recipe_target" || -L "$recipe_target" ]]; then
@@ -154,13 +144,13 @@ if ! mv -- "$temporary" "$recipe_target"; then
   die 'could not atomically install the checked-out recipe'
 fi
 temporary=''
+recipe_digest="$(pib_e2_recipe_digest "$recipe_target")"
 if [[ -n "$backup" ]]; then
   [[ "$backup" == "$stage_root"/.recipe-previous.* ]] || die 'refusing to remove an unexpected staging backup path'
   rm -rf -- "$backup"
   backup=''
 fi
 trap - EXIT
-exec 9>&-
 printf 'RECIPE_STAGE=PASS source=%s target=%s\n' "$recipe_source" "$recipe_target"
 
 # The cleanup helper runs only from a new immutable build plan. Keep a staged
@@ -178,12 +168,25 @@ cleanup_helper_tmp=''
 printf 'FAILED_RAW_CLEANUP_HELPER_STAGE=PASS sha256=%s\n' \
   "$(sha256sum "$cleanup_helper_target" | awk '{print $1}')"
 
+if [[ "$operation" == stage ]]; then
+  exec 9>&-
+else
+  # Downgrade the stage lock and verify after conversion. flock conversion
+  # can release the old lock before acquiring the new one.
+  pib_e2_wait_lock 9 shared recipe-staging "$admission_deadline" || exit $?
+  [[ "$(pib_e2_recipe_digest "$recipe_target")" == "$recipe_digest" ]] || die 'staged recipe changed before launch'
+  # Workers reuse descriptors 8 and 9. Keep a separate reference to the
+  # shared stage lock until they have acquired their own locks.
+  exec 7<&9
+  exec 9>&-
+fi
+
 # The staging critical section is over. Release before starting any worker that
 # may need the exclusive build lock.
 exec 8<&-
 
 case "$operation" in
-  stage) echo 'E2_RECIPE_STAGE_ONLY=PASS' ;;
+  stage) printf 'E2_RECIPE_STAGE_SHA256=%s\n' "$recipe_digest"; echo 'E2_RECIPE_STAGE_ONLY=PASS' ;;
   prepare)
     if ((ci_mode)); then
       exec bash "$recipe_target/pib-e2-prepare-inputs" --worker --version "$version" "${variant_args[@]}"

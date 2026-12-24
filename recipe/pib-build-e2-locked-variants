@@ -101,39 +101,18 @@ seed_status="$logs_root/seed.status"
 seed_log="$logs_root/seed.log"
 matrix_log="$logs_root/matrix.log"
 matrix_status="$logs_root/matrix.status"
-mkdir -p "$logs_root"
 recipe_stage_lock="$stage/.recipe-stage.lock"
 build_lock='/run/lock/pib-build-e2-image.lock'
 [[ -f "$recipe_stage_lock" && ! -L "$recipe_stage_lock" ]] || die 'recipe staging lock is missing'
 [[ -f "$build_lock" && ! -L "$build_lock" && -r "$build_lock" ]] || die 'shared image-build lock is missing'
 exec 8<"$recipe_stage_lock"
 exec 9>"$build_lock"
-build_lock_deadline="${PIB_E2_BUILD_LOCK_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
-[[ "$build_lock_deadline" =~ ^[0-9]+$ ]] || die 'build lock-wait deadline is malformed'
-wait_for_lock() {
-  local now deadline last_report=0 max_wait
-  local fd="$1" mode="$2" name="$3"
-  max_wait="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-21600}"
-  [[ "$max_wait" =~ ^[0-9]+$ && "$max_wait" -gt 0 ]] || die 'build lock-wait budget is malformed'
-  deadline="$(( $(date +%s) + max_wait ))"
-  (( build_lock_deadline < deadline )) && deadline="$build_lock_deadline"
-  while ! flock -n $mode "$fd"; do
-    now="$(date +%s)"
-    if (( now >= deadline )); then
-      message="E2_LOCK_WAIT_RETRYABLE name=$name run_id=$run_id time=$(date -Is)"
-      echo "$message" >&2
-      printf '%s\n' "$message" >>"$matrix_log"
-      return 75
-    fi
-    if (( now - last_report >= 30 )); then
-      printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)" | tee -a "$matrix_log"
-      last_report="$now"
-    fi
-    sleep 5
-  done
-}
-wait_for_lock 8 -s recipe-staging
-wait_for_lock 9 '' image-build
+source "$locked_recipe_dir/pib-e2-lock-budget"
+export PIB_E2_JOB_DEADLINE_EPOCH="${PIB_E2_BUILD_LOCK_DEADLINE_EPOCH:-${PIB_E2_JOB_DEADLINE_EPOCH:-}}"
+admission_deadline="$(pib_e2_deadline)" || exit $?
+pib_e2_wait_lock 8 shared recipe-staging "$admission_deadline" || exit $?
+pib_e2_wait_lock 9 exclusive image-build "$admission_deadline" || exit $?
+mkdir -p "$logs_root"
 [[ -z "$cleanup_run_ids_csv" ]] || die 'failed-raw cleanup must run in workflow preflight before immutable input preparation; fork a clean prepared run'
 mkdir -p "$root/input" "$run_root/recipe" "$work_root" "$candidate_root" "$logs_root"
 for helper in pib-e2-validate-build-lock pib-e2-select-variants pib-e2-render-locked-pifile pib-e2-set-image-variant \

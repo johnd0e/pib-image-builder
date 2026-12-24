@@ -71,22 +71,10 @@ build_lock_file='/run/lock/pib-build-e2-image.lock'
   || die 'shared image-build lock is missing or unreadable; rerun the host bootstrap'
 exec 8<"$recipe_stage_lock"
 exec 9<"$build_lock_file"
-wait_for_lock() {
-  local mode="$1" fd="$2" name="$3" now deadline max_wait job_deadline
-  job_deadline="${PIB_E2_JOB_DEADLINE_EPOCH:-$(( $(date +%s) + 21600 ))}"
-  max_wait="${PIB_E2_LOCK_WAIT_MAX_SECONDS:-21600}"
-  [[ "$job_deadline" =~ ^[0-9]+$ && "$max_wait" =~ ^[0-9]+$ && "$max_wait" -gt 0 ]] || die 'job lock-wait budget is malformed'
-  deadline="$(( $(date +%s) + max_wait ))"
-  (( job_deadline < deadline )) && deadline="$job_deadline"
-  while ! flock -n $mode "$fd"; do
-    now="$(date +%s)"
-    (( now < deadline )) || die "timed out waiting for $name; no fork was created"
-    printf 'E2_LOCK_WAIT name=%s remaining_seconds=%s time=%s\n' "$name" "$((deadline-now))" "$(date -Is)"
-    sleep 15
-  done
-}
-wait_for_lock -s 8 recipe-staging
-wait_for_lock -s 9 image-build
+source "/home/pib/e2-stage/recipe/pib-e2-lock-budget"
+admission_deadline="$(pib_e2_deadline)" || exit $?
+pib_e2_wait_lock 8 shared recipe-staging "$admission_deadline" || exit $?
+pib_e2_wait_lock 9 shared image-build "$admission_deadline" || exit $?
 
 source_dir="$runs/$source_run_id"
 [[ -d "$source_dir" && ! -L "$source_dir" ]] || die 'source run directory is missing or unsafe'

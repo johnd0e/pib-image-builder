@@ -68,3 +68,54 @@ for check in \
 done
 /usr/bin/python3 tests/test-portable-builder.py
 ~~~
+
+## Local admission candidate, 2026-12-24
+
+The separate candidate worktree starts at ff92287. It propagates the effective
+worker cutoff from both Actions jobs, shares deadline and lock handling across
+staging and workers, and checks the staged recipe digest under a held lock
+before starting preparation. The publication reserve is deducted once in the
+workflow. Existing frozen recipes keep their original code.
+
+Ubuntu WSL x86_64 passed all `tests/test-e2-*.sh`, including the new lock
+budget and preparation gate fixtures, and `tests/test-workflow-dispatch.sh`.
+The lock fixture uses real temporary flock files and a controlled clock to
+cross 600 seconds and test expiry. The gate fixture checks matching and
+changed recipes and an expired deadline. The 28 portable-builder tests and
+the local KVM, export, cleanup and publication replacement Python suites
+passed. Bash syntax checks passed for the changed scripts.
+
+The Docker-backed GHCR check was not run because it loads and removes an image
+on the selected Docker daemon. At that point the candidate had not run on the Pi or through
+Actions or systemd. The read-only SSH assessment verified hostname pib,
+aarch64, root /dev/nvme0n1p2 and PARTUUID 33b0dc54-02. The pib account belongs
+to sudo and docker groups. Further read-only probes timed out on port 22, so
+an existing isolated test boundary remains unverified. No Pi test was started.
+
+
+## ARM64 synthetic smoke, 2026-12-24
+
+The pinned SSH host was pib, aarch64, root /dev/nvme0n1p2 and PARTUUID
+33b0dc54-02. No active preparation or build unit appeared in the immediately
+preceding service snapshot.
+
+The test ran as uid 1000 in a temporary bubblewrap namespace. The network
+namespace differed from the host, only loopback was visible, effective
+capabilities were zero, and NoNewPrivs was 1. Production paths, service sockets
+and the NVMe device were absent. The root and /usr were read-only and /tmp
+was a 64 MiB tmpfs. The launcher applied a 180-second wall limit, per-process
+CPU and address-space limits, and a process limit shared with the host uid.
+The sandbox exited after the run. No host configuration or worker was changed.
+
+The transferred archive SHA-256 was
+85dfcd6b34b54cfc7e20598042a47380c05d6e7829dfa936d6d94caf16bc9353.
+Seven shell fixtures passed, covering self-healing preflight, build resume,
+detached preparation, privilege wrapping, worker startup, lock budgets and
+the preparation gate. All 28 portable-builder Python tests passed. The first
+attempt stopped at the gate fixture because the sandbox lacked the awk
+alternative. Adding its read-only executable symlink to the temporary
+sandbox allowed the complete rerun to pass.
+
+This establishes ARM64 userland behavior for the tested fixtures. Real
+systemd worker lifecycle, Actions cancellation, production contention and
+physical storage pressure remain unverified. The candidate is uninstalled.

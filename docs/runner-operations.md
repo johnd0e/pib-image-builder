@@ -75,3 +75,22 @@ before forking.
 ## Runner isolation
 
 Use the `pib-e2-image-builder` label for image builds. A second runner needs its own installation directory and systemd service. Never configure it inside an existing runner directory. Keep self-hosted jobs inaccessible to untrusted pull requests.
+
+## Local admission candidate
+
+Each candidate job passes its absolute worker cutoff through staging and
+build admission. The workflow subtracts five minutes from the six-hour job
+budget once. A waiting worker reports `E2_LOCK_WAIT` and exits with code 75
+when its cutoff expires. Check the observer and worker status before retrying.
+A same-run observer can reconnect to existing work even after its launch budget
+has expired.
+
+Preparation verifies the staged recipe digest while holding the stage lock
+through worker startup. A changed recipe is rejected with
+`E2_RECIPE_STAGE_CHANGED`. Build admission uses the frozen recipe and takes
+the stage lock before the build lock. Older frozen recipes retain their own
+implementation. Fork a prepared run after refreshing the trusted snapshot to
+use the new recipe.
+
+These changes require the matching host helpers and trusted recipe snapshot
+before deployment. The local candidate has not been installed on the worker.

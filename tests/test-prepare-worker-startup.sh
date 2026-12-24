@@ -6,6 +6,7 @@ fixture="$(mktemp -d)"
 trap 'rm -rf -- "$fixture"' EXIT
 fixture="$(cd -- "$fixture" && pwd -P)"
 mkdir -p "$fixture/stage/recipe" "$fixture/stage/runs" "$fixture/bin"
+cp "$repo_root/recipe/pib-e2-lock-budget" "$fixture/stage/recipe/"
 touch "$fixture/stage/.recipe-stage.lock" "$fixture/build.lock"
 
 # Redirect only the copied worker's host paths. No production files or locks are used.

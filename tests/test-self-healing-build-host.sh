@@ -31,8 +31,8 @@ grep -Fq 'failed_raw_cleanup_sha256' "$validator"
 grep -Fq 'build plan validator hash does not match the frozen recipe' "$validator"
 grep -Fq -- "--cleanup-failed-raw-run-ids)" "$dispatch"
 
-recipe_lock_line="$(grep -nF 'wait_for_lock 8 -s recipe-staging' "$worker" | cut -d: -f1)"
-build_lock_line="$(grep -nF "wait_for_lock 9 '' image-build" "$worker" | cut -d: -f1)"
+recipe_lock_line="$(grep -nF 'pib_e2_wait_lock 8 shared recipe-staging' "$worker" | cut -d: -f1)"
+build_lock_line="$(grep -nF 'pib_e2_wait_lock 9 exclusive image-build' "$worker" | cut -d: -f1)"
 first_image_write_line="$(grep -nF 'mkdir -p "$root/input"' "$worker" | cut -d: -f1)"
 capacity_line="$(grep -nF 'check_capacity "$seed_headroom"' "$worker" | cut -d: -f1)"
 [[ -n "$recipe_lock_line" && -n "$build_lock_line" && -n "$first_image_write_line" && -n "$capacity_line" ]]
@@ -41,7 +41,7 @@ capacity_line="$(grep -nF 'check_capacity "$seed_headroom"' "$worker" | cut -d: 
   exit 1
 }
 grep -Fq 'failed-raw cleanup must run in workflow preflight' "$worker"
-grep -Fq "printf 'E2_LOCK_WAIT name=%s" "$worker"
+grep -Fq "printf 'E2_LOCK_WAIT name=%s" "$repo_root/recipe/pib-e2-lock-budget"
 grep -Fq 'cleanup_failed_raw_run_ids:' "$workflow"
 grep -Fq 'PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS:' "$workflow"
 grep -Fq 'cleanup-raw "$run_id"' "$host_preflight"
@@ -54,13 +54,13 @@ normal_check_line="$(grep -nF '  check_runner_health' "$host_preflight" | tail -
   exit 1
 }
 grep -Fq 'PREPARED_FORK_SOURCE=PASS' "$host_preflight" "$wrapper"
-grep -Fq 'HOST_PREFLIGHT_LOCK_BUSY_TIMEOUT' "$host_preflight"
+grep -Fq 'pib_e2_wait_lock 9 exclusive image-build' "$host_preflight"
 grep -Fq 'HOST_BUILD_LOCK_IDLE=PASS' "$host_preflight"
-grep -Fq 'while ! flock -n -x 9' "$host_preflight"
+grep -Fq 'source "$repo_root/recipe/pib-e2-lock-budget"' "$host_preflight"
 grep -Fq 'PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}' "$workflow"
-grep -Fq 'PIB_E2_LOCK_WAIT_MAX_SECONDS: 600' "$workflow"
+if grep -Fq 'PIB_E2_LOCK_WAIT_MAX_SECONDS: 600' "$workflow"; then exit 1; fi
 grep -Fq 'remaining_worker_seconds > 60' "$workflow"
-grep -Fq 'PIB_E2_LOCK_WAIT_MAX_SECONDS=600' "$wrapper"
+grep -Fq 'PIB_E2_BUILD_LOCK_DEADLINE_EPOCH=$worker_deadline' "$wrapper"
 grep -Fq 'minimum_cleanup_space_bytes' "$host_preflight" && {
   echo 'Guarded cleanup must not have an arbitrary free-space floor.' >&2
   exit 1

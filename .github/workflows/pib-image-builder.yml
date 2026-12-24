@@ -90,6 +90,11 @@ jobs:
       variant: ${{ steps.request.outputs.variant }}
       release: ${{ steps.request.outputs.release }}
     steps:
+      - name: Set the preparation worker cutoff
+        id: deadline
+        run: |
+          set -euo pipefail
+          printf 'epoch=%s\n' "$(( $(date +%s) + 360 * 60 - 300 ))" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - name: Resolve requested image build
         id: request
@@ -111,7 +116,7 @@ jobs:
           PIB_INPUT_RUN_ID: ${{ inputs.run_id || '' }}
           PIB_INPUT_VERSION: ${{ inputs.version || '' }}
           PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
-          PIB_E2_LOCK_WAIT_MAX_SECONDS: 600
+          PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
           PIB_E2_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
         run: |
           set -euo pipefail
@@ -147,6 +152,7 @@ jobs:
       - name: Select existing run or prepare inputs
         id: select
         env:
+          PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
           PIB_E2_MIN_FREE_GIB: ${{ inputs.min_free_gib || '100' }}
           PIB_RUN_ID: ${{ steps.request.outputs.run_id }}
           PIB_FORK_RUN_ID: ${{ steps.request.outputs.fork_from_run_id }}
@@ -223,7 +229,6 @@ jobs:
           PIB_VARIANT: ${{ needs.prepare.outputs.variant }}
           PIB_RELEASE_BUILD: ${{ needs.prepare.outputs.release }}
           PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
-          PIB_E2_LOCK_WAIT_MAX_SECONDS: 600
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
