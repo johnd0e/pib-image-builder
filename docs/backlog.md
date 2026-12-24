@@ -276,3 +276,15 @@ Remove redundant names where they carry no meaning. Keep names that distinguish
 real variants or roles. Check references, installed helper paths and existing
 worker compatibility before renaming, and update documentation and tests with
 the implementation.
+
+## Explore a single image for multiple robot variants
+
+Investigate whether one installation image can support multiple PIB hardware
+variants, with the operator selecting the robot when writing the image. Prefer
+an explicit choice in the Raspberry Pi Imager customization wizard. Evaluate
+extending the standard wizard or providing a PIB-specific wizard with current
+variant data. If that is impractical, consider selection at first boot. Using
+the hostname as an indirect selector is a lower-priority fallback.
+
+Assess feasibility, compatibility and the implications for image size, offline
+installation and validation before choosing an approach.
