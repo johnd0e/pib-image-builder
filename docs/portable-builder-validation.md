@@ -12,7 +12,12 @@ and no existing `pib` account.
 python3 tests/test-portable-builder.py
 python3 tests/test-ghcr-recovery.py recipe/pib-e2-fetch-ghcr-image.py
 python3 tests/test-ghcr-docker-load.py
-for check in tests/test-e2-*.sh; do bash "$check" || exit; done
+for check in tests/test-*.sh; do
+  case "$check" in
+    tests/test-portable-account-container.sh|tests/test-workflow-dispatch.sh) continue ;;
+  esac
+  bash "$check" || exit
+done
 bash tests/test-workflow-dispatch.sh
 bash tests/test-portable-account-container.sh "<local-arm64-debian-image-ref>"
 ```

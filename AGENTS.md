@@ -8,8 +8,8 @@
   for the build-route decision. Historical experiments do not establish current acceptance.
 - Keep Bash scripts LF-only with a final LF. Check stored bytes and run `bash -n`
   after editing through Windows or a text API. Run the workflow's local checks
-  before publishing: `for check in tests/test-e2-*.sh; do bash "$check"; done`,
-  `bash tests/test-workflow-dispatch.sh`, and the Python suites listed in `.github/workflows/pib-image-builder.yml` (including the Docker-backed GHCR check).
+  before publishing. Follow [portable builder validation](docs/portable-builder-validation.md)
+  for the shell suite, separate checks and Python suites, including the Docker-backed GHCR check.
 - Inspect physical SD cards read-only through the guarded inspection helper.
   Verify the device identity and NVMe root first. Do not write, reboot, or run
   physical acceptance without operator authorization. See [host setup](docs/host-setup.md).

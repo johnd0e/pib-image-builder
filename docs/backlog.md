@@ -267,6 +267,8 @@ Acceptance criteria
 
 ## Simplify redundant builder names
 
+Test fixture names no longer use the redundant `e2` marker. The remaining runtime and installed helper names require a separate compatibility review.
+
 Review the use of `e2` in recipe, script, workflow and configuration names.
 The repository currently has one primary build workflow, so the prefix or
 suffix may add no useful distinction. Also audit other naming suffixes for

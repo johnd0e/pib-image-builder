@@ -14,6 +14,6 @@ An alternative is automatic worker shutdown for every GitHub cancellation, inclu
 
 ## Tests and acceptance
 
-Extend tests/test-e2-ci-privilege-wrapper.sh, tests/test-e2-ci-prepare-detached.sh and tests/test-e2-ci-build-resume.sh. Cover mismatched or reused IDs, repeated stop, success racing with stop, observer loss and reattach, missing marker, and a new request after release. Test a wanted retained completion after observer loss as well as an intentionally stopped worker.
+Extend tests/test-ci-privilege-wrapper.sh, tests/test-ci-prepare-detached.sh and tests/test-ci-build-resume.sh. Cover mismatched or reused IDs, repeated stop, success racing with stop, observer loss and reattach, missing marker, and a new request after release. Test a wanted retained completion after observer loss as well as an intentionally stopped worker.
 
 On a separately approved disposable Actions runner and systemd host, cover a queued cancellation and running cancellations in both phases. Verify job outcome and exact unit outcome independently, including process exit, both lock releases, consistent marker and no publication after abandonment. Exercise one CLI and one UI cancellation to validate the documented procedure. Do not use the live worker for destructive acceptance.

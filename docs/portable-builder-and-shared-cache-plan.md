@@ -100,4 +100,4 @@ Prune by explicit last-use metadata rather than filesystem atime. Select eligibl
 - Extend privilege-wrapper, self-healing host, publication, workflow dispatch and space recovery tests. Verify the wrapper cannot be redirected by environment variables.
 - Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, missing digest freshness and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
 - Exercise a non-default host account on a disposable compatible ARM64 Linux host. Compare cold and warm runs with identical pinned inputs and verify manifests and offline reuse after cache eviction.
-- Run all tests/test-e2-*.sh, tests/test-workflow-dispatch.sh and tests/test-ghcr-docker-load.py. Record exact outcomes and separate static checks from physical boot acceptance.
+- Run the shell suite in [portable builder validation](portable-builder-validation.md) and tests/test-ghcr-docker-load.py. Record exact outcomes and separate static checks from physical boot acceptance.

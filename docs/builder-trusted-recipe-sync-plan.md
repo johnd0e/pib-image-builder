@@ -15,7 +15,7 @@ scripts/install-trusted-recipe.py installs content-addressed snapshots today; th
 
 ## Tests and acceptance
 
-Use a local fixed fixture Git mirror and injected network failures in a disposable environment. Cover unchanged main, changed main, unavailable remote, unsafe tree, failed install before activation, same recipe at different commits, old prepared run and incompatible fork. Assert log ordering across admission and sync failure and byte stability for the old snapshot. Extend tests/test-e2-ci-prepare-detached.sh, tests/test-e2-ci-privilege-wrapper.sh, tests/test-e2-recipe-source-completeness.sh and tests/test-portable-builder.py. Verify branch and workflow settings through an authorized administrative review before enabling automation.
+Use a local fixed fixture Git mirror and injected network failures in a disposable environment. Cover unchanged main, changed main, unavailable remote, unsafe tree, failed install before activation, same recipe at different commits, old prepared run and incompatible fork. Assert log ordering across admission and sync failure and byte stability for the old snapshot. Extend tests/test-ci-prepare-detached.sh, tests/test-ci-privilege-wrapper.sh, tests/test-recipe-source-completeness.sh and tests/test-portable-builder.py. Verify branch and workflow settings through an authorized administrative review before enabling automation.
 
 ## Dependencies
 
