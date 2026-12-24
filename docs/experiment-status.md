@@ -6,26 +6,26 @@ or requirement changes, or when new evidence contradicts the result.
 
 ## Closed
 
-- **Cache eviction and partial cleanup**  isolated ext4 pressure test recovered
+- **Cache eviction and partial cleanup**  - isolated ext4 pressure test recovered
   25,168,896 bytes, skipped a locked object and preserved retained hard links.
   Thirteen Linux cache tests passed. Fresh, stale and locked ordinary/image
   partials and the rendered preparation prune hook passed. The hook used the
   configured policy on a private cache; free space was already above target.
   See [results](worker-retention-scheduling-cancellation-checks-results.md).
-- **GHCR Docker store compatibility**  the synthetic OCI fixture failed on
+- **GHCR Docker store compatibility**  - the synthetic OCI fixture failed on
   classic overlay2 and passed load, platform and saved-config checks on the
   containerd store. See [Docker results](portable-builder-validation.md#ghcr-docker-load-acceptance-2026-12-24).
   Live registry access, full-size import, hosted CI and first-boot recovery
   were outside this experiment.
-- **Optimization measurements**  full-size ARM64 compression/hash, XZ and
+- **Optimization measurements**  - full-size ARM64 compression/hash, XZ and
   cache-copy trials are recorded in the [optimization plan](build-optimization-plan.md).
   Compression reduced median stage time by 22.4% with higher CPU use.
   XZ results varied; cache-copy changes are deferred. Six PIMOD stage durations
   are recorded. Repeat measurements when evaluating a specific change.
-- **Documentation structure assessment**  inventory, dependencies and
+- **Documentation structure assessment**  - inventory, dependencies and
   recommendations are recorded in the [review](documentation-structure-review.md).
   Further restructuring is a separate change.
-- **Naming source and worker cutover**  source merged in PR 33. The authorized
+- **Naming source and worker cutover**  - source merged in PR 33. The authorized
   worker passed preflight and the fresh pib5edu canary
   `20261224T194821Z-v0.7.24-412643`; the runner returned online and workflows
   were enabled. The [cutover plan](e2-host-cutover-plan.md) records the scope.
@@ -33,23 +33,23 @@ or requirement changes, or when new evidence contradicts the result.
 
 ## Open acceptance
 
-- **Serialization**  implementation and normal ARM64 build passed. Test real
+- **Serialization**  - implementation and normal ARM64 build passed. Test real
   contention, waiting cancellation, active failure/stop, lock release and retry
   on a disposable systemd worker. The former 600-second limit has controlled-clock
   coverage. See the [acceptance experiment](builder-admission-plan.md#acceptance-experiment).
-- **Actions scheduling and cancellation**  compare per-job and workflow-wide
+- **Actions scheduling and cancellation**  - compare per-job and workflow-wide
   scheduling and verify queued/running cancellation and detached worker outcomes
   in a separate lab repository and runner. See [the plan](worker-retention-scheduling-cancellation-checks-plan.md).
   Historical job gaps do not establish fairness or cancellation.
-- **Optimization rollout**  guarded streaming hash implementation and
+- **Optimization rollout**  - guarded streaming hash implementation and
   end-to-end validation remain open. XZ adoption needs representative hit/miss
   and failure checks. PIMOD substep profiling, COW, seed recovery and codec
   proposals remain gated work. See the [optimization plan](build-optimization-plan.md).
-- **Integrity handling**  Docker can return zero with unpack errors. The
+- **Integrity handling**  - Docker can return zero with unpack errors. The
   decision to inspect output is recorded in the [cache plan](portable-builder-and-shared-cache-plan.md).
   Implement and test rejection of these errors before closing that change.
   Bounded XZ prototype results are recorded there; production adoption remains open.
-- **Physical first boot and rollback**  verify on authorized hardware when
+- **Physical first boot and rollback**  - verify on authorized hardware when
   accepting a new image or performing a rollback. A successful build alone
   does not establish either result.
 
