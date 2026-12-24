@@ -44,3 +44,21 @@ Use a separately authorized disposable runner and lab repository for queued/runn
 The recorded shared and unshared ext4 comparison already answers the narrow hard-link reclamation question. The Actions history contains no cancelled outcomes or observed cross-run overlap on a named runner. A 1,218-second preparation-to-build job gap cannot establish its cause. No new history, filesystem measurement or worker observation was collected in this pass.
 
 In `recipe/pib_download_cache.py`, object eviction and partial cleanup take nonblocking per-entry locks and skip busy or untracked entries. The image partial path additionally checks the directory contents and their latest modification time. The eviction code measures free space again after each applied deletion. `rg -l 'SKIP_BUSY|WOULD_DELETE_IMAGE_PARTIAL|CACHE_SPACE_TARGET_UNMET' tests` found no literal assertions for these markers. Indirect coverage is possible. Busy objects, stale partials and measured pressure-driven eviction remain pending on a disposable filesystem. Scheduler interleaving, cancellation and detached-worker reconciliation still require an authorized isolated lab runner.
+
+## Isolated cache pressure experiment, 2026-12-24
+
+The current cache CLI ran on the ARM64 worker inside a private mount namespace
+with a temporary 160 MiB ext4 filesystem. The cache root was on that filesystem
+only. Four 12 MiB objects and one 12 MiB tree were created. Their last-use
+timestamps were set to control eviction order. The oldest object was held
+under its real cache lock. The target was 22 MiB above initial available space.
+
+Preview preserved all entries. Apply skipped the locked object, removed the
+next oldest object and tree, and retained the remaining older and recent
+objects after reaching the target. The locked and recent object hashes matched.
+Available space rose from 85,118,976 to 110,287,872 bytes, exceeding the
+108,187,648-byte target. The observed reclaim was 25,168,896 bytes.
+
+The temporary filesystem was unmounted and removed. The production cache was
+untouched. This verifies target-based eviction and busy-object protection.
+Stale partial cleanup and cancellation of active workers remain separate checks.
