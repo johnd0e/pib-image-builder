@@ -112,11 +112,11 @@ hard links can share an inode with the cache.
 | Object | Downstream check | Decision |
 | --- | --- | --- |
 | Base OS XZ | Full XZ decode checks block CRC64; the extracted image is checked against the official size and SHA-256. | Candidate for removing a redundant compressed-object verification on a cache hit, with mandatory extracted verification and bounded temporary output. |
-| GHCR OCI blobs | The fetch helper checks descriptor size and SHA-256 before passing blobs to docker load. The later saved archive and config checks serve different identities. | Keep blob verification. Docker import behavior for corrupt descriptors has not been independently established here. |
-| Whisper and Supertone files | Prefetch checks pinned file hashes. Files are consumed as model data without a general archive integrity check. | Keep verification of each pinned file. |
-| Robot model ZIP | The selected backend installer verifies the pinned archive SHA-256 before extraction. | Keep one check against the pin before extraction. Consider eliminating an earlier duplicate cache check only where the later check is guaranteed. |
-| OAK tar.gz | The backend verifies the archive SHA-256 before extraction and verifies extracted files against its manifest. | Keep the pre-extraction archive check and manifest checks. An existing verified model tree can avoid extraction. |
-| Cached model trees | tree-run holds a lock and passes the tree path to the backend. OAK checks its manifest; other or older installers may differ. | Retain consumer-specific validation. Do not treat the tree key as a digest of its current contents. |
+| GHCR OCI blobs | The fetch helper checks descriptor size and SHA-256 before passing blobs to docker load. The later saved archive and config checks serve different identities. | Decision superseded below by the operator decision on Docker output. |
+| Whisper and Supertone files | Prefetch checks pinned file hashes. Files are consumed as model data without a general archive integrity check. | No additional cache-hit model verification is planned. |
+| Robot model ZIP | The selected backend installer verifies the pinned archive SHA-256 before extraction. | No additional cache-hit model verification is planned. Existing installer checks remain unchanged. |
+| OAK tar.gz | The backend verifies the archive SHA-256 before extraction and verifies extracted files against its manifest. | No additional cache-hit model verification is planned. Existing installer checks remain unchanged. |
+| Cached model trees | tree-run holds a lock and passes the tree path to the backend. OAK checks its manifest; other or older installers may differ. | No additional cache-tree verification is planned. Existing consumer checks remain unchanged. |
 
 The base OS archive for the recorded build had no official compressed SHA-256.
 The observed compressed digest is used for cache addressing. The official raw
@@ -157,9 +157,18 @@ For both corrupt cases the daemon reported `Error unpacking image` and
 zero. The saved archive lacked the expected compressed and raw layer hashes.
 The uniquely labeled test images were removed by verified ID after the test.
 
-Keep the cache-side OCI digest check. Import and export exit status alone do
-not establish integrity on this daemon. A future prototype could hash the
-exact blob bytes while writing the OCI stream, abort on mismatch and use an
-isolated temporary image reference until every descriptor is verified.
-Test partial imports and cleanup before adopting that approach. The current
-recipe remains unchanged.
+
+### Operator decision, 2026-12-24
+
+For future implementation, inspect Docker load output for errors as well
+as checking its exit status. Treat reported unpacking or content digest
+errors as failure even when Docker returns zero. The operator accepts the
+limitations of relying on Docker's output and elects to forgo a separate
+full cache-hit OCI hash pass. Validate output handling with the corrupt
+fixtures above and ensure failed imports cannot be promoted or reused.
+
+Do not add independent cache-hit integrity checks for model files,
+archives or trees. Existing upstream installer checks remain in place.
+This decision can be revisited if failures or requirements change.
+
+These are planning decisions. The working recipe remains unchanged.
