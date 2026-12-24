@@ -229,3 +229,21 @@ compressed hash pass could save roughly 6 seconds in this environment.
 Cache helper verification may perform additional reads and needs separate
 accounting when implementing the change. The temporary raw image was removed.
 No full build comparison was performed.
+
+### Base OS cache-hit validation experiment, 2026-12-24
+
+An isolated WSL fixture used an 8 MiB payload and XZ with CRC64. The
+prototype skipped compressed SHA-256, extracted to a temporary file with an
+output-size bound, then checked the exact raw size and SHA-256 before atomic
+promotion. The valid archive passed. A bit flip and truncation failed in
+XZ, a valid wrong archive failed the raw SHA-256 check, and oversized and
+undersized output were rejected. The prior destination survived every
+failure and temporary files were removed.
+
+Decision: a cache hit can skip the compressed-file hash if the official raw
+size and digest remain mandatory before promotion. Preserve the observed
+compressed hash as historical provenance. Retain safe cache path and size
+checks. Implement and test bounded temporary output and cleanup in the
+actual acquisition path before rollout. This fixture establishes behavior,
+not production performance; the separate full-size timing above measures
+the cost of the redundant read. The working recipe is unchanged.
