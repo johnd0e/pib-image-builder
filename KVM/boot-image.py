@@ -36,6 +36,12 @@ done
 /bin/busybox mkdir -p /newroot/usr/lib/modules
 /bin/busybox mount -t ext4 -o ro /dev/vdb /newroot/usr/lib/modules
 /bin/busybox mkdir -p /newroot/etc/systemd/system/multi-user.target.wants /newroot/usr/local/lib
+# The virtual platform has no Raspberry Pi datasource. Supply a local seed
+# and explicitly request cloud-init.target in the test observer unit.
+/bin/busybox mkdir -p /newroot/var/lib/cloud/seed/nocloud /newroot/etc/cloud/cloud.cfg.d
+printf 'instance-id: pib-kvm-boot-test\n' > /newroot/var/lib/cloud/seed/nocloud/meta-data
+printf '#cloud-config\n' > /newroot/var/lib/cloud/seed/nocloud/user-data
+printf 'datasource_list: [NoCloud, None]\nnetwork: {config: disabled}\n' > /newroot/etc/cloud/cloud.cfg.d/99-pib-kvm-boot-test.cfg
 /bin/busybox cp /observer.service /newroot/etc/systemd/system/pib-boot-test.service
 /bin/busybox cp /observer /newroot/usr/local/lib/pib-boot-test
 /bin/busybox chmod 755 /newroot/usr/local/lib/pib-boot-test
@@ -49,6 +55,7 @@ exec /bin/busybox switch_root /newroot /sbin/init
 SERVICE = """[Unit]
 Description=Observe disposable PIB boot test
 After=local-fs.target
+Wants=cloud-init.target
 [Service]
 Type=simple
 ExecStart=/usr/local/lib/pib-boot-test
@@ -60,6 +67,7 @@ WantedBy=multi-user.target
 """
 OBSERVER = r"""#!/bin/bash
 set -u
+export SYSTEMD_PAGER=cat PAGER=cat
 shopt -s extglob
 echo PIB_BOOT_TEST=OBSERVER_STARTED
 for ((i=0; i<@SECONDS@; i+=10)); do
@@ -224,7 +232,7 @@ def main():
         console = job / "console.log"
         cmd = machine_args(4, 6144, console)
         cmd += ["-kernel", str(kernel), "-initrd", str(initrd),
-                "-append", "console=ttyAMA0 panic=30",
+                "-append", "console=ttyAMA0 panic=30 ds=nocloud",
                 "-drive", f"if=none,id=os,format=qcow2,file={overlay}",
                 "-device", "virtio-blk-pci,drive=os",
                 "-drive", f"if=none,id=modules,format=raw,readonly=on,file={modules}",
@@ -235,7 +243,20 @@ def main():
         with (job / "qemu.log").open("wb") as log:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
             try:
-                proc.wait(timeout=args.timeout + 180)
+                deadline = time.monotonic() + args.timeout + 180
+                terminal_at = None
+                while proc.poll() is None and time.monotonic() < deadline:
+                    if console.exists():
+                        with console.open("rb") as stream:
+                            stream.seek(max(0, console.stat().st_size - 32768))
+                            recent = stream.read()
+                        if any(marker in recent for marker in (
+                                b"PIB_BOOT_TEST=PASS", b"PIB_BOOT_TEST=UI_UNAVAILABLE",
+                                b"PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED", b"PIB_BOOT_TEST=TIMEOUT")):
+                            terminal_at = terminal_at or time.monotonic()
+                            if time.monotonic() - terminal_at > 20:
+                                break
+                    time.sleep(2)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -248,7 +269,7 @@ def main():
         markers = [line.strip() for line in text.splitlines()
                    if line.startswith(("PIB_BOOT_TEST=", "PIB_BOOT_PROGRESS="))]
         print("\n".join(markers), flush=True)
-        require(proc.returncode == 0 and "PIB_BOOT_TEST=PASS" in markers,
+        require("PIB_BOOT_TEST=PASS" in markers,
                 "guest did not pass; inspect private console.log and qemu.log")
     finally:
         # Keep only diagnostic logs; never alter the source image.
