@@ -46,7 +46,7 @@ done
 [[ "$expected_partuuid" =~ ^[[:xdigit:]]{4,}-[[:xdigit:]-]+$ ]] || { usage; exit 2; }
 [[ "$mode" == failed-raw || "$mode" == unpublished-candidate ]] || { usage; exit 2; }
 [[ "$EUID" -eq 0 ]] || die 'run through sudo on the target Linux host'
-[[ -d /var/lib/pib-image-build/e2/candidate && ! -L /var/lib/pib-image-build/e2/candidate ]] \
+[[ -d /var/lib/pib-image-build/data/candidate && ! -L /var/lib/pib-image-build/data/candidate ]] \
   || die 'candidate storage root is missing or unsafe'
 [[ "$(uname -m)" == aarch64 ]] || die "expected ARM64 Linux, got $(uname -m)"
 root_source="$(findmnt -nro SOURCE /)"
@@ -56,12 +56,12 @@ actual_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
 [[ "$actual_partuuid" == "$expected_partuuid" ]] || die "root PARTUUID is $actual_partuuid, expected $expected_partuuid"
 [[ "$(tr -d '[:space:]' </etc/pib-image-builder/root-partuuid)" == "$actual_partuuid" ]] \
   || die 'recorded runner PARTUUID does not match the current NVMe root'
-exec 8>/run/lock/pib-build-e2-image.lock
+exec 8>/run/lock/pib-image-build.lock
 flock -n 8 || die 'an E2 image build is active; refusing cleanup'
 
-run_dir="/home/pib/e2-stage/runs/$run_id"
-logs_dir="/var/lib/pib-image-build/e2/logs/$run_id"
-candidate_dir="/var/lib/pib-image-build/e2/candidate/$run_id"
+run_dir="/home/pib/pib-image-stage/runs/$run_id"
+logs_dir="/var/lib/pib-image-build/data/logs/$run_id"
+candidate_dir="/var/lib/pib-image-build/data/candidate/$run_id"
 lock_file="$run_dir/build-lock.json"
 matrix_status="$logs_dir/matrix.status"
 [[ -f "$lock_file" && ! -L "$lock_file" ]] || die "run lock is missing or unsafe: $lock_file"
@@ -81,7 +81,7 @@ PY
 )" || die 'build lock is malformed or has the wrong identity'
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'build lock version is malformed'
 
-publication_index='/home/pib/.local/state/pib-e2-image-http/publications.json'
+publication_index='/home/pib/.local/state/pib-image-http/publications.json'
 [[ -f "$publication_index" && ! -L "$publication_index" ]] \
   || die 'Imager publication index is missing or unsafe; cannot establish run protection'
 python3 - "$publication_index" "$run_id" <<'PY' || die 'run is present in the Imager publication index or that index is invalid'
@@ -94,7 +94,7 @@ if not isinstance(releases, dict):
 if data.get('current_run_id') == sys.argv[2] or sys.argv[2] in releases:
     raise SystemExit(1)
 PY
-release_markers='/home/pib/e2-stage/releases'
+release_markers='/home/pib/pib-image-stage/releases'
 if [[ -e "$release_markers" || -L "$release_markers" ]]; then
   [[ -d "$release_markers" && ! -L "$release_markers" ]] || die 'release-marker directory is unsafe'
   while IFS= read -r -d '' marker; do
@@ -105,7 +105,7 @@ if [[ -e "$release_markers" || -L "$release_markers" ]]; then
 fi
 if [[ "$mode" == unpublished-candidate ]]; then
   [[ -d "$candidate_dir" && ! -L "$candidate_dir" ]] || die "candidate directory is missing or unsafe: $candidate_dir"
-  candidate_root_real="$(realpath -e /var/lib/pib-image-build/e2/candidate)" || die 'candidate storage root cannot be resolved'
+  candidate_root_real="$(realpath -e /var/lib/pib-image-build/data/candidate)" || die 'candidate storage root cannot be resolved'
   candidate_real="$(realpath -e "$candidate_dir")" || die 'candidate directory cannot be resolved'
   [[ "$candidate_real" == "$candidate_root_real/$run_id" ]] || die 'candidate directory resolves outside its expected run path'
   grep -qx 'result=PASS' "$matrix_status" || die 'candidate run did not finish with a PASS matrix status'
@@ -182,7 +182,7 @@ PY
   exit 0
 fi
 
-work_dir="/var/lib/pib-image-build/e2/work/$run_id"
+work_dir="/var/lib/pib-image-build/data/work/$run_id"
 [[ -d "$work_dir" && ! -L "$work_dir" ]] || die "work directory is missing or unsafe: $work_dir"
 grep -qx 'result=FAIL' "$matrix_status" || die 'run did not finish in failed state'
 failed_stage="$(sed -n 's/^failed_stage=//p' "$matrix_status")"

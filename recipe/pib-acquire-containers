@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 usage() {
-  echo 'Usage: pib-acquire-containers /home/pib/e2-stage/runs/RUN_ID/build-lock.json' >&2
+  echo 'Usage: pib-acquire-containers /home/pib/pib-image-stage/runs/RUN_ID/build-lock.json' >&2
 }
 die() { echo "E2 container acquisition refused: $*" >&2; exit 1; }
 
@@ -28,7 +28,7 @@ pull_image_with_retry() {
 [[ "$EUID" -ne 0 ]] || die 'run as the pib operator, not root'
 [[ "$(uname -m)" == 'aarch64' ]] || die "host architecture is $(uname -m), expected aarch64"
 
-readonly staging_root='/home/pib/e2-stage'
+readonly staging_root='/home/pib/pib-image-stage'
 readonly runs_root="$staging_root/runs"
 lock_file="$(realpath -e -- "$1")" || die "build lock does not exist: $1"
 case "$lock_file" in "$runs_root"/*/build-lock.json) ;; *) die 'build lock must be inside the E2 runs directory' ;; esac
@@ -93,7 +93,7 @@ for source in "$backend" "$cerebra"; do [[ -d "$source/.git" ]] || die "source c
 [[ "$(git -C "$cerebra" rev-parse HEAD)" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"]["cerebra"]["commit"])' "$lock_file")" ]] || die 'Cerebra checkout does not match the lock'
 
 available_bytes="$(df -B1 --output=avail "$run_dir" | tail -n 1 | tr -d ' ')"
-min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
+min_free_gib="${PIB_IMAGE_MIN_FREE_GIB:-100}"
 [[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || die 'invalid minimum free GiB'
 required_bytes=$((min_free_gib * 1073741824))
 printf 'available_bytes=%s required_bytes=%s\n' "$available_bytes" "$required_bytes"
@@ -115,7 +115,7 @@ on_exit() {
   else
     printf 'result=FAIL\nfailed_stage=%s\nexit_code=%s\ncompleted_at=%s\n' \
       "$current_stage" "$rc" "$(date -Is)" >"$status"
-    echo "E2_CONTAINER_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
+    echo "PIB_IMAGE_CONTAINER_ACQUISITION_FAIL stage=$current_stage exit=$rc" >&2
   fi
 }
 trap on_exit EXIT
@@ -177,7 +177,7 @@ while IFS= read -r image; do
     # Keep verified registry blobs in the shared cache even when Docker already
     # has the image. The daemon's own layer store may be cleared independently.
     printf 'PULL_GHCR_SHARED_CACHE image=%s\n' "$image" >&2
-    registry_digest_override="$(PIB_E2_CACHE_ROOT="${PIB_E2_CACHE_ROOT:-$staging_root/cache/downloads}" python3 "$staging_root/recipe/pib-e2-fetch-ghcr-image.py" "$image" "$run_dir/inputs/oci-download-cache")" \
+    registry_digest_override="$(PIB_IMAGE_CACHE_ROOT="${PIB_IMAGE_CACHE_ROOT:-$staging_root/cache/downloads}" python3 "$staging_root/recipe/pib-fetch-ghcr-image.py" "$image" "$run_dir/inputs/oci-download-cache")" \
       || die "shared GHCR acquisition failed for $image"
   else
     pull_image_with_retry "$image" || die "Docker pull failed for $image"
@@ -273,32 +273,32 @@ archive_sha="$(awk '{print $1}' "$archive.sha256")"
 manifest_sha="$(sha256sum "$run_dir/inputs/oci-manifest.tsv" | awk '{print $1}')"
 
 current_stage='update_build_lock'
-PIB_E2_LOCK="$lock_file" \
-PIB_E2_ARCHIVE_RELATIVE='inputs/containers.tar' \
-PIB_E2_ARCHIVE_BYTES="$archive_bytes" \
-PIB_E2_ARCHIVE_SHA="$archive_sha" \
-PIB_E2_MANIFEST_RELATIVE='inputs/oci-manifest.tsv' \
-PIB_E2_MANIFEST_SHA="$manifest_sha" \
-PIB_E2_RUNTIME_ENV_RELATIVE='sources/backend/password.env' \
-PIB_E2_RUNTIME_ENV_SHA="$runtime_env_sha" \
+PIB_IMAGE_LOCK="$lock_file" \
+PIB_IMAGE_ARCHIVE_RELATIVE='inputs/containers.tar' \
+PIB_IMAGE_ARCHIVE_BYTES="$archive_bytes" \
+PIB_IMAGE_ARCHIVE_SHA="$archive_sha" \
+PIB_IMAGE_MANIFEST_RELATIVE='inputs/oci-manifest.tsv' \
+PIB_IMAGE_MANIFEST_SHA="$manifest_sha" \
+PIB_IMAGE_RUNTIME_ENV_RELATIVE='sources/backend/password.env' \
+PIB_IMAGE_RUNTIME_ENV_SHA="$runtime_env_sha" \
 python3 - <<'PY'
 import json
 import os
 from pathlib import Path
 
-path = Path(os.environ["PIB_E2_LOCK"])
+path = Path(os.environ["PIB_IMAGE_LOCK"])
 lock = json.loads(path.read_text(encoding="utf-8"))
 if lock.get("state") != "sources-resolved":
     raise SystemExit("source lock changed during container acquisition")
 lock["containers"] = {
     "platform": "linux/arm64",
-    "runtime_env_path": os.environ["PIB_E2_RUNTIME_ENV_RELATIVE"],
-    "runtime_env_sha256": os.environ["PIB_E2_RUNTIME_ENV_SHA"],
-    "manifest_path": os.environ["PIB_E2_MANIFEST_RELATIVE"],
-    "manifest_sha256": os.environ["PIB_E2_MANIFEST_SHA"],
-    "archive_path": os.environ["PIB_E2_ARCHIVE_RELATIVE"],
-    "archive_bytes": int(os.environ["PIB_E2_ARCHIVE_BYTES"]),
-    "archive_sha256": os.environ["PIB_E2_ARCHIVE_SHA"],
+    "runtime_env_path": os.environ["PIB_IMAGE_RUNTIME_ENV_RELATIVE"],
+    "runtime_env_sha256": os.environ["PIB_IMAGE_RUNTIME_ENV_SHA"],
+    "manifest_path": os.environ["PIB_IMAGE_MANIFEST_RELATIVE"],
+    "manifest_sha256": os.environ["PIB_IMAGE_MANIFEST_SHA"],
+    "archive_path": os.environ["PIB_IMAGE_ARCHIVE_RELATIVE"],
+    "archive_bytes": int(os.environ["PIB_IMAGE_ARCHIVE_BYTES"]),
+    "archive_sha256": os.environ["PIB_IMAGE_ARCHIVE_SHA"],
 }
 lock["state"] = "containers-prepared"
 temporary = path.with_suffix(".json.tmp")
@@ -310,4 +310,4 @@ current_stage='complete'
 printf 'CONTAINERS_ARCHIVE=%s\n' "$archive"
 printf 'CONTAINERS_BYTES=%s\nCONTAINERS_SHA256=%s\n' "$archive_bytes" "$archive_sha"
 printf 'OCI_MANIFEST_SHA256=%s\n' "$manifest_sha"
-echo 'E2_CONTAINER_ACQUISITION_PASS'
+echo 'PIB_IMAGE_CONTAINER_ACQUISITION_PASS'

@@ -14,9 +14,9 @@ runs_dir=${3:-$stage_root/runs}
 ready_marker="$releases_dir/$tag.run"
 prepared_marker="$releases_dir/$tag.prepared.run"
 if [[ -e "$ready_marker" || -L "$ready_marker" ]]; then
-  exec bash "$repo_root/recipe/pib-e2-resolve-release-run" "$tag" "$releases_dir" "$runs_dir"
+  exec bash "$repo_root/recipe/pib-resolve-release-run" "$tag" "$releases_dir" "$runs_dir"
 fi
 if [[ -e "$prepared_marker" || -L "$prepared_marker" ]]; then
-  exec bash "$repo_root/recipe/pib-e2-resolve-release-prepared-run" "$tag" "$releases_dir" "$runs_dir"
+  exec bash "$repo_root/recipe/pib-resolve-release-prepared-run" "$tag" "$releases_dir" "$runs_dir"
 fi
 exit 0

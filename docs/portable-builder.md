@@ -13,9 +13,10 @@ group and enables the Imager LAN service.
 
 Use local block storage for the root filesystem and local ext4, XFS or
 Btrfs for stage, cache and build data. Mount separate storage before
-preflight so the expected devices are recorded. The defaults are
-`HOME/e2-stage` for the build account, `STAGE/cache/downloads` and
-`/var/lib/pib-image-build/e2`. Use dedicated, simple absolute paths with no
+preflight and supply the expected block devices explicitly. The defaults are
+`HOME/pib-image-stage` for the build account, `STAGE/cache/downloads` and
+`/var/lib/pib-image-build/data`. HTTP state defaults to
+`HOME/.local/state/pib-image-http`. Use dedicated, simple absolute paths with no
 symlink components. Existing directories must belong to the build account.
 Stage and data must be disjoint, as must cache and data. A cache inside
 stage must be under its `cache` directory. The data filesystem needs at
@@ -37,8 +38,13 @@ this example:
 
 ```bash
 image_keys=/absolute/path/to/image-public-keys
+# Set these to the devices provisioned for each filesystem.
+stage_device=/dev/REPLACE_STAGE
+cache_device=/dev/REPLACE_CACHE
+data_device=/dev/REPLACE_DATA
 python3 scripts/host-settings.py preflight --user "$(id -un)" \
-  --partuuid "$root_partuuid" --keys "$image_keys"
+  --partuuid "$root_partuuid" --keys "$image_keys" \
+  --stage-device "$stage_device" --cache-device "$cache_device" --data-device "$data_device"
 ```
 
 Preflight resolves the account, root identity, key file and storage paths.
@@ -53,8 +59,9 @@ attachment are exercised by a build.
 After preflight succeeds, bootstrap the host with the same settings:
 
 ```bash
-sudo bash scripts/bootstrap-pib-e2-host.sh \
-  --expected-root-partuuid "$root_partuuid" --authorized-keys "$image_keys"
+sudo bash scripts/bootstrap-pib-image-builder.sh \
+  --expected-root-partuuid "$root_partuuid" --authorized-keys "$image_keys" \
+  --stage-device "$stage_device" --cache-device "$cache_device" --data-device "$data_device"
 ```
 
 Bootstrap repeats preflight. It uses the sudo caller unless `--user NAME`
@@ -62,7 +69,13 @@ selects a different existing non-root account. Pass the same `--user NAME`
 to preflight. For custom storage, use `--stage`, `--cache` and `--data` at
 preflight, and the corresponding `--stage-root`, `--cache-root` and
 `--data-root` during bootstrap. The [cache flags](#shared-cache) can
-also be passed to both.
+also be passed to both. Use `--http-state` in preflight and `--http-state-root` at bootstrap to select a publication state directory.
+The HTTP state device defaults to the root device. If the state is on a separate
+filesystem, pass `--http-device /dev/DEVICE` to both commands after mounting it.
+For existing settings without an HTTP device, verify the mounted filesystem
+with `findmnt -nro SOURCE --target PATH` using the existing publication directory.
+Export the upgraded settings with `export-upgraded-config --http-device /dev/DEVICE`.
+The export checks the device and never changes the installed configuration.
 
 Require `PIB_PORTABLE_BOOTSTRAP=PASS`. Bootstrap records resolved settings
 in root-owned `/etc/pib-image-builder/host.json` and installs a trusted
@@ -78,7 +91,7 @@ the stage.
 
 ```bash
 stage="$(python3 scripts/host-settings.py get stage_root)"
-bash "$stage/recipe/pib-e2-set-build-password"
+bash "$stage/recipe/pib-set-build-password"
 ```
 
 [Runner registration](runner-operations.md#register-an-additional-runner)
@@ -127,7 +140,7 @@ The build still enforces its own space checks. Cleanup skips locked entries and
 never removes runs or published images.
 
 Build workers enable systemd CPU and memory accounting. Their exit log includes
-`E2_RESOURCE_USAGE` with the worker cgroup peak, CPU usage, Docker memory at exit,
+`PIB_IMAGE_RESOURCE_USAGE` with the worker cgroup peak, CPU usage, Docker memory at exit,
 and filesystem free space. Docker memory is a point-in-time measurement. Measure
 its service cgroup separately when assessing peak host memory. Leave hard memory
 limits unset until cold and warm runs establish a safe limit.
@@ -139,23 +152,14 @@ limits unset until cold and warm runs establish a safe limit.
    and lock inode. Back up settings, the trusted selector and recipe
    snapshots, root-owned helpers, sudoers, systemd and tmpfiles definitions
    in a root-owned backup directory.
-2. On a legacy host that uses the default paths and has no `host.json`,
-   run the [legacy migration helper](../scripts/migrate-legacy-build-host.sh)
-   as root from a trusted checkout. It requires the root PARTUUID, build
-   user and image public-key file as positional arguments. It backs up
-   managed files, configures the 20 GiB cache policy described above,
-   installs the pinned PiShrink and refreshes the installed helpers.
-   Expect `PIB_LEGACY_MIGRATION=PASS`. Preserve the existing stage, run
-   storage, release markers and publication files.
-3. If bootstrap reports a different staged bootstrap recipe, check the
-   installed settings and confirm they match the intended configuration.
-   Bootstrap may already have written the settings and installed a trusted
-   snapshot before refusing the staged recipe. Ensure the configured cache
-   directory exists with the build account as owner, run
-   `bash scripts/prepare-run.sh stage` as that account, then retry bootstrap
-   with the same options. Follow the
-   [LAN restart procedure](host-setup.md#always-on-imager-lan-service)
-   when the service needs the updated staged code.
+2. Follow the [host cutover procedure](e2-host-cutover-plan.md) before
+   installing the renamed helpers. Preserve the effective stage, cache, data
+   and HTTP state paths. `export-upgraded-config --http-device /dev/DEVICE` prints the explicit settings
+   without modifying the installed file. Back up the original before installing
+   the reviewed output as root. The old implicit HTTP path is retained.
+3. Stage the new recipe and refresh the root-owned helpers only after draining
+   the old lock users. Do not reuse prepared runs with retired or mixed names.
+   Follow the cutover procedure for the lock and service transition.
 4. Verify the run IDs and publication index, then check the
    [installed host](host-setup.md#verify-the-build-host) before resuming
    scheduling. Never replace or delete an active lock inode.
@@ -169,7 +173,7 @@ limits unset until cold and warm runs establish a safe limit.
 
 Bootstrap accepts existing settings only when the newly resolved
 `host.json` is byte-for-byte identical. The refresh command reads existing
-settings, and the legacy migration helper requires settings to be absent.
+settings.
 Passing different account, path or cache-policy flags to an installed host
 therefore requires a planned migration. Use the maintenance window and
 backup above. Plan for storage and ownership changes, re-render the

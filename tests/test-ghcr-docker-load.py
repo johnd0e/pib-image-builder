@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-loader = importlib.machinery.SourceFileLoader("ghcr", "recipe/pib-e2-fetch-ghcr-image.py")
+loader = importlib.machinery.SourceFileLoader("ghcr", "recipe/pib-fetch-ghcr-image.py")
 spec = importlib.util.spec_from_loader(loader.name, loader)
 ghcr = importlib.util.module_from_spec(spec)
 loader.exec_module(ghcr)

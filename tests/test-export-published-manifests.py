@@ -26,8 +26,8 @@ class ExportTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.env = patch.dict(os.environ, {"PIB_E2_LOGS_ROOT": str(self.root / "logs"),
-                                           "PIB_E2_CANDIDATE_ROOT": str(self.root / "candidate")})
+        self.env = patch.dict(os.environ, {"PIB_IMAGE_LOGS_ROOT": str(self.root / "logs"),
+                                           "PIB_IMAGE_CANDIDATE_ROOT": str(self.root / "candidate")})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.config = patch.multiple(imager, STATE_FILE=self.root / "index.json",
@@ -71,14 +71,33 @@ class ExportTests(unittest.TestCase):
         document = json.loads((self.root / "out/pib5edu-v0.7.24.rpi-imager-manifest").read_text())
         self.assertIn(RUN, document["os_list"][0]["url"])
 
+    def test_http_storage_rejects_changed_device(self):
+        import stat
+        from types import SimpleNamespace
+        original_stat = os.stat
+        device = "/dev/pib-test-device"
+        def fake_stat(path, *args, **kwargs):
+            if str(path) == device:
+                return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=-1)
+            return original_stat(path, *args, **kwargs)
+        with patch.object(imager, "HTTP_STORAGE", (self.root, device)), \
+             patch.object(os, "stat", side_effect=fake_stat):
+            with self.assertRaisesRegex(SystemExit, "HTTP state storage unavailable"):
+                imager.guard_http_storage()
+
     def test_host_paths(self):
         previous = imager.STATE_FILE
         try:
             with patch.dict(os.environ):
-                exporter["configure_host_paths"]({"home": str(self.root / "home"), "stage_root": str(self.root / "stage"),
-                                                   "data_root": str(self.root / "data")})
-                self.assertEqual(os.environ["PIB_E2_LOGS_ROOT"], str(self.root / "data/logs"))
-                self.assertEqual(imager.STATE_FILE, self.root / "home/.local/state/pib-e2-image-http/publications.json")
+                from types import SimpleNamespace
+                with patch("grp.getgrnam", return_value=SimpleNamespace(gr_gid=1234)):
+                    exporter["configure_host_paths"]({"group": "builders", "home": str(self.root / "home"),
+                                                       "stage_root": str(self.root / "stage"),
+                                                       "data_root": str(self.root / "data"),
+                                                       "http_state_root": str(self.root / "custom-publications")})
+                self.assertEqual(imager.LOCK_GID, 1234)
+                self.assertEqual(os.environ["PIB_IMAGE_LOGS_ROOT"], str(self.root / "data/logs"))
+                self.assertEqual(imager.STATE_FILE, self.root / "custom-publications/publications.json")
         finally:
             imager.STATE_FILE = previous
 
@@ -135,7 +154,7 @@ class ExportTests(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = dict(os.environ, PIB_E2_HTTP_PORT=str(port), PIB_E2_HTTP_PUBLICATIONS=str(imager.STATE_FILE))
+        env = dict(os.environ, PIB_IMAGE_HTTP_PORT=str(port), PIB_IMAGE_HTTP_PUBLICATIONS=str(imager.STATE_FILE))
         server = subprocess.Popen([sys.executable, str(Path(imager.__file__)), "serve"], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -164,6 +183,20 @@ class ExportTests(unittest.TestCase):
         restored = json.loads(imager.STATE_FILE.read_text())
         self.assertEqual(restored["current_run_id"], RUN)
         self.assertNotIn("current_catalog", restored)
+
+    def test_publish_uses_nondefault_http_port(self):
+        imager.STATE_FILE.write_text(json.dumps({"schema_version": 1, "releases": {}}))
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.headers = {"Content-Length": str(len(b"test image")), "X-PIB-Catalog-Format": "2"}
+        with patch.object(imager, "PORT", 9123), \
+             patch.object(imager.urllib.request, "urlopen", return_value=response) as probe, \
+             patch.object(imager, "private_lan_ip", return_value="192.168.1.1"):
+            imager.publish(RUN, "pib5edu")
+        probe.assert_called_once_with("http://192.168.1.1:9123/healthz", timeout=3)
+        state = json.loads(imager.STATE_FILE.read_text())
+        self.assertIn(":9123/", state["releases"][RUN]["os_list"]["os_list"][0]["url"])
 
     def test_combined_failure_leaves_index_unchanged(self):
         second = self.add_pib4_run()

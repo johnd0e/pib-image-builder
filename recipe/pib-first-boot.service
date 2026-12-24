@@ -1,0 +1,21 @@
+[Unit]
+Description=Prepare the PIB E2 full profile on first boot
+After=local-fs.target cloud-final.service docker.service docker_cleaner.service pib-wifi-radio-first-boot.service
+Wants=docker.service docker_cleaner.service pib-wifi-radio-first-boot.service
+ConditionFileNotEmpty=|!/var/lib/pib-image/firstboot-complete
+ConditionPathExists=|/opt/pib-image/oci/containers.tar
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/pib-first-boot
+RemainAfterExit=yes
+TimeoutStartSec=0
+Restart=on-failure
+RestartSec=60
+RestartPreventExitStatus=78
+KillMode=control-group
+TimeoutStopSec=90
+
+[Install]
+WantedBy=cloud-init.target

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-stage='/home/pib/e2-stage/recipe'
-runs='/home/pib/e2-stage/runs'
+stage='/home/pib/pib-image-stage/recipe'
+runs='/home/pib/pib-image-stage/runs'
 die() { echo "E2 input finalization refused: $*" >&2; exit 1; }
 [[ "$EUID" -ne 0 ]] || die 'run as pib, not root'
 [[ "$#" -eq 1 ]] || { echo 'Usage: pib-finalize-inputs BUILD_LOCK.json' >&2; exit 2; }
@@ -18,10 +18,10 @@ PY
 )"
 [[ "$state" == payload-prepared || "$state" == prepared ]] || die "expected payload-prepared or prepared lock, found $state"
 
-[[ -z "${PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS:-}" ]] \
+[[ -z "${PIB_IMAGE_CLEANUP_FAILED_RAW_RUN_IDS:-}" ]] \
   || die 'failed-raw cleanup must run in workflow preflight before immutable input preparation'
 cleanup_candidate_run_ids=()
-cleanup_candidate_run_ids_csv="${PIB_E2_CLEANUP_UNPUBLISHED_CANDIDATE_RUN_IDS:-}"
+cleanup_candidate_run_ids_csv="${PIB_IMAGE_CLEANUP_UNPUBLISHED_CANDIDATE_RUN_IDS:-}"
 if [[ -n "$cleanup_candidate_run_ids_csv" ]]; then
   IFS=',' read -r -a cleanup_candidate_run_ids <<<"$cleanup_candidate_run_ids_csv"
   declare -A seen_cleanup_candidate_run_ids=()
@@ -34,43 +34,43 @@ if [[ -n "$cleanup_candidate_run_ids_csv" ]]; then
   done
 fi
 files=(
-  pib-e2-lock-budget
+  pib-lock-budget
   pib-resolve-version
   pib-acquire-containers
-  pib-e2-fetch-ghcr-image.py
+  pib-fetch-ghcr-image.py
   pib_download_cache.py
-  pib-e2-public-keys.py
+  pib-public-keys.py
   pib-acquire-assets
   pib-acquire-base-os
   pib-acquire-ollama
   pib-prepare-payload
   pib-prepare-inputs
   pib-finalize-inputs
-  pib-e2-validate-build-lock
+  pib-validate-build-lock
   pib-select-variants
-  pib-render-locked-pifile
+  pib-render-pifile
   pib-set-image-variant
-  pib-build-locked-variants
-  pib-locked.Pifile
-  pib-e2-image-preflight
-  pib-e2-apt-diagnostics
-  pib-e2-os-packages
-  pib-e2-configure-base
-  pib-e2-read-variant
-  pib-e2-build-apps
-  pib-e2-install-parity-services
-  pib-e2-audio-defaults
-  pib-e2-audio-defaults.service
-  pib-e2-finalize
-  pib-e2-first-boot
-  pib-e2-firstboot-display
-  pib-e2-open-hardware-ids
-  pib-e2-first-boot.service
-  pib-e2-enable-wifi-radio-first-boot
-  pib-e2-wifi-radio-first-boot.service
-  pib-e2-ollama.service
+  pib-build-worker
+  pib-image.Pifile
+  pib-image-preflight
+  pib-apt-diagnostics
+  pib-os-packages
+  pib-configure-base
+  pib-read-variant
+  pib-build-apps
+  pib-install-parity-services
+  pib-audio-defaults
+  pib-audio-defaults.service
+  pib-finalize
+  pib-first-boot
+  pib-firstboot-display
+  pib-open-hardware-ids
+  pib-first-boot.service
+  pib-enable-wifi-radio-first-boot
+  pib-wifi-radio-first-boot.service
+  pib-ollama.service
   pib-voice-hermes-view.service
-  99-pib-e2-update-ip
+  99-pib-update-ip
   docker-compose.offline.yaml
 )
 mkdir -p -m 0750 "$recipe_dir"
@@ -92,7 +92,7 @@ done
 # A fork from an older prepared run may not yet contain the current lock
 # validator in its frozen recipe. This is a new run, so finalization must add
 # the staged validator before validating the refreshed recipe manifest.
-helper="$recipe_dir/pib-e2-validate-build-lock"
+helper="$recipe_dir/pib-validate-build-lock"
 [[ -f "$helper" && ! -L "$helper" ]] || die "host-maintenance helper is missing or unsafe: $helper"
 bash -n "$helper" || die "host-maintenance helper has invalid Bash syntax: $helper"
 
@@ -121,30 +121,30 @@ recipe_file_sha() { sha256sum "$recipe_dir/$1" | awk '{print $1}'; }
 
 build_plan="$run_dir/build-plan.json"
 build_plan_tmp="$build_plan.tmp.$$"
-PIB_E2_RUN_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$lock_file")" \
-PIB_E2_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["software_version"])' "$lock_file")" \
-PIB_E2_CREATED_AT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at"])' "$lock_file")" \
-PIB_E2_SMART_CHATS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["smart_chats"])' "$lock_file")" \
-PIB_E2_RECIPE_MANIFEST_SHA="$recipe_manifest_sha" \
-PIB_E2_OS_PACKAGES_SHA="$(recipe_file_sha pib-e2-os-packages)" \
-PIB_E2_BUILD_APPS_SHA="$(recipe_file_sha pib-e2-build-apps)" \
-PIB_E2_FIRST_BOOT_SHA="$(recipe_file_sha pib-e2-first-boot)" \
-PIB_E2_CLEANUP_CANDIDATE_RUN_IDS="$(printf '%s\n' "${cleanup_candidate_run_ids[@]}" | python3 -c 'import json,sys; print(json.dumps([line.rstrip("\n") for line in sys.stdin if line.rstrip("\n")]))')" \
+PIB_IMAGE_RUN_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$lock_file")" \
+PIB_IMAGE_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["software_version"])' "$lock_file")" \
+PIB_IMAGE_CREATED_AT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["created_at"])' "$lock_file")" \
+PIB_IMAGE_SMART_CHATS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["smart_chats"])' "$lock_file")" \
+PIB_IMAGE_RECIPE_MANIFEST_SHA="$recipe_manifest_sha" \
+PIB_IMAGE_OS_PACKAGES_SHA="$(recipe_file_sha pib-os-packages)" \
+PIB_IMAGE_BUILD_APPS_SHA="$(recipe_file_sha pib-build-apps)" \
+PIB_IMAGE_FIRST_BOOT_SHA="$(recipe_file_sha pib-first-boot)" \
+PIB_IMAGE_CLEANUP_CANDIDATE_RUN_IDS="$(printf '%s\n' "${cleanup_candidate_run_ids[@]}" | python3 -c 'import json,sys; print(json.dumps([line.rstrip("\n") for line in sys.stdin if line.rstrip("\n")]))')" \
 python3 - "$build_plan_tmp" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 document={
   'schema_version': 1,
-  'run_id': os.environ['PIB_E2_RUN_ID'],
-  'software_version': os.environ['PIB_E2_VERSION'],
-  'smart_chats': os.environ['PIB_E2_SMART_CHATS'],
-  'recipe_manifest_sha256': os.environ['PIB_E2_RECIPE_MANIFEST_SHA'],
-  'cleanup_unpublished_candidate_run_ids': json.loads(os.environ['PIB_E2_CLEANUP_CANDIDATE_RUN_IDS']),
+  'run_id': os.environ['PIB_IMAGE_RUN_ID'],
+  'software_version': os.environ['PIB_IMAGE_VERSION'],
+  'smart_chats': os.environ['PIB_IMAGE_SMART_CHATS'],
+  'recipe_manifest_sha256': os.environ['PIB_IMAGE_RECIPE_MANIFEST_SHA'],
+  'cleanup_unpublished_candidate_run_ids': json.loads(os.environ['PIB_IMAGE_CLEANUP_CANDIDATE_RUN_IDS']),
   'image_build': {
     'network_required': True,
     'apt_resolution': 'live configured repositories during the single shared PIMOD seed build',
-    'apt_recipe_sha256': os.environ['PIB_E2_OS_PACKAGES_SHA'],
-    'application_installer_recipe_sha256': os.environ['PIB_E2_BUILD_APPS_SHA'],
+    'apt_recipe_sha256': os.environ['PIB_IMAGE_OS_PACKAGES_SHA'],
+    'application_installer_recipe_sha256': os.environ['PIB_IMAGE_BUILD_APPS_SHA'],
     'apt_closure_replay': 'not captured; package inventory and repository identities are recorded inside each built image',
     'non_apt_installs': ['ROS Jazzy packages via the selected backend helper', 'pib-sdk, Marimo, and Python applications via pip', 'Hermes runtime via the upstream installer when Smart Chats is enabled'],
   },
@@ -153,9 +153,9 @@ document={
     'docker_pull_or_build': False,
     'compose_policy': 'preloaded linux/arm64 images; --no-build --pull never',
     'network_required_for_local_readiness': False,
-      'first_boot_recipe_sha256': os.environ['PIB_E2_FIRST_BOOT_SHA'],
+      'first_boot_recipe_sha256': os.environ['PIB_IMAGE_FIRST_BOOT_SHA'],
   },
-  'created_at': os.environ['PIB_E2_CREATED_AT'],
+  'created_at': os.environ['PIB_IMAGE_CREATED_AT'],
 }
 with open(sys.argv[1], 'x', encoding='utf-8') as stream:
     json.dump(document, stream, indent=2, sort_keys=True)
@@ -170,22 +170,22 @@ fi
 printf '%s  build-plan.json\n' "$(sha256sum "$build_plan" | awk '{print $1}')" >"$build_plan.sha256"
 build_plan_sha="$(sha256sum "$build_plan" | awk '{print $1}')"
 
-PIB_E2_LOCK="$lock_file" PIB_E2_RECIPE_SHA="$recipe_manifest_sha" PIB_E2_PLAN_SHA="$build_plan_sha" \
+PIB_IMAGE_LOCK="$lock_file" PIB_IMAGE_RECIPE_SHA="$recipe_manifest_sha" PIB_IMAGE_PLAN_SHA="$build_plan_sha" \
 python3 - <<'PY'
 import json, os
 from pathlib import Path
-path=Path(os.environ['PIB_E2_LOCK'])
+path=Path(os.environ['PIB_IMAGE_LOCK'])
 lock=json.loads(path.read_text(encoding='utf-8'))
 if lock.get('state') == 'prepared':
     expected=(lock.get('recipe', {}).get('files_manifest_sha256'), lock.get('build_plan', {}).get('manifest_sha256'))
-    actual=(os.environ['PIB_E2_RECIPE_SHA'], os.environ['PIB_E2_PLAN_SHA'])
+    actual=(os.environ['PIB_IMAGE_RECIPE_SHA'], os.environ['PIB_IMAGE_PLAN_SHA'])
     if expected != actual:
         raise SystemExit('prepared lock differs from the frozen recipe/build plan; preserving it')
     print('BUILD_LOCK=ALREADY_PREPARED')
 elif lock.get('state') == 'payload-prepared':
     lock.setdefault('recipe', {})['files_manifest_path']='recipe-manifest.json'
-    lock['recipe']['files_manifest_sha256']=os.environ['PIB_E2_RECIPE_SHA']
-    lock['build_plan']={'manifest_path':'build-plan.json', 'manifest_sha256':os.environ['PIB_E2_PLAN_SHA']}
+    lock['recipe']['files_manifest_sha256']=os.environ['PIB_IMAGE_RECIPE_SHA']
+    lock['build_plan']={'manifest_path':'build-plan.json', 'manifest_sha256':os.environ['PIB_IMAGE_PLAN_SHA']}
     lock['state']='prepared'
     temporary=path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(lock, indent=2, sort_keys=True)+'\n', encoding='utf-8')
@@ -194,7 +194,7 @@ else:
     raise SystemExit(f"unsupported lock state: {lock.get('state')}")
 PY
 printf '%s  build-lock.json\n' "$(sha256sum "$lock_file" | awk '{print $1}')" >"$lock_file.sha256"
-bash "$recipe_dir/pib-e2-validate-build-lock" "$lock_file"
+bash "$recipe_dir/pib-validate-build-lock" "$lock_file"
 printf 'BUILD_PLAN=%s\nBUILD_PLAN_SHA256=%s\nRECIPE_MANIFEST=%s\nRECIPE_MANIFEST_SHA256=%s\n' \
   "$build_plan" "$build_plan_sha" "$recipe_manifest" "$recipe_manifest_sha"
-echo 'E2_INPUTS_PREPARED_PASS'
+echo 'PIB_IMAGE_INPUTS_PREPARED_PASS'

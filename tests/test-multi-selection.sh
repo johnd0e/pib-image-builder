@@ -39,9 +39,9 @@ with tempfile.TemporaryDirectory() as tmp:
         Path(f"{manifest_path}.sha256").write_text(hashlib.sha256(manifest_path.read_bytes()).hexdigest() + "\n")
         (logs / run / f"build-{variant}.status").write_text(
             f"result=PASS\npreflight=PASS\nrun_id={run}\nvariant={variant}\nimage={image}\nimage_sha256={sha}\n")
-    env = dict(os.environ, PIB_E2_RUNS_ROOT=str(runs), PIB_E2_LOGS_ROOT=str(logs),
-               PIB_E2_CANDIDATE_ROOT=str(candidates), RUNNER_TEMP=str(output),
-               PIB_E2_IMAGER_BASE_URL="http://192.168.1.78:8765", GITHUB_OUTPUT="")
+    env = dict(os.environ, PIB_IMAGE_RUNS_ROOT=str(runs), PIB_IMAGE_LOGS_ROOT=str(logs),
+               PIB_IMAGE_CANDIDATE_ROOT=str(candidates), RUNNER_TEMP=str(output),
+               PIB_IMAGE_IMAGER_BASE_URL="http://192.168.1.78:8765", GITHUB_OUTPUT="")
     generator = [sys.executable, str(root / "scripts/create-release-manifest.py"), run]
     for selection in ("pib4edu,pib5edu", "all"):
         subprocess.run([*generator, selection], env=env, check=True)
@@ -51,8 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all(x["devices"] == ["pi5-64bit"] for x in manifest["os_list"])
     for selection in ("pib4edu,pib4edu", "pib4edu,pib5advanced", "pib4edu,"):
         assert subprocess.run([*generator, selection], env=env, capture_output=True).returncode != 0
-    os.environ.update({k: env[k] for k in ("PIB_E2_RUNS_ROOT", "PIB_E2_LOGS_ROOT", "PIB_E2_CANDIDATE_ROOT")})
-    loader = importlib.machinery.SourceFileLoader("imager", str(root / "recipe/pib-e2-ci-image-http-server"))
+    os.environ.update({k: env[k] for k in ("PIB_IMAGE_RUNS_ROOT", "PIB_IMAGE_LOGS_ROOT", "PIB_IMAGE_CANDIDATE_ROOT")})
+    loader = importlib.machinery.SourceFileLoader("imager", str(root / "recipe/pib-image-http-server"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)

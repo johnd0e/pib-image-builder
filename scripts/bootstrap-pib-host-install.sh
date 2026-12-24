@@ -3,9 +3,9 @@ set -Eeuo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: sudo bash scripts/bootstrap-pib-e2-host.sh --expected-root-partuuid PARTUUID
+Usage: sudo bash scripts/bootstrap-pib-image-builder.sh --expected-root-partuuid PARTUUID
 
-Internal bootstrap helper. Run scripts/bootstrap-pib-e2-host.sh instead.
+Internal bootstrap helper. Run scripts/bootstrap-pib-image-builder.sh instead.
 This helper stages the rendered recipe and checks the configured host identity.
 It preserves an existing, different staged recipe.
 EOF
@@ -35,14 +35,14 @@ id pib >/dev/null 2>&1 || die 'the current PIB recipe expects an existing pib ac
 
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 recipe_source="$project_root/recipe"
-[[ -x "$recipe_source/pib-e2-bootstrap-runner" && -s "$recipe_source/pib-e2-ci-build" ]] || die 'E2 recipe checkout is incomplete'
-stage_root='/home/pib/e2-stage'
+[[ -x "$recipe_source/pib-bootstrap-builder" && -s "$recipe_source/pib-build-client" ]] || die 'E2 recipe checkout is incomplete'
+stage_root='/home/pib/pib-image-stage'
 recipe_target="$stage_root/recipe"
 [[ ! -e "$stage_root" || ( -d "$stage_root" && ! -L "$stage_root" ) ]] || die 'staging root exists but is not a real directory'
 install -d -o pib -g pib -m 0750 "$stage_root"
 if [[ -e "$recipe_target" ]]; then
   [[ -d "$recipe_target" && ! -L "$recipe_target" ]] || die 'existing recipe path is unsafe'
-  cmp -s "$recipe_source/pib-e2-bootstrap-runner" "$recipe_target/pib-e2-bootstrap-runner" \
+  cmp -s "$recipe_source/pib-bootstrap-builder" "$recipe_target/pib-bootstrap-builder" \
     || die 'a different staged recipe already exists; preserve it and resolve the version difference before bootstrap'
 else
   temporary="$(mktemp -d "$stage_root/.recipe-bootstrap.XXXXXX")"
@@ -54,20 +54,20 @@ else
 fi
 
 printf 'BOOTSTRAP_ROOT_DEVICE=/dev/nvme0n1p2 BOOTSTRAP_ROOT_PARTUUID=%s\n' "$actual_partuuid"
-bash "$recipe_source/pib-e2-bootstrap-runner" --expected-root-partuuid "$expected_partuuid"
+bash "$recipe_source/pib-bootstrap-builder" --expected-root-partuuid "$expected_partuuid"
 cleanup_helper_source="$project_root/scripts/cleanup-failed-build-raw.sh"
-cleanup_helper_target='/usr/local/sbin/pib-e2-cleanup-failed-build-raw'
+cleanup_helper_target='/usr/local/sbin/pib-cleanup-failed-build-raw'
 [[ -f "$cleanup_helper_source" && ! -L "$cleanup_helper_source" ]] || die 'failed-raw cleanup helper is missing or unsafe'
 bash -n "$cleanup_helper_source" || die 'failed-raw cleanup helper has invalid Bash syntax'
 if [[ -e "$cleanup_helper_target" || -L "$cleanup_helper_target" ]]; then
   [[ -f "$cleanup_helper_target" && ! -L "$cleanup_helper_target" ]] || die 'installed failed-raw cleanup helper is unsafe'
   [[ "$(stat -c '%U:%G:%a' "$cleanup_helper_target")" == root:root:755 ]] || die 'installed failed-raw cleanup helper ownership or mode is unsafe'
 fi
-cleanup_helper_tmp="$(mktemp /usr/local/sbin/.pib-e2-cleanup-failed-build-raw.XXXXXX)"
+cleanup_helper_tmp="$(mktemp /usr/local/sbin/.pib-cleanup-failed-build-raw.XXXXXX)"
 trap 'rm -f -- "$cleanup_helper_tmp"' EXIT
 install -o root -g root -m 0755 "$cleanup_helper_source" "$cleanup_helper_tmp"
 cmp -s "$cleanup_helper_source" "$cleanup_helper_tmp" || die 'staged failed-raw cleanup helper differs from the checkout'
 mv -f -- "$cleanup_helper_tmp" "$cleanup_helper_target"
 trap - EXIT
-bash "$recipe_target/pib-e2-check-runner"
-printf 'PIB_E2_HOST_BOOTSTRAP=PASS root_partuuid=%s\n' "$actual_partuuid"
+bash "$recipe_target/pib-check-builder"
+printf 'PIB_IMAGE_HOST_BOOTSTRAP=PASS root_partuuid=%s\n' "$actual_partuuid"

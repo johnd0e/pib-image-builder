@@ -79,17 +79,17 @@ def main() -> None:
     if not RUN_ID_RE.fullmatch(run_id):
         fail("invalid immutable run ID")
 
-    if "PIB_E2_RUNS_ROOT" in os.environ:
-        runs = Path(os.environ["PIB_E2_RUNS_ROOT"])
+    if "PIB_IMAGE_RUNS_ROOT" in os.environ:
+        runs = Path(os.environ["PIB_IMAGE_RUNS_ROOT"])
     else:
         settings = Path(__file__).with_name("host-settings.py")
         stage = subprocess.check_output([sys.executable, str(settings), "get", "stage_root"], text=True).strip()
         runs = Path(stage) / "runs"
     run_root = runs / run_id
     data = Path(subprocess.check_output([sys.executable, str(Path(__file__).with_name("host-settings.py")), "get", "data_root"], text=True).strip()) if not all(
-        key in os.environ for key in ("PIB_E2_LOGS_ROOT", "PIB_E2_CANDIDATE_ROOT")) else Path("/")
-    log_root = Path(os.environ.get("PIB_E2_LOGS_ROOT", str(data / "logs"))) / run_id
-    candidate_root = Path(os.environ.get("PIB_E2_CANDIDATE_ROOT", str(data / "candidate"))) / run_id
+        key in os.environ for key in ("PIB_IMAGE_LOGS_ROOT", "PIB_IMAGE_CANDIDATE_ROOT")) else Path("/")
+    log_root = Path(os.environ.get("PIB_IMAGE_LOGS_ROOT", str(data / "logs"))) / run_id
+    candidate_root = Path(os.environ.get("PIB_IMAGE_CANDIDATE_ROOT", str(data / "candidate"))) / run_id
     lock_path = run_root / "build-lock.json"
     lock = read_json(lock_path)
     if lock.get("state") != "prepared" or lock.get("run_id") != run_id:
@@ -111,10 +111,10 @@ def main() -> None:
     if len(set(variants)) != len(variants) or any(v not in VARIANTS or v not in locked_variants for v in variants):
         fail("selected variants are not present in the immutable run lock")
 
-    imager_base_url = os.environ.get("PIB_E2_IMAGER_BASE_URL", "").rstrip("/")
+    imager_base_url = os.environ.get("PIB_IMAGE_IMAGER_BASE_URL", "").rstrip("/")
     parsed_base = urlsplit(imager_base_url)
     if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc:
-        fail("PIB_E2_IMAGER_BASE_URL must be an absolute HTTP(S) URL")
+        fail("PIB_IMAGE_IMAGER_BASE_URL must be an absolute HTTP(S) URL")
 
     items = []
     device_definitions = {}

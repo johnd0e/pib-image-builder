@@ -9,9 +9,9 @@ archives and start the pinned Compose profile on first boot without pulling
 or building. Keep device identity and operator credentials outside the shared
 image.
 
-The implementation is in `recipe/pib-locked.Pifile`,
-`recipe/pib-acquire-*`, `recipe/pib-e2-build-apps`,
-`recipe/pib-e2-first-boot` and `recipe/pib-e2-image-preflight`. Run locks
+The implementation is in `recipe/pib-image.Pifile`,
+`recipe/pib-acquire-*`, `recipe/pib-build-apps`,
+`recipe/pib-first-boot` and `recipe/pib-image-preflight`. Run locks
 record source commits and input identities. See [recipe maintenance](maintaining-image-recipe.md)
 and [installer parity](installer-parity.md). See [device identity](device-identity.md)
 for identity lifecycle and the open operator-access decision.

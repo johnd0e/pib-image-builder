@@ -78,7 +78,7 @@ Host pib-builder
 
     $steps = @()
     if ($RefreshHelpers) {
-        $steps += "sudo -n bash $Checkout/scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid $ExpectedRootPartuuid"
+        $steps += "sudo -n bash $Checkout/scripts/update-pib-image-builder-helpers.sh --expected-root-partuuid $ExpectedRootPartuuid"
         $steps += "bash $Checkout/scripts/check-trusted-recipe.sh"
     }
     if ($PlanSpace) {

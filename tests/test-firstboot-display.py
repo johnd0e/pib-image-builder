@@ -4,7 +4,7 @@ import runpy
 import unittest
 from pathlib import Path
 
-display = runpy.run_path(str(Path(__file__).resolve().parents[1] / "recipe/pib-e2-firstboot-display"))
+display = runpy.run_path(str(Path(__file__).resolve().parents[1] / "recipe/pib-firstboot-display"))
 
 
 class DisplayTest(unittest.TestCase):

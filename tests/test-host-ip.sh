@@ -4,7 +4,7 @@ root="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/bin"
-sed "s|/etc/pib_host_ip|$tmp/primary|g; s|/home/pib/app/pib-backend/pib_api/flask/host_ip.txt|$tmp/legacy|g" "$root/recipe/99-pib-e2-update-ip" >"$tmp/update"
+sed "s|/etc/pib_host_ip|$tmp/primary|g; s|/home/pib/app/pib-backend/pib_api/flask/host_ip.txt|$tmp/legacy|g" "$root/recipe/99-pib-update-ip" >"$tmp/update"
 cat >"$tmp/bin/ip" <<'STUB'
 #!/bin/sh
 if [ "$1" = -4 ] && [ "$TEST_ROUTE" = 1 ]; then
@@ -34,4 +34,4 @@ TEST_ROUTE=1 bash "$tmp/update"
 [[ "$(cat "$tmp/legacy")" == 192.0.2.5 ]]
 TEST_ROUTE=0 bash "$tmp/update"
 [[ "$(cat "$tmp/primary")" == 127.0.0.1 && "$(cat "$tmp/legacy")" == 127.0.0.1 ]]
-echo 'E2_HOST_IP_TEST=PASS'
+echo 'PIB_IMAGE_HOST_IP_TEST=PASS'

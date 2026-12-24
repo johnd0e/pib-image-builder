@@ -10,30 +10,30 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = (ROOT / "recipe/pib-e2-first-boot").read_text(encoding="utf-8")
-UNIT = (ROOT / "recipe/pib-e2-first-boot.service").read_text(encoding="utf-8")
+SCRIPT = (ROOT / "recipe/pib-first-boot").read_text(encoding="utf-8")
+UNIT = (ROOT / "recipe/pib-first-boot.service").read_text(encoding="utf-8")
 
 
 class RecoveryPolicyTest(unittest.TestCase):
     def test_service_retries_and_ignores_only_complete_state(self):
         for setting in (
-            "ConditionFileNotEmpty=|!/var/lib/pib-e2-image/firstboot-complete",
-            "ConditionPathExists=|/opt/pib-e2/oci/containers.tar",
+            "ConditionFileNotEmpty=|!/var/lib/pib-image/firstboot-complete",
+            "ConditionPathExists=|/opt/pib-image/oci/containers.tar",
             "Restart=on-failure", "RestartSec=60", "RestartPreventExitStatus=78",
             "StartLimitIntervalSec=0", "KillMode=control-group",
         ):
             self.assertIn(setting, UNIT)
         self.assertIn('if [[ -s "$state/firstboot-complete" ]]; then cleanup_startup_archive; exit 0; fi', SCRIPT)
         self.assertIn("exit 78", SCRIPT)
-        opener = (ROOT / "recipe/pib-e2-open-hardware-ids").read_text(encoding="utf-8")
+        opener = (ROOT / "recipe/pib-open-hardware-ids").read_text(encoding="utf-8")
         self.assertIn('while [[ ! -s "$state" ]]', opener)
 
     @unittest.skipUnless(os.name == "posix" and __import__("shutil").which("systemd-analyze"),
                          "requires systemd-analyze")
     def test_systemd_unit_syntax(self):
         with tempfile.TemporaryDirectory() as directory:
-            unit = Path(directory) / "pib-e2-first-boot.service"
-            unit.write_text(UNIT.replace("/usr/local/sbin/pib-e2-first-boot", "/bin/true"))
+            unit = Path(directory) / "pib-first-boot.service"
+            unit.write_text(UNIT.replace("/usr/local/sbin/pib-first-boot", "/bin/true"))
             result = subprocess.run(["systemd-analyze", "verify", "--man=no", str(unit)],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -66,7 +66,7 @@ class RecoveryPolicyTest(unittest.TestCase):
 
     def test_recovery_service_waits_for_completed_installation(self):
         import sys
-        source = (ROOT / "recipe/pib-e2-install-parity-services").read_text(encoding="utf-8")
+        source = (ROOT / "recipe/pib-install-parity-services").read_text(encoding="utf-8")
         transform = re.search(r"<<\x27PY\x27\n(.*?)\nPY\n", source, re.S).group(1)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -77,8 +77,8 @@ class RecoveryPolicyTest(unittest.TestCase):
                            check=True, timeout=10)
             result = generated.read_text()
             self.assertEqual(result.count("ConditionFileNotEmpty="), 1)
-            self.assertIn("ConditionFileNotEmpty=/var/lib/pib-e2-image/firstboot-complete", result)
-            self.assertIn("pib-e2-first-boot.service", result)
+            self.assertIn("ConditionFileNotEmpty=/var/lib/pib-image/firstboot-complete", result)
+            self.assertIn("pib-first-boot.service", result)
             self.assertIn("WantedBy=cloud-init.target", result)
             self.assertIn("Group=robot", result)
 
@@ -328,7 +328,7 @@ class BrowserConfirmationTest(unittest.TestCase):
         import json
         import sys
         from unittest.mock import patch
-        source = (ROOT / "recipe/pib-e2-finalize").read_text(encoding="utf-8")
+        source = (ROOT / "recipe/pib-finalize").read_text(encoding="utf-8")
         check = re.search(r"<<'PY_CONFIRM'\n(.*?)\nPY_CONFIRM", source, re.S).group(1)
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory)

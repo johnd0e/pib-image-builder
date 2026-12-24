@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 
-BUILD_LOCK = Path("/run/lock/pib-build-e2-image.lock")
+BUILD_LOCK = Path("/run/lock/pib-image-build.lock")
 RUN = re.compile(r"[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\Z")
 LEGACY = re.compile(r"pib-blockly-e2-v[0-9A-Za-z._-]+(?:\.img(?:\.zst)?(?:\.source\.sha256|\.provenance\.txt|\.manifest\.tsv|\.manifest\.json|\.manifest\.json\.sha256|\.sha256)?|\.sha256|\.manifest\.tsv|\.manifest\.json|\.provenance\.txt)\Z")
 
@@ -70,8 +70,9 @@ def main():
         fail("root device or PARTUUID mismatch")
     stage = Path(setting("stage_root"))
     data = Path(setting("data_root"))
-    home = Path(setting("home"))
-    index = home / ".local/state/pib-e2-image-http/publications.json"
+    helper = Path(__file__).with_name("host-settings.py")
+    subprocess.run(["python3", str(helper), "check-http-storage"], check=True)
+    index = Path(setting("http_state_root")) / "publications.json"
     for directory in (stage, data, stage / "runs", data / "candidate", data / "work", data / "logs"):
         if not directory.is_dir() or directory.is_symlink():
             fail(f"unsafe root {directory}")

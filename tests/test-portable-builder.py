@@ -30,9 +30,9 @@ trusted = load("trusted_recipe", ROOT / "scripts/install-trusted-recipe.py")
 class HostTests(unittest.TestCase):
     def setUp(self):
         self.config = dict(schema_version=1, user="operator", group="builders",
-                           home="/home/operator", stage_root="/srv/pib-stage",
+                           home="/home/operator", http_state_root="/home/operator/.local/state/pib-image-http", stage_root="/srv/pib-stage",
                            cache_root="/srv/pib-cache", data_root="/srv/pib-data", authorized_keys="/srv/keys/public",
-                           stage_device="/dev/sdb1", cache_device="/dev/sdb1", data_device="/dev/sdb1",
+                           stage_device="/dev/sdb1", cache_device="/dev/sdb1", data_device="/dev/sdb1", http_device="/dev/sda2",
                            root_device="/dev/sda2", root_partuuid="abcd-1234")
 
     def render(self, name):
@@ -50,6 +50,7 @@ class HostTests(unittest.TestCase):
              patch.object(platform, "freedesktop_os_release",
                           return_value={"ID": "debian", "VERSION_CODENAME": "trixie"}), \
              patch.object(host, "command", return_value="ext4"), \
+             patch.object(host, "require_access"), \
              patch.object(host.os, "statvfs", create=True,
                           return_value=SimpleNamespace(f_bavail=200 * 1024**3, f_frsize=1)), \
              patch.object(Path, "is_dir", return_value=True), \
@@ -65,8 +66,8 @@ class HostTests(unittest.TestCase):
         self.assertIn("HOST_PREFLIGHT=PASS", output.getvalue())
 
     def test_pimod_host_dependencies(self):
-        bootstrap = (ROOT / 'recipe/pib-e2-bootstrap-runner').read_text(encoding='utf-8')
-        check = (ROOT / 'recipe/pib-e2-check-runner').read_text(encoding='utf-8')
+        bootstrap = (ROOT / 'recipe/pib-bootstrap-builder').read_text(encoding='utf-8')
+        check = (ROOT / 'recipe/pib-check-builder').read_text(encoding='utf-8')
         packages = bootstrap.split('docker-compose-plugin=', 1)[1].split('if [[ ! -e', 1)[0].split()
         for package in ('units', 'fdisk'):
             self.assertIn(package, packages)
@@ -133,45 +134,57 @@ class HostTests(unittest.TestCase):
                 host.validate_locations("/srv/stage", cache, data)
 
     def test_host_and_target_are_separate(self):
-        bootstrap = self.render("pib-e2-bootstrap-runner")
+        bootstrap = self.render("pib-bootstrap-builder")
         self.assertIn("id operator", bootstrap)
         self.assertIn("root:builders:660", bootstrap)
         self.assertNotIn("id pib ", bootstrap)
-        wrapper = self.render("pib-e2-ci-runner-privileged")
-        self.assertIn("/srv/pib-stage/runs", wrapper)
-        self.assertIn("--uid=operator --gid=builders", wrapper)
-        self.assertIn("== /dev/sda2", wrapper)
-        worker = self.render("pib-build-locked-variants")
+        wrapper = self.render("pib-build-control")
+        self.assertIn('host_stage="$("$settings" get stage_root)"', wrapper)
+        self.assertIn('--uid="$host_user" --gid="$host_group"', wrapper)
+        self.assertIn('host_device="$("$settings" get root_device)"', wrapper)
+        worker = self.render("pib-build-worker")
         self.assertIn("/srv/keys/public", worker)
         self.assertIn("chgrp builders", worker)
-        target = self.render("pib-e2-configure-base")
+        target = self.render("pib-configure-base")
         self.assertIn("/home/pib/.ssh/authorized_keys", target)
         self.assertIn("--login pib", target)
         self.assertNotIn("/home/operator", target)
 
-    def test_prepare_payload_uses_configured_root_device(self):
-        payload = self.render("pib-prepare-payload")
-        self.assertIn('[[ "$root_source" == /dev/sda2 ]]', payload)
-        self.assertNotIn('^/dev/nvme[', payload)
+    def test_staged_helpers_use_configured_devices(self):
+        for name in ("pib-prepare-payload", "pib-resolve-version", "pib-acquire-assets",
+                     "pib-acquire-base-os", "pib-acquire-containers", "pib-acquire-ollama",
+                     "pib-fork-prepared-run"):
+            with self.subTest(name=name):
+                payload = self.render(name)
+                self.assertIn('[[ "$root_source" == /dev/sda2 ]]', payload)
+                self.assertNotIn('^/dev/nvme[', payload)
+                self.assertIn('== /dev/sdb1 ]]', payload)
+
+    def test_refresh_uses_configured_group(self):
+        rendered = host.render((ROOT / "scripts/update-pib-image-builder-helpers.sh").read_text(),
+                               "update-pib-image-builder-helpers.sh", self.config)
+        self.assertIn('getent group "$group"', rendered)
+        self.assertIn('chown "root:$group"', rendered)
+        self.assertIn('"root:$group:660"', rendered)
 
     def test_service_and_policy(self):
-        self.assertIn("User=operator", self.render("pib-e2-image-http.service"))
-        self.assertIn("operator ALL=(root)", self.render("pib-e2-ci-runner.sudoers"))
-        self.assertIn("root builders -", self.render("pib-e2-build-lock.conf"))
+        self.assertIn("User=operator", self.render("pib-image-http.service"))
+        self.assertIn("operator ALL=(root)", self.render("pib-build-control.sudoers"))
+        self.assertIn("root builders -", self.render("pib-image-build-lock.conf"))
 
     def test_rendered_guards_and_policy(self):
         self.config["cache_policy"] = {"max_age_days": 30, "max_size_bytes": 100}
-        bootstrap = self.render("pib-e2-bootstrap-runner")
+        bootstrap = self.render("pib-bootstrap-builder")
         self.assertIn('data_probe="$data_root"\n', bootstrap)
         self.assertIn('"$data_mount" == /dev/sdb1', bootstrap)
-        self.assertIn('install -d -o operator -g builders -m 0750 /srv/pib-cache\n/usr/local/sbin/pib-e2-check-runner', bootstrap)
+        self.assertIn('install -d -o operator -g builders -m 0750 /srv/pib-cache\n/usr/local/sbin/pib-check-builder', bootstrap)
         self.assertNotIn('check_source" install -d', bootstrap)
-        wrapper = self.render("pib-e2-ci-runner-privileged")
-        self.assertIn('cache filesystem changed', wrapper)
-        self.assertIn('"$(realpath -e -- /srv/pib-stage)" == /srv/pib-stage', wrapper)
+        wrapper = self.render("pib-build-control")
+        self.assertIn('\"$settings\" check-storage', wrapper)
+        self.assertIn('host_data="$("$settings" get data_root)"', wrapper)
         preparation = self.render("pib-prepare-inputs")
         self.assertIn('prune --older-than-days 30 --max-size-bytes 100 --apply', preparation)
-        self.assertLess(preparation.index('pib_e2_wait_lock 9 shared image-build'),
+        self.assertLess(preparation.index('pib_image_wait_lock 9 shared image-build'),
                         preparation.index('prune --older-than-days 30'))
         self.assertEqual(preparation.count('prune --older-than-days 30'), 1)
         for policy in ({"max_age_days": -1}, {"unknown": 2}, {"max_size_bytes": True}):
@@ -181,14 +194,14 @@ class HostTests(unittest.TestCase):
     def test_bootstrap_does_not_execute_staged_root_code(self):
         source = (ROOT / "scripts/bootstrap-pib-host-install.sh").read_text(encoding="utf-8")
         rendered = host.render(source, "bootstrap-pib-host-install.sh", self.config)
-        self.assertNotIn('bash "$recipe_target/pib-e2-check-runner"', rendered)
-        self.assertIn('/usr/local/sbin/pib-e2-check-runner', rendered)
+        self.assertNotIn('bash "$recipe_target/pib-check-builder"', rendered)
+        self.assertIn('/usr/local/sbin/pib-check-builder', rendered)
         self.assertIn('id operator', rendered)
         self.assertNotIn('id pib ', rendered)
-        updater = host.render((ROOT / "scripts/update-pib-host-helpers-install.sh").read_text(encoding="utf-8"),
-                              "update-pib-host-helpers-install.sh", self.config)
-        self.assertIn('getent group builders', updater)
-        self.assertIn('root:builders:660', updater)
+        updater = host.render((ROOT / "scripts/update-pib-image-builder-helpers.sh").read_text(encoding="utf-8"),
+                              "update-pib-image-builder-helpers.sh", self.config)
+        self.assertIn('getent group "$group"', updater)
+        self.assertIn('"root:$group:660"', updater)
         self.assertNotIn('root:pib', updater)
         recovery = host.render((ROOT / "scripts/recover-build-host-space-install.sh").read_text(encoding="utf-8"),
                                "recover-build-host-space-install.sh", self.config)
@@ -219,7 +232,8 @@ class HostTests(unittest.TestCase):
                  patch.object(host, "command", side_effect=command), \
                  patch.object(host.subprocess, "run"):
                 result = host.resolve("", str(root / "stage"), str(root / "cache"),
-                                      str(keys), "abcd-1234", str(root / "data"))
+                                      str(keys), "abcd-1234", str(root / "data"),
+                                      devices=dict(stage="/dev/sdb1", cache="/dev/sdb1", data="/dev/sdb1"), http_device="/dev/sdb1")
                 self.assertEqual(result["user"], "operator")
                 self.assertEqual(result["group"], "builders")
                 self.assertEqual(result["cache_device"], "/dev/sdb1")
@@ -232,7 +246,7 @@ class HostTests(unittest.TestCase):
     def test_public_keys(self):
         import base64
         import struct
-        keys = load("public_keys", ROOT / "recipe/pib-e2-public-keys.py")
+        keys = load("public_keys", ROOT / "recipe/pib-public-keys.py")
         raw = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32) + bytes(32)
         public = b"ssh-ed25519 " + base64.b64encode(raw) + b" operator\n"
         self.assertEqual(keys.validate(public), public)
@@ -250,7 +264,7 @@ class HostTests(unittest.TestCase):
             root = Path(tmp)
             source = root / "source"
             source.mkdir()
-            (source / "pib-build-locked-variants").write_bytes(b"worker")
+            (source / "pib-build-worker").write_bytes(b"worker")
             with patch.object(trusted, "ROOT", root / "snapshots"), \
                  patch.object(trusted.os, "geteuid", return_value=0), \
                  patch.object(trusted, "ensure_root_directory", side_effect=lambda path: path.mkdir(parents=True, exist_ok=True)), \
@@ -259,10 +273,10 @@ class HostTests(unittest.TestCase):
                 trusted.install(source)
                 trusted.install(source)
                 snapshot = next((root / "snapshots").iterdir())
-                (snapshot / "pib-build-locked-variants").write_bytes(b"changed")
+                (snapshot / "pib-build-worker").write_bytes(b"changed")
                 with self.assertRaises(ValueError):
                     trusted.install(source)
-                (source / "pib-build-locked-variants").write_bytes(b"new worker")
+                (source / "pib-build-worker").write_bytes(b"new worker")
                 with patch.object(trusted.shutil, "copyfile",
                                   side_effect=lambda src, dst: dst.write_bytes(b"corrupted copy")):
                     with self.assertRaises(ValueError):
@@ -301,10 +315,10 @@ class HostTests(unittest.TestCase):
             snapshot = root / ("a" * 64)
             snapshot.mkdir()
             data = b"trusted worker"
-            (snapshot / "pib-build-locked-variants").write_bytes(data)
+            (snapshot / "pib-build-worker").write_bytes(data)
             manifest = root / "manifest.json"
             manifest.write_text(json.dumps({"files": [{
-                "path": "recipe/pib-build-locked-variants",
+                "path": "recipe/pib-build-worker",
                 "sha256": hashlib.sha256(data).hexdigest()}]}), encoding="utf-8")
             with patch.object(trusted, "ROOT", root), patch.object(trusted, "require_root_directory"), \
                  patch.object(trusted, "require_root_file"):
@@ -313,7 +327,7 @@ class HostTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     trusted.select(manifest)
                 self.assertEqual(output.getvalue().strip(), str(snapshot))
-                (snapshot / "pib-build-locked-variants").write_bytes(b"changed")
+                (snapshot / "pib-build-worker").write_bytes(b"changed")
                 with self.assertRaises(ValueError):
                     trusted.select(manifest)
 
@@ -441,11 +455,11 @@ class CacheTests(unittest.TestCase):
         build_lock.touch()
 
         # Redirect only host identity checks and paths into the fixture.
-        for name in ("pib-e2-fork-prepared-run", "pib-finalize-inputs", "pib-e2-validate-build-lock"):
+        for name in ("pib-fork-prepared-run", "pib-finalize-inputs", "pib-validate-build-lock"):
             path = recipe / name
-            script = path.read_text(encoding="utf-8").replace("/home/pib/e2-stage", str(stage))
+            script = path.read_text(encoding="utf-8").replace("/home/pib/pib-image-stage", str(stage))
             script = script.replace('[[ "$EUID" -ne 0 ]]', 'true')
-            script = script.replace("/run/lock/pib-build-e2-image.lock", str(build_lock))
+            script = script.replace("/run/lock/pib-image-build.lock", str(build_lock))
             path.write_text(script, encoding="utf-8")
         tools = self.root / "bin"
         tools.mkdir()
@@ -455,7 +469,7 @@ class CacheTests(unittest.TestCase):
             path.write_text(body, encoding="utf-8")
             path.chmod(0o755)
         env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"])
-        env.pop("PIB_E2_CLEANUP_UNPUBLISHED_CANDIDATE_RUN_IDS", None)
+        env.pop("PIB_IMAGE_CLEANUP_UNPUBLISHED_CANDIDATE_RUN_IDS", None)
 
         def run(*args):
             result = subprocess.run(["bash", *map(str, args)], env=env, text=True,
@@ -500,14 +514,14 @@ class CacheTests(unittest.TestCase):
         self.cache.prune(clear=True, apply=True)
         self.assertFalse((self.cache.objects / self.key).exists())
         original_lock = lock_file.read_bytes()
-        run(recipe / "pib-e2-fork-prepared-run", "--worker", "--from", source_id)
+        run(recipe / "pib-fork-prepared-run", "--worker", "--from", source_id)
         forked = [p for p in runs.iterdir() if p != source]
         self.assertEqual(len(forked), 1)
         fork = forked[0]
         self.assertEqual((fork / "inputs/base.img").read_bytes(), self.data)
         self.assertTrue(os.path.samefile(image, fork / "inputs/base.img"))
         self.assertEqual(lock_file.read_bytes(), original_lock)
-        run(recipe / "pib-e2-validate-build-lock", fork / "build-lock.json")
+        run(recipe / "pib-validate-build-lock", fork / "build-lock.json")
 
     def test_model_prefetch_and_legacy_import(self):
         import sys
@@ -546,7 +560,7 @@ class CacheTests(unittest.TestCase):
         with patch.dict(sys.modules, {"pib_download_cache": cache_module}), \
              patch.object(sys, "path", list(sys.path)), patch.object(sys, "argv", argv), \
              patch.object(cache_module.Cache, "fetch", fetch):
-            prefetch = load("prefetch_fixture", ROOT / "recipe/pib-e2-prefetch-models.py")
+            prefetch = load("prefetch_fixture", ROOT / "recipe/pib-prefetch-models.py")
             prefetch.main()
             prefetch.main()
         self.assertEqual(calls, [True, False])

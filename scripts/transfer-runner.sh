@@ -16,7 +16,7 @@ die() { printf 'Runner transfer failed: %s\n' "$*" >&2; exit 1; }
 install_dir=''
 repo_url=''
 runner_name=''
-labels='pib-e2-image-builder'
+labels='pib-image-builder'
 runner_group='Default'
 work_dir='_work'
 while (($#)); do

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# The workflow supplies the worker cutoff after reserving publication time.
+pib_image_now() { date +%s; }
+pib_image_sleep() { sleep "$1"; }
+pib_image_deadline() {
+  local now deadline
+  now="$(pib_image_now)" || return 1
+  deadline="${PIB_IMAGE_JOB_DEADLINE_EPOCH:-$((now + 21600))}"
+  [[ "$deadline" =~ ^[1-9][0-9]{0,10}$ ]] || { echo PIB_IMAGE_DEADLINE_INVALID >&2; return 2; }
+  (( deadline <= now + 21600 )) || deadline=$((now + 21600))
+  (( deadline > now )) || { echo PIB_IMAGE_DEADLINE_EXPIRED >&2; return 75; }
+  printf '%s\n' "$deadline"
+}
+pib_image_wait_lock() {
+  local fd=$1 mode=$2 name=$3 deadline=$4 now last=-30 delay rc
+  [[ "$deadline" =~ ^[1-9][0-9]{0,10}$ ]] || return 2
+  [[ "$mode" == shared || "$mode" == exclusive ]] || return 2
+  while :; do
+    now="$(pib_image_now)" || return 1
+    (( now < deadline )) || { printf 'PIB_IMAGE_LOCK_WAIT_EXPIRED name=%s\n' "$name" >&2; return 75; }
+    rc=0
+    if [[ "$mode" == shared ]]; then
+      flock -s -n -E 75 "$fd" || rc=$?
+    else
+      flock -x -n -E 75 "$fd" || rc=$?
+    fi
+    if (( rc == 0 )); then
+      now="$(pib_image_now)" || return 1
+      if (( now >= deadline )); then
+        flock -u "$fd"
+        printf 'PIB_IMAGE_LOCK_WAIT_EXPIRED name=%s\n' "$name" >&2
+        return 75
+      fi
+      return 0
+    fi
+    (( rc == 75 )) || { printf 'PIB_IMAGE_LOCK_ERROR name=%s rc=%s\n' "$name" "$rc" >&2; return 1; }
+    if (( now - last >= 30 )); then
+      printf 'PIB_IMAGE_LOCK_WAIT name=%s remaining_seconds=%s\n' "$name" "$((deadline-now))"
+      last=$now
+    fi
+    delay=$((deadline-now))
+    (( delay <= 5 )) || delay=5
+    pib_image_sleep "$delay"
+  done
+}
+pib_image_recipe_digest() {
+  python3 - "$1" <<'PYDIGEST'
+import hashlib, sys
+from pathlib import Path
+files = sorted(Path(sys.argv[1]).iterdir(), key=lambda p: p.name)
+if not files or any(p.is_symlink() or not p.is_file() for p in files):
+    raise SystemExit("unsafe recipe tree")
+digest = hashlib.sha256()
+for path in files:
+    digest.update(path.name.encode() + b"\0" + hashlib.sha256(path.read_bytes()).hexdigest().encode() + b"\n")
+print(digest.hexdigest())
+PYDIGEST
+}

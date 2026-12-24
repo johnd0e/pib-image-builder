@@ -2,7 +2,7 @@
 set -euo pipefail
 
 recipe_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../recipe" && pwd)"
-reader="$recipe_dir/pib-e2-read-variant"
+reader="$recipe_dir/pib-read-variant"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 

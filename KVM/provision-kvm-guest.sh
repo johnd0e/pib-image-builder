@@ -11,7 +11,7 @@ marker=/sys/firmware/qemu_fw_cfg/by_name/opt/pib-build/guest/raw
 . /etc/os-release
 [[ $ID == debian && $VERSION_CODENAME == trixie ]] || { echo 'Debian trixie required.' >&2; exit 1; }
 [[ $(findmnt -nro SOURCE /) =~ ^/dev/nvme[0-9]+n[0-9]+p[0-9]+$ ]] || { echo "Guest root must be an NVMe partition." >&2; exit 1; }
-[[ ! -e /home/pib/e2-stage && ! -e /var/lib/pib-image-build/e2 ]] || { echo 'Guest contains build data; preserve it and use a clean base.' >&2; exit 1; }
+[[ ! -e /home/pib/pib-image-stage && ! -e /var/lib/pib-image-build/data ]] || { echo 'Guest contains build data; preserve it and use a clean base.' >&2; exit 1; }
 here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -57,7 +57,10 @@ import json
 from pathlib import Path
 import sys
 path = Path("/usr/local/lib/pib-kvm-guest/host-profile.json")
-path.write_text(json.dumps({"root_device": sys.argv[1], "root_partuuid": sys.argv[2]}))
+layout = {"stage_root": "/home/pib/pib-image-stage",
+          "cache_root": "/home/pib/pib-image-stage/cache/downloads",
+          "data_root": "/var/lib/pib-image-build/data", "user": "pib", "group": "pib"}
+path.write_text(json.dumps({"root_device": sys.argv[1], "root_partuuid": sys.argv[2], "layout": layout}))
 path.chmod(0o644)
 PYPROFILE
 tmp="$(mktemp)"

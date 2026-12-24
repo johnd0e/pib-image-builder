@@ -28,13 +28,14 @@ with tempfile.TemporaryDirectory() as temporary:
         raise AssertionError(args)
 
     with patch.object(host, "command", command), patch.dict(os.environ, {"SUDO_USER": "imagebuilder"}):
-        config = host.resolve("", "", "", str(keys), "abcd-1234", "")
+        devices = dict(stage="/dev/sda2", cache="/dev/sda2", data="/dev/sda2")
+        config = host.resolve("", "", "", str(keys), "abcd-1234", "", devices=devices)
         assert config["user"] == "imagebuilder" and config["group"] == "buildoperators"
-        assert config["stage_root"] == "/home/imagebuilder/e2-stage"
-        assert config["cache_root"] == "/home/imagebuilder/e2-stage/cache/downloads"
+        assert config["stage_root"] == "/home/imagebuilder/pib-image-stage"
+        assert config["cache_root"] == "/home/imagebuilder/pib-image-stage/cache/downloads"
         host.validate(config)
         custom = host.resolve("imagebuilder", "/srv/test-stage", "/srv/test-cache",
-                              str(keys), "abcd-1234", "/srv/test-data")
+                              str(keys), "abcd-1234", "/srv/test-data", devices=devices)
         assert custom["cache_root"] == "/srv/test-cache"
         for user in ("root", "missingbuilder"):
             try:
@@ -47,6 +48,6 @@ with tempfile.TemporaryDirectory() as temporary:
         payload = (root / "rendered/pib-prepare-payload").read_text()
         assert '[[ "$root_source" == /dev/sda2 ]]' in payload
         assert "^/dev/nvme[" not in payload
-        assert "/home/pib/.ssh/authorized_keys" in (root / "rendered/pib-e2-configure-base").read_text()
+        assert "/home/pib/.ssh/authorized_keys" in (root / "rendered/pib-configure-base").read_text()
 print("REAL_CONTAINER_ACCOUNT_RESOLUTION=PASS")
 print("NON_DEFAULT_PATH_RENDER=PASS")

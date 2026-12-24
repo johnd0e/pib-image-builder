@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-stage_root='/home/pib/e2-stage'
+stage_root='/home/pib/pib-image-stage'
 stage="$stage_root/recipe"
 runs="$stage_root/runs"
-session='pib-e2-prepare-inputs'
+session='pib-prepare-inputs'
 worker=0
 version=''
 run_id=''
@@ -46,7 +46,7 @@ on_exit() {
       mv -- "$initial_log" "$failed_log"
       printf 'result=FAIL\nrun_id=%s\nfailed_step=%s\nexit_code=%s\nlog=%s\nupdated_at=%s\n' \
         "${run_id:-unknown}" "$current_step" "$rc" "$failed_log" "$(date -Is)" >"$early_status"
-      printf 'E2_PREPARATION_EARLY_FAILURE step=%s exit=%s log=%s\n' "$current_step" "$rc" "$failed_log" >&2
+      printf 'PIB_IMAGE_PREPARATION_EARLY_FAILURE step=%s exit=%s log=%s\n' "$current_step" "$rc" "$failed_log" >&2
     else
       rm -f -- "$initial_log"
     fi
@@ -124,26 +124,26 @@ if (( worker == 0 )); then
     die "input-preparation session already exists: $session"
   fi
   tmux new-session -d -s "$session" /bin/bash "$0" --worker "${original_args[@]}"
-  echo "E2_INPUT_PREPARATION_LAUNCHED session=$session"
+  echo "PIB_IMAGE_INPUT_PREPARATION_LAUNCHED session=$session"
   exec tmux attach-session -t "$session"
 fi
 
 # Use the global order recipe-stage then image-build. These shared locks keep
 # the selected staged helpers stable through the entire preparation worker.
 recipe_stage_lock="$stage_root/.recipe-stage.lock"
-build_lock_file='/run/lock/pib-build-e2-image.lock'
+build_lock_file='/run/lock/pib-image-build.lock'
 [[ -f "$recipe_stage_lock" && ! -L "$recipe_stage_lock" ]] || die 'recipe staging lock is missing'
 [[ -f "$build_lock_file" && ! -L "$build_lock_file" && -r "$build_lock_file" ]] || die 'shared image-build lock is missing'
 exec 8<"$recipe_stage_lock"
 exec 9<"$build_lock_file"
-source "$stage/pib-e2-lock-budget"
-admission_deadline="$(pib_e2_deadline)" || exit $?
-pib_e2_wait_lock 8 shared recipe-staging "$admission_deadline" || exit $?
-pib_e2_wait_lock 9 shared image-build "$admission_deadline" || exit $?
+source "$stage/pib-lock-budget"
+admission_deadline="$(pib_image_deadline)" || exit $?
+pib_image_wait_lock 8 shared recipe-staging "$admission_deadline" || exit $?
+pib_image_wait_lock 9 shared image-build "$admission_deadline" || exit $?
 
 for helper in pib-resolve-version pib-acquire-containers pib-acquire-assets \
   pib-acquire-base-os pib-acquire-ollama pib-prepare-payload \
-  pib-finalize-inputs pib-e2-validate-build-lock; do
+  pib-finalize-inputs pib-validate-build-lock; do
   [[ -s "$stage/$helper" && ! -L "$stage/$helper" ]] || die "staged helper is missing or unsafe: $helper"
 done
 
@@ -172,7 +172,7 @@ run_id="$(basename -- "$run_dir")"
 printf 'result=RUNNING\nrun_id=%s\nstarted_at=%s\n' "$run_id" "$(date -Is)" >"$status"
 current_step='input_acquisition'
 exec > >(tee -a "$log") 2>&1
-printf 'E2_INPUT_PREPARATION_START run_id=%s at=%s\n' "$run_id" "$(date -Is)"
+printf 'PIB_IMAGE_INPUT_PREPARATION_START run_id=%s at=%s\n' "$run_id" "$(date -Is)"
 
 state="$(python3 - "$lock_file" <<'PY'
 import json, sys
@@ -189,11 +189,11 @@ while :; do
     payload-prepared)
       helper=pib-finalize-inputs; expected=prepared ;;
     prepared)
-      bash "$run_dir/recipe/pib-e2-validate-build-lock" "$lock_file"
+      bash "$run_dir/recipe/pib-validate-build-lock" "$lock_file"
       printf 'result=PASS\nrun_id=%s\nstate=prepared\nupdated_at=%s\n' \
         "$run_id" "$(date -Is)" >"$status"
       status_written=1
-      echo "E2_INPUT_PREPARATION_PASS run_id=$run_id"
+      echo "PIB_IMAGE_INPUT_PREPARATION_PASS run_id=$run_id"
       exit 0 ;;
     *) die "unsupported build-lock state: $state" ;;
   esac
@@ -207,7 +207,7 @@ while :; do
     printf 'result=FAIL\nrun_id=%s\nstate=%s\nfailed_step=%s\nexit_code=%s\nupdated_at=%s\n' \
       "$run_id" "$state" "$helper" "$rc" "$(date -Is)" >"$status"
     status_written=1
-    echo "E2_INPUT_PREPARATION_FAIL helper=$helper exit=$rc"
+    echo "PIB_IMAGE_INPUT_PREPARATION_FAIL helper=$helper exit=$rc"
     exit "$rc"
   fi
 done

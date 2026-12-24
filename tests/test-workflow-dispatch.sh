@@ -42,9 +42,9 @@ grep -Fq 'variant=pib4edu,pib5edu' "$repo_root/scripts/resolve-build-request.sh"
 grep -Fq 'default: pib4edu,pib5edu' "$workflow"
 grep -Fq 'bash scripts/check-build-host.sh' "$workflow"
 grep -Fq "if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch" "$inspect_workflow"
-grep -Fq 'group: pib-e2-image-builder-${{ github.run_id }}' "$workflow"
-grep -Fq 'PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS: ${{ inputs.cleanup_failed_raw_run_ids' "$workflow"
-grep -Fq 'preflight_args+=(--cleanup-failed-raw-run-ids "$PIB_E2_CLEANUP_FAILED_RAW_RUN_IDS")' "$workflow"
+grep -Fq 'group: pib-image-builder-${{ github.run_id }}' "$workflow"
+grep -Fq 'PIB_IMAGE_CLEANUP_FAILED_RAW_RUN_IDS: ${{ inputs.cleanup_failed_raw_run_ids' "$workflow"
+grep -Fq 'preflight_args+=(--cleanup-failed-raw-run-ids "$PIB_IMAGE_CLEANUP_FAILED_RAW_RUN_IDS")' "$workflow"
 preflight_line="$(grep -nF 'bash scripts/check-build-host.sh' "$workflow" | head -n 1 | cut -d: -f1)"
 resolve_line="$(grep -nF 'name: Resolve requested image build' "$workflow" | cut -d: -f1)"
 [[ "$resolve_line" -lt "$preflight_line" ]] || {
@@ -67,22 +67,22 @@ build_job_line="$(grep -n '^  build:' "$workflow" | cut -d: -f1)"
 grep -Fq 'needs: [validate, prepare]' "$workflow"
 grep -Fq 'run_id: ${{ steps.select.outputs.run_id }}' "$workflow"
 grep -Fq 'PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}' "$workflow"
-grep -Fq 'pib-e2-mark-release-prepared' "$workflow"
+grep -Fq 'pib-mark-release-prepared' "$workflow"
 grep -Fq 'scripts/resolve-release-recovery.sh "$PIB_VERSION"' "$workflow"
 for path in \
-  /usr/local/sbin/pib-e2-ci-runner-privileged \
-  /usr/local/sbin/pib-e2-validate-build-lock \
-  /usr/local/sbin/pib-e2-check-runner \
-  /etc/tmpfiles.d/pib-e2-build-lock.conf; do
+  /usr/local/sbin/pib-build-control \
+  /usr/local/sbin/pib-validate-build-lock \
+  /usr/local/sbin/pib-check-builder \
+  /etc/tmpfiles.d/pib-image-build-lock.conf; do
   grep -Fq "$path" "$host_preflight"
 done
-grep -Fq '/run/lock/pib-build-e2-image.lock' "$host_preflight"
-grep -Fq 'sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check' "$host_preflight"
+grep -Fq '/run/lock/pib-image-build.lock' "$host_preflight"
+grep -Fq 'sudo -n /usr/local/sbin/pib-build-control check' "$host_preflight"
 grep -Fq 'cleanup-raw "$run_id"' "$host_preflight"
-grep -Fq '/usr/local/sbin/pib-e2-cleanup-failed-build-raw' "$host_preflight"
-grep -Fq 'PIB_E2_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}' "$workflow"
-grep -Fq 'sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged verify-prepared "$PIB_RUN_ID"' "$workflow"
-grep -Fq 'remaining_worker_seconds=$((PIB_E2_JOB_DEADLINE_EPOCH - $(date +%s)))' "$workflow"
+grep -Fq '/usr/local/sbin/pib-cleanup-failed-build-raw' "$host_preflight"
+grep -Fq 'PIB_IMAGE_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}' "$workflow"
+grep -Fq 'sudo -n /usr/local/sbin/pib-build-control verify-prepared "$PIB_RUN_ID"' "$workflow"
+grep -Fq 'remaining_worker_seconds=$((PIB_IMAGE_JOB_DEADLINE_EPOCH - $(date +%s)))' "$workflow"
 grep -Fq './scripts/build-image.sh "$PIB_RUN_ID" "$PIB_VARIANT" "$remaining_worker_seconds"' "$workflow"
 if "$script" --variant pib5edu >/dev/null 2>&1; then
   echo 'expected dispatch without a source input to fail' >&2

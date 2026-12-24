@@ -24,7 +24,7 @@ Verify both local services and GitHub's repository runner list. A green local se
 ## CI input preparation and recovery
 
 The preparation worker runs as the configured build account in a bounded systemd transient unit
-named `pib-e2-prepare-gh-<GitHub run ID>.service`. Its log and exit marker
+named `pib-prepare-gh-<GitHub run ID>.service`. Its log and exit marker
 are stored under `ci-prepare/` in the configured stage directory. Locate that
 stage with `python3 scripts/host-settings.py get stage_root` from the checkout. The Actions job follows
 the log and checks the exit marker. The worker can continue if the Actions
@@ -32,7 +32,7 @@ connection is lost. After GitHub marks the job abandoned, rerun the failed
 jobs of the **same** workflow run to attach to that worker or read its result.
 A new dispatch has a different run ID and starts a new preparation.
 
-Use `systemctl status pib-e2-prepare-gh-<GitHub run ID>.service` and inspect
+Use `systemctl status pib-prepare-gh-<GitHub run ID>.service` and inspect
 the corresponding log and exit marker before retrying. The unit has a six-hour
 runtime limit. If the worker failed or its exit marker is missing after the
 unit stopped, inspect the log and resolve the cause before starting a new
@@ -46,14 +46,14 @@ Use `bash scripts/build-image.sh RUN_ID VARIANT` as the build account to
 start or follow the systemd worker. For a read-only check, use:
 
 ```bash
-runner=/usr/local/sbin/pib-e2-ci-runner-privileged
+runner=/usr/local/sbin/pib-build-control
 sudo -n "$runner" status RUN_ID VARIANT
 sudo -n "$runner" tail RUN_ID
 ```
 
 The matrix log is under `data_root/logs/RUN_ID/matrix.log`. Check the matrix
 and variant statuses for `result=PASS` and the variant for `preflight=PASS`.
-The worker logs `E2_RESOURCE_USAGE` for capacity diagnostics. If a build
+The worker logs `PIB_IMAGE_RESOURCE_USAGE` for capacity diagnostics. If a build
 fails, check its first error and any named `PREFLIGHT_CHECK` failures.
 
 A disconnected observer or a cancelled Actions run can leave the root-owned
@@ -74,20 +74,20 @@ before forking.
 
 ## Runner isolation
 
-Use the `pib-e2-image-builder` label for image builds. A second runner needs its own installation directory and systemd service. Never configure it inside an existing runner directory. Keep self-hosted jobs inaccessible to untrusted pull requests.
+Use the `pib-image-builder` label for image builds. A second runner needs its own installation directory and systemd service. Never configure it inside an existing runner directory. Keep self-hosted jobs inaccessible to untrusted pull requests.
 
 ## Admission deadlines
 
 Each job passes its absolute worker cutoff through staging and
 build admission. The workflow subtracts five minutes from the six-hour job
-budget once. A waiting worker reports `E2_LOCK_WAIT` and exits with code 75
+budget once. A waiting worker reports `PIB_IMAGE_LOCK_WAIT` and exits with code 75
 when its cutoff expires. Check the observer and worker status before retrying.
 A same-run observer can reconnect to existing work even after its launch budget
 has expired.
 
 Preparation verifies the staged recipe digest while holding the stage lock
 through worker startup. A changed recipe is rejected with
-`E2_RECIPE_STAGE_CHANGED`. Build admission uses the frozen recipe and takes
+`PIB_IMAGE_RECIPE_STAGE_CHANGED`. Build admission uses the frozen recipe and takes
 the stage lock before the build lock. Older frozen recipes retain their own
 implementation. Fork a prepared run after refreshing the trusted snapshot to
 use the new recipe.

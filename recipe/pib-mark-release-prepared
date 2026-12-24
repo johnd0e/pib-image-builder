@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+die() { echo "E2 release preparation marking failed: $*" >&2; exit 1; }
+[[ $# == 1 ]] || die 'Usage: pib-mark-release-prepared RUN_ID'
+run_id=$1
+[[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die 'malformed run ID'
+[[ "$(id -un)" == pib ]] || die 'must run as pib'
+[[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || die 'Pi must be booted from the NVMe root'
+run_dir="/home/pib/pib-image-stage/runs/$run_id"
+lock="$run_dir/build-lock.json"
+[[ -f "$lock" && ! -L "$lock" ]] || die "prepared run lock is missing or unsafe: $lock"
+bash "$run_dir/recipe/pib-validate-build-lock" "$lock"
+version="$(python3 - "$lock" "$run_id" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+version = lock.get("software_version", "")
+run_id = sys.argv[2]
+if lock.get("state") != "prepared" or lock.get("run_id") != run_id:
+    raise SystemExit("release preparation marker requires the matching prepared run")
+if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
+    raise SystemExit("automatic release preparation requires a stable vX.Y.Z version")
+sources = lock.get("sources", {})
+if lock.get("release_match") != "same_tag_in_both_repositories" or any(
+    sources.get(name, {}).get("tag") != version for name in ("pib-backend", "cerebra")
+):
+    raise SystemExit("run backend and Cerebra tags must match the stable software version")
+if not {"pib4edu", "pib5edu"}.issubset(lock.get("variants", [])):
+    raise SystemExit("automatic release runs require both pib4edu and pib5edu")
+print(version)
+PY
+)"
+releases_dir=/home/pib/pib-image-stage/releases
+marker="$releases_dir/$version.prepared.run"
+mkdir -p -- "$releases_dir"
+exec 9>/home/pib/pib-image-stage/.release-ready.lock
+flock -x 9
+if [[ -e "$marker" ]]; then
+  existing=$(<"$marker")
+  [[ "$existing" == "$run_id" ]] || die "$version is already mapped to prepared run $existing; refusing to replace the release selection"
+  printf 'RELEASE_PREPARED_ALREADY_SET version=%s run_id=%s\n' "$version" "$run_id"
+  exit 0
+fi
+temporary="$(mktemp "$releases_dir/.${version}.prepared.run.XXXXXX")"
+trap 'rm -f -- "$temporary"' EXIT
+printf '%s\n' "$run_id" >"$temporary"
+chmod 600 "$temporary"
+mv -- "$temporary" "$marker"
+trap - EXIT
+printf 'RELEASE_PREPARED_SET version=%s run_id=%s marker=%s\n' "$version" "$run_id" "$marker"

@@ -3,19 +3,19 @@ set -Eeuo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 workflow="$repo_root/.github/workflows/pib-image-builder.yml"
-grep -Fq 'python3 "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"' "$workflow" \
+grep -Fq 'python3 "$PIB_IMAGE_RECIPE_DIR/pib-image-http-server" publish "$PIB_RUN_ID" "$PIB_VARIANT"' "$workflow" \
   || { echo 'Workflow must invoke the Imager publisher with Python.' >&2; exit 1; }
 grep -Fq 'Create the Raspberry Pi Imager manifest' "$workflow" \
   || { echo 'Workflow must publish the Imager-compatible release manifest.' >&2; exit 1; }
 grep -Fq 'PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}' "$workflow" \
   || { echo 'Publication must use the prepared run identity.' >&2; exit 1; }
-grep -Fq 'init_format": "cloudinit-rpi"' "$repo_root/recipe/pib-e2-ci-image-http-server" \
+grep -Fq 'init_format": "cloudinit-rpi"' "$repo_root/recipe/pib-image-http-server" \
   || { echo 'LAN catalog must advertise Raspberry Pi Trixie cloud-init customisation.' >&2; exit 1; }
-grep -Fq 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware' "$repo_root/recipe/pib-e2-image-preflight" \
+grep -Fq 'CLOUDINIT_RPI_PREFLIGHT=PASS seed=/boot/firmware' "$repo_root/recipe/pib-image-preflight" \
   || { echo 'Image preflight must verify the cloudinit-rpi prerequisites.' >&2; exit 1; }
-grep -Fq 'After=local-fs.target cloud-final.service' "$repo_root/recipe/pib-e2-first-boot.service" \
+grep -Fq 'After=local-fs.target cloud-final.service' "$repo_root/recipe/pib-first-boot.service" \
   || { echo 'PIB first boot must wait for Imager cloud-init customisation.' >&2; exit 1; }
-if grep -Fq 'bash "$PIB_E2_RECIPE_DIR/pib-e2-ci-image-http-server" publish' "$workflow"; then
+if grep -Fq 'bash "$PIB_IMAGE_RECIPE_DIR/pib-image-http-server" publish' "$workflow"; then
   echo 'Workflow must not invoke the Python Imager publisher with Bash.' >&2
   exit 1
 fi
@@ -67,10 +67,10 @@ Path(image + ".manifest.json").write_text(json.dumps({
 Path(image + ".sha256").write_text(compressed_sha + "  " + name + "\n", encoding="utf-8")
 PY
 
-PIB_E2_RUNS_ROOT="$temporary/runs" \
-PIB_E2_LOGS_ROOT="$temporary/logs" \
-PIB_E2_CANDIDATE_ROOT="$temporary/candidates" \
-PIB_E2_IMAGER_BASE_URL='http://192.168.1.78:8765' \
+PIB_IMAGE_RUNS_ROOT="$temporary/runs" \
+PIB_IMAGE_LOGS_ROOT="$temporary/logs" \
+PIB_IMAGE_CANDIDATE_ROOT="$temporary/candidates" \
+PIB_IMAGE_IMAGER_BASE_URL='http://192.168.1.78:8765' \
 RUNNER_TEMP="$output_dir" \
 GITHUB_REPOSITORY='johnd0e/pib-image-builder' \
 GITHUB_SERVER_URL='https://github.com' \
@@ -101,10 +101,10 @@ assert image["description"] == "Configure network and SSH in Imager. Leave usern
 assert image["pib_preflight"] == "PASS"
 PY
 
-PIB_E2_RUNS_ROOT="$temporary/runs" \
-PIB_E2_LOGS_ROOT="$temporary/logs" \
-PIB_E2_CANDIDATE_ROOT="$temporary/candidates" \
-PIB_E2_IMAGER_BASE_URL='http://192.168.1.78:8765' \
+PIB_IMAGE_RUNS_ROOT="$temporary/runs" \
+PIB_IMAGE_LOGS_ROOT="$temporary/logs" \
+PIB_IMAGE_CANDIDATE_ROOT="$temporary/candidates" \
+PIB_IMAGE_IMAGER_BASE_URL='http://192.168.1.78:8765' \
 RUNNER_TEMP="$output_dir" \
 GITHUB_REPOSITORY='' GITHUB_RUN_ID='' GITHUB_OUTPUT='' \
 python3 "$repo_root/scripts/create-release-manifest.py" "$run_id" "$variant"

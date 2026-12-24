@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$PWD"
-preflight="$repo_root/recipe/pib-e2-image-preflight"
+preflight="$repo_root/recipe/pib-image-preflight"
 [[ -f "$preflight" ]] || {
   echo 'Run this check from the repository root.' >&2
   exit 2
@@ -32,6 +32,6 @@ network_checks="$(sed -n '/^begin_stage network_configuration$/,/^begin_stage re
 names="$(sed -n '/^begin_stage network_configuration$/,/^begin_stage resize_configuration$/p' "$preflight" | sed -n 's/^check_preflight \([a-z0-9_]*\) .*/\1/p')"
 unique_names="$(printf '%s\n' "$names" | sort -u | wc -l)"
 [[ "$unique_names" -eq "$network_checks" ]] || { echo 'Network preflight check names must be unique.' >&2; exit 1; }
-grep -Fqx "After=local-fs.target cloud-final.service docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
-grep -Fqx "Wants=docker.service docker_cleaner.service pib-e2-wifi-radio-first-boot.service" "$repo_root/recipe/pib-e2-first-boot.service"
+grep -Fqx "After=local-fs.target cloud-final.service docker.service docker_cleaner.service pib-wifi-radio-first-boot.service" "$repo_root/recipe/pib-first-boot.service"
+grep -Fqx "Wants=docker.service docker_cleaner.service pib-wifi-radio-first-boot.service" "$repo_root/recipe/pib-first-boot.service"
 echo 'E2 preflight check reporting tests passed.'

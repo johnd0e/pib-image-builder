@@ -38,21 +38,21 @@ systemd-analyze time 2>&1 || true
 echo '== system state =='
 systemctl is-system-running 2>&1 || true
 systemctl --failed --no-legend 2>&1 || true
-for unit in NetworkManager docker containerd ollama pib-e2-first-boot display-manager; do
+for unit in NetworkManager docker containerd ollama pib-first-boot display-manager; do
   printf '%s: ' "$unit"
   systemctl show "$unit.service" -p LoadState -p ActiveState -p SubState -p ExecMainStatus --value 2>&1 \
     | paste -sd ' ' - || true
 done
 
 echo '== PIB first-boot state =='
-for path in /var/lib/pib-e2-image/firstboot-complete /var/lib/pib-e2-image/firstboot-failed; do
+for path in /var/lib/pib-image/firstboot-complete /var/lib/pib-image/firstboot-failed; do
   if [[ -r "$path" ]]; then printf 'PRESENT %s\n' "$path"; sed -n '1,20p' "$path"
   else printf 'ABSENT_OR_UNREADABLE %s\n' "$path"; fi
 done
-if [[ -r /var/lib/pib-e2-image/firstboot-network.txt ]]; then
-  cat /var/lib/pib-e2-image/firstboot-network.txt
+if [[ -r /var/lib/pib-image/firstboot-network.txt ]]; then
+  cat /var/lib/pib-image/firstboot-network.txt
 fi
-if [[ -r /var/log/pib-e2-firstboot.log ]]; then tail -n "$lines" /var/log/pib-e2-firstboot.log
+if [[ -r /var/log/pib-firstboot.log ]]; then tail -n "$lines" /var/log/pib-firstboot.log
 else echo 'FIRSTBOOT_LOG=ABSENT_OR_UNREADABLE'; fi
 
 echo '== Ollama API/model state =='
@@ -69,4 +69,4 @@ ip -br address 2>&1 || true
 ip route 2>&1 || true
 
 echo '== current boot service journal =='
-journalctl -b -u ollama.service -u pib-e2-first-boot.service --no-pager -o short-monotonic -n "$lines" 2>&1 || true
+journalctl -b -u ollama.service -u pib-first-boot.service --no-pager -o short-monotonic -n "$lines" 2>&1 || true

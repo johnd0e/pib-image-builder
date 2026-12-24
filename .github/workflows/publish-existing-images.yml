@@ -28,7 +28,7 @@ permissions:
 jobs:
   export:
     if: github.ref_name == github.event.repository.default_branch
-    runs-on: [self-hosted, Linux, ARM64, pib-e2-image-builder]
+    runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

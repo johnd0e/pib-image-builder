@@ -10,8 +10,8 @@ from pathlib import Path
 root = Path(sys.argv[1])
 recipe = root / "recipe"
 finalizer = (recipe / "pib-finalize-inputs").read_text(encoding="utf-8")
-apps = (recipe / "pib-e2-build-apps").read_text(encoding="utf-8")
-runner_check = (recipe / "pib-e2-check-runner").read_text(encoding="utf-8")
+apps = (recipe / "pib-build-apps").read_text(encoding="utf-8")
+runner_check = (recipe / "pib-check-builder").read_text(encoding="utf-8")
 host_preflight = (root / "scripts" / "check-build-host.sh").read_text(encoding="utf-8")
 match = re.search(r"^files=\(\n(.*?)^\)", finalizer, re.M | re.S)
 if not match:
@@ -23,7 +23,7 @@ missing = sorted(name for name in names if not (recipe / name).is_file())
 if missing:
     raise SystemExit("finalizer references missing checked-in recipe files: " + ", ".join(missing))
 
-template = (recipe / "pib-locked.Pifile").read_text(encoding="utf-8")
+template = (recipe / "pib-image.Pifile").read_text(encoding="utf-8")
 root_mode = template.find("RUN chmod 0755 /")
 first_apt = template.find("bootstrap-update apt-get update")
 if root_mode < 0 or first_apt < 0 or root_mode > first_apt:
@@ -40,5 +40,5 @@ references = set(re.findall(r"@@RECIPE_DIR@@/([A-Za-z0-9][A-Za-z0-9._-]*)", temp
 unlocked = sorted(references - names)
 if unlocked:
     raise SystemExit("locked Pifile references files not frozen by finalizer: " + ", ".join(unlocked))
-print(f"E2_RECIPE_SOURCE_COMPLETENESS_PASS files={len(names)} locked_pifile_refs={len(references)}")
+print(f"PIB_IMAGE_RECIPE_SOURCE_COMPLETENESS_PASS files={len(names)} locked_pifile_refs={len(references)}")
 PY

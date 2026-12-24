@@ -44,7 +44,7 @@ if [[ -n "$cleanup_run_ids_csv" ]]; then
   printf 'HOST_PREFLIGHT_CLEANUP_IDS_VALIDATED count=%s\n' "${#cleanup_run_ids[@]}"
 fi
 
-min_free_gib="${PIB_E2_MIN_FREE_GIB:-100}"
+min_free_gib="${PIB_IMAGE_MIN_FREE_GIB:-100}"
 [[ "$min_free_gib" =~ ^[1-9][0-9]{0,2}$ ]] && ((min_free_gib <= 100)) || { echo 'HOST_PREFLIGHT_FAIL invalid minimum free GiB' >&2; exit 2; }
 
 host_user="$(python3 "$repo_root/scripts/host-settings.py" get user)"
@@ -65,14 +65,14 @@ check_copy() {
   printf 'HOST_HELPER_SYNC=PASS path=%s\n' "$installed"
 }
 
-check_copy "$repo_root/recipe/pib-e2-ci-runner-privileged" /usr/local/sbin/pib-e2-ci-runner-privileged
-check_copy "$repo_root/recipe/pib-e2-validate-build-lock" /usr/local/sbin/pib-e2-validate-build-lock
-check_copy "$repo_root/recipe/pib-e2-check-runner" /usr/local/sbin/pib-e2-check-runner
-check_copy "$repo_root/recipe/pib-e2-build-lock.conf" /etc/tmpfiles.d/pib-e2-build-lock.conf
-check_copy "$repo_root/scripts/cleanup-failed-build-raw.sh" /usr/local/sbin/pib-e2-cleanup-failed-build-raw
+check_copy "$repo_root/recipe/pib-build-control" /usr/local/sbin/pib-build-control
+check_copy "$repo_root/recipe/pib-validate-build-lock" /usr/local/sbin/pib-validate-build-lock
+check_copy "$repo_root/recipe/pib-check-builder" /usr/local/sbin/pib-check-builder
+check_copy "$repo_root/recipe/pib-image-build-lock.conf" /etc/tmpfiles.d/pib-image-build-lock.conf
+check_copy "$repo_root/scripts/cleanup-failed-build-raw.sh" /usr/local/sbin/pib-cleanup-failed-build-raw
 bash "$repo_root/scripts/check-trusted-recipe.sh"
 
-lock_file=/run/lock/pib-build-e2-image.lock
+lock_file=/run/lock/pib-image-build.lock
 [[ -f "$lock_file" && ! -L "$lock_file" ]] || { echo "HOST_PREFLIGHT_FAIL missing or unsafe shared lock: $lock_file" >&2; exit 1; }
 [[ "$(stat -c '%U:%G:%a' "$lock_file")" == "root:$host_group:660" ]] || {
   printf 'HOST_PREFLIGHT_FAIL shared lock must be root:pib:660, got %s\n' "$(stat -c '%U:%G:%a' "$lock_file")" >&2
@@ -81,25 +81,25 @@ lock_file=/run/lock/pib-build-e2-image.lock
 echo 'HOST_BUILD_LOCK=PASS root:pib:660'
 
 if [[ -n "$fork_run_id" ]]; then
-  sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged verify-prepared "$fork_run_id"
+  sudo -n /usr/local/sbin/pib-build-control verify-prepared "$fork_run_id"
 fi
 if [[ -n "$verify_run_id" ]]; then
-  sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged verify-prepared "$verify_run_id"
+  sudo -n /usr/local/sbin/pib-build-control verify-prepared "$verify_run_id"
 fi
 
-source "$repo_root/recipe/pib-e2-lock-budget"
+source "$repo_root/recipe/pib-lock-budget"
 
 # Do not reject a queued Actions job for transient low disk space while an
 # orphaned systemd worker is still building. Wait for the real lock, with the
 # workflow deadline as an upper bound, before cleanup/capacity checks.
 exec 9>"$lock_file"
-lock_wait_deadline="$(pib_e2_deadline)" || exit $?
-pib_e2_wait_lock 9 exclusive image-build "$lock_wait_deadline" || exit $?
+lock_wait_deadline="$(pib_image_deadline)" || exit $?
+pib_image_wait_lock 9 exclusive image-build "$lock_wait_deadline" || exit $?
 printf 'HOST_BUILD_LOCK_IDLE=PASS time=%s\n' "$(date -Is)"
 
 check_runner_health() {
   local output available_bytes rc=0
-  output="$(sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check 2>&1)" || rc=$?
+  output="$(sudo -n /usr/local/sbin/pib-build-control check 2>&1)" || rc=$?
   printf '%s\n' "$output"
   ((rc != 0)) || return 0
   # Only the single capacity failure may be waived by an explicit lower threshold.
@@ -119,7 +119,7 @@ if [[ -n "$cleanup_run_ids_csv" ]]; then
   exec 9>&-
   for run_id in "${cleanup_run_ids[@]}"; do
     printf 'HOST_CLEANUP_START run_id=%s\n' "$run_id"
-    sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged cleanup-raw "$run_id"
+    sudo -n /usr/local/sbin/pib-build-control cleanup-raw "$run_id"
   done
   check_runner_health
 else

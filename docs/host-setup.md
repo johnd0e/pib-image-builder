@@ -19,16 +19,16 @@ run these checks as the configured build account from the trusted checkout:
 
 ```bash
 python3 scripts/host-settings.py check-storage
-sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged check
+sudo -n /usr/local/sbin/pib-build-control check
 bash scripts/check-build-host.sh
 ```
 
-- `check-storage` checks the recorded stage, cache and data filesystem devices
+- `check-storage` checks the recorded stage, cache, data and HTTP state filesystem devices
   and rejects symlinks in their paths.
 - The guarded `check` verifies installed host readiness. It checks the
   configured root and PARTUUID, storage guards, build data capacity, cgroup v2,
   `unshare`, pinned tools, Docker, the loop control device, the constrained
-  sudoers policy, the persistent build lock and the Imager service. The
+  sudoers policy, the persistent build lock and the enabled, active Imager service. The
   Docker OCI probe loads and removes a uniquely named small image. On the
   tested Docker Engine, the containerd image store accepted it and classic
   overlay2 rejected it. Require `RUNNER_CHECK=PASS`. Use the wrapper so checks
@@ -64,16 +64,16 @@ Drain preparation and build workers. Use a trusted checkout on the configured
 host after a change to the recipe or managed helpers:
 
 ```bash
-sudo bash scripts/update-pib-e2-host-helpers.sh --expected-root-partuuid PARTUUID
+sudo bash scripts/update-pib-image-builder-helpers.sh --expected-root-partuuid PARTUUID
 ```
 
 Use the PARTUUID of the mounted root device. The command checks it against
 the recorded identity and validates the configured storage. It renders and
-installs the root-owned trusted recipe selector and snapshot. It then
-acquires the shared build lock and refreshes the installed wrapper, lock
+acquires the shared build lock, installs the root-owned trusted recipe
+selector and snapshot, and refreshes the installed wrapper, lock
 validator, health checker and failed-raw cleanup helper under
 `/usr/local/sbin`. It installs the tmpfiles rule and sets
-`/run/lock/pib-build-e2-image.lock` to mode `0660` with the build account's
+`/run/lock/pib-image-build.lock` to mode `0660` with the build account's
 primary group. The tmpfiles rule re-establishes the lock at boot. To repair
 only the rule and existing lock, use `--lock-only`. Keep the existing lock
 inode in place.
@@ -84,7 +84,8 @@ Require `PIB_HOST_HELPERS_UPDATE=PASS` and rerun the
 Stage checkout changes as the build account before preparing or forking a
 run. The [staged recipe procedure](#prepare-resume-fork-or-build-an-immutable-run)
 covers that step separately. See [LAN service maintenance](#always-on-imager-lan-service)
-when the running server needs the staged code.
+when the running server needs the staged code. The helper refresh does not install, enable, or restart the HTTP unit.
+Use bootstrap or the documented host cutover for unit changes.
 
 ## Prepare, resume, fork, or build an immutable run
 
@@ -95,7 +96,7 @@ refresh.
 
 ## Always-on Imager LAN service
 
-Bootstrap enables and starts `pib-e2-image-http.service` on TCP port `8765`.
+Bootstrap enables and starts `pib-image-http.service` on TCP port `8765`.
 The server serves the current catalog at `/os-list.json` and verified
 candidate images to private-IP clients. Keep the port on a trusted LAN
 because the service has no client authentication. Use a stable LAN address
@@ -112,7 +113,7 @@ Expect `IMAGE_HTTP_READY=PASS`. The restart helper waits for `/healthz` to
 return catalog format 2. To inspect the running service:
 
 ```bash
-systemctl status pib-e2-image-http.service --no-pager --full
+systemctl status pib-image-http.service --no-pager --full
 curl --fail http://127.0.0.1:8765/healthz
 ```
 
@@ -126,7 +127,7 @@ directories and image files. For an older completed run with root-only
 access, refresh the installed helpers, then use the guarded repair:
 
 ```bash
-sudo -n /usr/local/sbin/pib-e2-ci-runner-privileged repair-publication RUN_ID VARIANT
+sudo -n /usr/local/sbin/pib-build-control repair-publication RUN_ID VARIANT
 ```
 
 The repair holds the shared build lock and verifies passing status,
@@ -177,7 +178,7 @@ establish that.
 
 The legacy SD inspection helper requires an NVMe-root host. Confirm the
 mounted root and the intended card's 32-character CID before using
-[`pib-e2-inspect-sd-firstboot`](../recipe/pib-e2-inspect-sd-firstboot).
+[`pib-inspect-sd-firstboot`](../recipe/pib-inspect-sd-firstboot).
 Copy the helper to a unique temporary path and invoke that copy with the
 expected CID. The helper deletes its own script on exit. It refuses a
 mounted root partition, mounts the selected card read-only with journal

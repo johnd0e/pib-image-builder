@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-loader = importlib.machinery.SourceFileLoader("imager", str(ROOT / "recipe/pib-e2-ci-image-http-server"))
+loader = importlib.machinery.SourceFileLoader("imager", str(ROOT / "recipe/pib-image-http-server"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 imager = importlib.util.module_from_spec(spec)
 loader.exec_module(imager)
@@ -43,7 +43,7 @@ def export(version, variants, run_ids, output):
                     continue
                 if run_ids and run_id not in run_ids:
                     continue
-                logs = Path(os.environ.get("PIB_E2_LOGS_ROOT", "/var/lib/pib-image-build/e2/logs")) / run_id
+                logs = Path(os.environ.get("PIB_IMAGE_LOGS_ROOT", "/var/lib/pib-image-build/data/logs")) / run_id
                 status = logs / f"build-{variant}.status"
                 if status.is_file():
                     fields = dict(line.split("=", 1) for line in status.read_text(encoding="utf-8").splitlines() if "=" in line)
@@ -98,10 +98,12 @@ def write_combined(version, variants, directory):
 
 def configure_host_paths(config):
     # The checkout is unrendered on Actions runners. Match the installed service.
-    os.environ["PIB_E2_RUNS_ROOT"] = str(Path(config["stage_root"]) / "runs")
-    os.environ["PIB_E2_LOGS_ROOT"] = str(Path(config["data_root"]) / "logs")
-    os.environ["PIB_E2_CANDIDATE_ROOT"] = str(Path(config["data_root"]) / "candidate")
-    imager.STATE_FILE = Path(config["home"]) / ".local/state/pib-e2-image-http/publications.json"
+    os.environ["PIB_IMAGE_RUNS_ROOT"] = str(Path(config["stage_root"]) / "runs")
+    os.environ["PIB_IMAGE_LOGS_ROOT"] = str(Path(config["data_root"]) / "logs")
+    os.environ["PIB_IMAGE_CANDIDATE_ROOT"] = str(Path(config["data_root"]) / "candidate")
+    imager.STATE_FILE = Path(config["http_state_root"]) / "publications.json"
+    import grp
+    imager.LOCK_GID = grp.getgrnam(config["group"]).gr_gid
 
 
 def main():
@@ -113,8 +115,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        config = runpy.run_path(str(ROOT / "scripts/host-settings.py"))["load_config"]()
+        host = runpy.run_path(str(ROOT / "scripts/host-settings.py"))
+        config = host["load_config"]()
+        host["check_http_storage"](config)
         configure_host_paths(config)
+        imager.PORT = host["http_port"]()
         export(args.version, args.variants.split(","), args.run_ids.split(",") if args.run_ids else [], args.output)
         if args.combined:
             write_combined(args.version, args.variants.split(","), args.output)

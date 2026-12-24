@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-finalize=recipe/pib-e2-finalize
-preflight=recipe/pib-e2-image-preflight
+finalize=recipe/pib-finalize
+preflight=recipe/pib-image-preflight
 grep -Fq 'chmod 0644 /home/pib/Desktop/Cerebra.desktop' "$finalize"
 grep -Fqx 'Exec=/usr/local/bin/pib-cerebra %u' "$finalize"
 grep -Fqx 'MimeType=x-scheme-handler/pib-cerebra;' "$finalize"
 grep -Fq 'x-scheme-handler/pib-cerebra=pib-cerebra.desktop' "$preflight"
-grep -Fq 'ln -sfn /usr/local/lib/pib-e2/pib-cerebra-launcher.sh /usr/local/bin/pib-cerebra' "$finalize"
+grep -Fq 'ln -sfn /usr/local/lib/pib-image/pib-cerebra-launcher.sh /usr/local/bin/pib-cerebra' "$finalize"
 grep -Fq 'readlink "$uri_target"' "$preflight"
 grep -Fq 'Type=Link' "$preflight"
 grep -Fq 'URL=pib-cerebra://open' "$preflight"
-grep -Fqx 'Exec=/usr/local/bin/pib-e2-open-hardware-ids' "$finalize"
+grep -Fqx 'Exec=/usr/local/bin/pib-open-hardware-ids' "$finalize"
 grep -Fq 'pib-cerebra://hardware-ids) url=http://127.0.0.1/system/hardware-ids' "$finalize"
-grep -Fq 'INSTALL 755 @@RECIPE_DIR@@/pib-e2-open-hardware-ids' recipe/pib-locked.Pifile
+grep -Fq 'INSTALL 755 @@RECIPE_DIR@@/pib-open-hardware-ids' recipe/pib-image.Pifile
 shortcut_tmp=$(mktemp -d)
 trap 'rm -rf -- "$shortcut_tmp"' EXIT
 sed -n "/^cat >\/home\/pib\/Desktop\/Cerebra.desktop <<'DESKTOP'/,/^DESKTOP$/p" "$finalize" |
@@ -97,8 +97,8 @@ fi
 
 # Exercise waiting, once-only launch, and retry after a failed launch.
 mkdir -p "$temporary/home/.local/bin" "$temporary/bin"
-sed "s|/var/lib/pib-e2-image/firstboot-complete|$temporary/complete|g" \
-  recipe/pib-e2-open-hardware-ids >"$temporary/open.sh"
+sed "s|/var/lib/pib-image/firstboot-complete|$temporary/complete|g" \
+  recipe/pib-open-hardware-ids >"$temporary/open.sh"
 cat >"$temporary/bin/flock" <<'STUB'
 #!/bin/sh
 # Git Bash lacks flock. This fixture exercises launch flow without concurrency.
@@ -121,10 +121,10 @@ bash "$temporary/open.sh"
 bash "$temporary/open.sh"
 [[ "$(wc -l <"$LAUNCH_LOG")" -eq 1 ]]
 grep -Fqx 'pib-cerebra://hardware-ids --confirm-start' "$LAUNCH_LOG"
-rm -- "$HOME/.local/state/pib-e2/hardware-ids-opened"
+rm -- "$HOME/.local/state/pib-image/hardware-ids-opened"
 export FAIL_LAUNCH=1
 if bash "$temporary/open.sh"; then
   echo 'Failed launch must return an error.' >&2
   exit 1
 fi
-[[ ! -e "$HOME/.local/state/pib-e2/hardware-ids-opened" ]]
+[[ ! -e "$HOME/.local/state/pib-image/hardware-ids-opened" ]]

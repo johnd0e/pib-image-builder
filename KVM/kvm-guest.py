@@ -11,8 +11,12 @@ import sys
 import tarfile
 import traceback
 
-STAGE = Path("/home/pib/e2-stage")
-ROOT = Path("/var/lib/pib-image-build/e2")
+# The disposable guest has one deliberately fixed, provisioned layout.
+GUEST_LAYOUT = {"stage_root": "/home/pib/pib-image-stage",
+                "cache_root": "/home/pib/pib-image-stage/cache/downloads",
+                "data_root": "/var/lib/pib-image-build/data", "user": "pib", "group": "pib"}
+STAGE = Path(GUEST_LAYOUT["stage_root"])
+ROOT = Path(GUEST_LAYOUT["data_root"])
 PRIVATE = Path("/var/tmp/pib-kvm-build")
 PORT = Path("/dev/virtio-ports/org.pib.output")
 FW = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/pib-build/guest/raw")
@@ -83,19 +87,17 @@ def run_logged(command, log_path, env=None):
         return proc.wait()
 
 
-def adapt_worker(worker, root_device, partuuid):
+def worker_environment(worker, root_device, partuuid):
     require(re.fullmatch(r"/dev/nvme[0-9]+n[0-9]+p[0-9]+", root_device), "invalid guest root device")
     require(re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)+", partuuid), "invalid guest PARTUUID")
-    device = re.search(r"""findmnt -nro SOURCE /\)" == '(/dev/[A-Za-z0-9_./-]+)'""", worker)
-    uuid = re.search(r"^expected_root_partuuid='([0-9a-fA-F-]+)'$", worker, re.M)
-    shrink = re.search(r"^pishrink='([^']+)'$", worker, re.M)
-    require(device and uuid and shrink and f"lsblk -nro PARTUUID {device[1]}" in worker,
-            "unsupported frozen worker identity checks")
-    require("root='/var/lib/pib-image-build/e2'" in worker and "stage='/home/pib/e2-stage'" in worker,
-            "frozen worker requires canonical stage and data paths")
-    require(Path(shrink[1]).name == "pishrink-v26.03.16.sh", "unsupported PiShrink version")
-    return (worker.replace(device[1], root_device).replace(uuid[1], partuuid)
-            .replace(shrink[1], "/home/pib/e2-stage/tools/pishrink-v26.03.16.sh"))
+    require(f"root='{GUEST_LAYOUT['data_root']}'" in worker and
+            f"stage='{GUEST_LAYOUT['stage_root']}'" in worker and
+            'PIB_IMAGE_EXPECTED_ROOT_PARTUUID' in worker and
+            'PIB_IMAGE_EXPECTED_ROOT_DEVICE' in worker and 'PIB_IMAGE_PISHRINK' in worker,
+            "KVM requires a canonical guest-layout worker; prepare a new run")
+    return {"PIB_IMAGE_EXPECTED_ROOT_DEVICE": root_device,
+            "PIB_IMAGE_EXPECTED_ROOT_PARTUUID": partuuid,
+            "PIB_IMAGE_PISHRINK": "/home/pib/pib-image-stage/tools/pishrink-v26.03.16.sh"}
 
 
 def run():
@@ -110,8 +112,8 @@ def run():
     partuuid = subprocess.check_output(["lsblk", "-nro", "PARTUUID", root_source], text=True).strip()
     require(re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)+", partuuid), "guest root needs a PARTUUID")
     profile = json.loads(Path("/usr/local/lib/pib-kvm-guest/host-profile.json").read_text())
-    require(profile == {"root_device": root_source, "root_partuuid": partuuid},
-            "guest root identity changed since provisioning; provision a new base")
+    require(profile == {"root_device": root_source, "root_partuuid": partuuid, "layout": GUEST_LAYOUT},
+            "guest identity or layout changed since provisioning; provision a new base")
     PRIVATE.mkdir(mode=0o700)
     unpack(Path("/dev/disk/by-id/virtio-PIBINPUT"), PRIVATE / "input")
     bundle = PRIVATE / "input"
@@ -139,9 +141,9 @@ def run():
         if (bundle / "download-cache").is_dir():
             (STAGE / "cache").mkdir()
             shutil.move(str(bundle / "download-cache"), STAGE / "cache/downloads")
-        subprocess.run(["chown", "-R", "pib:pib", "/home/pib/e2-stage"], check=True)
+        subprocess.run(["chown", "-R", "pib:pib", "/home/pib/pib-image-stage"], check=True)
         subprocess.run(["install", "-o", "root", "-g", "pib", "-m", "0660", "/dev/null",
-                        "/run/lock/pib-build-e2-image.lock"], check=True)
+                        "/run/lock/pib-image-build.lock"], check=True)
         subprocess.run(["systemctl", "start", "docker"], check=True)
         command = ["runuser", "-u", "pib", "--", "/bin/bash", str(STAGE / "recipe/pib-prepare-inputs"),
                    "--worker", "--version", version, "--variant", variant]
@@ -172,22 +174,21 @@ def run():
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_bytes((bundle / "authorized-keys").read_bytes())
     key.chmod(0o600)
-    Path("/run/lock/pib-build-e2-image.lock").touch()
+    Path("/run/lock/pib-image-build.lock").touch()
     recipe = STAGE / "runs" / run_id / "recipe"
-    workers = [recipe / name for name in ("pib-build-e2-locked-variants", "pib-build-locked-variants")
-               if (recipe / name).is_file() and not (recipe / name).is_symlink()]
-    require(len(workers) == 1, "frozen recipe must contain exactly one known build worker")
-    worker = workers[0].read_text()
-    preflight = (recipe / "pib-e2-image-preflight").read_text()
-    require("PIB_E2_EXPECTED_ROOT_DEVICE" in preflight or
+    worker_path = recipe / "pib-build-worker"
+    require(worker_path.is_file() and not worker_path.is_symlink(), "current build worker is missing or unsafe")
+    worker = worker_path.read_text()
+    preflight = (recipe / "pib-image-preflight").read_text()
+    require("PIB_IMAGE_EXPECTED_ROOT_DEVICE" in preflight or
             f"== {profile['root_device']} ]]" in preflight,
             "frozen preflight does not support this guest root; prepare a new run")
-    worker = adapt_worker(worker, profile["root_device"], profile["root_partuuid"])
-    executable = PRIVATE / "worker"
-    executable.write_text(worker)
+    guest_env = worker_environment(worker, profile["root_device"], profile["root_partuuid"])
+    executable = worker_path
     env = os.environ.copy()
-    env["PIB_E2_TRUSTED_RECIPE_DIR"] = str(recipe)
-    env["PIB_E2_EXPECTED_ROOT_DEVICE"] = profile["root_device"]
+    env.update(guest_env)
+    env["PIB_IMAGE_TRUSTED_RECIPE_DIR"] = str(recipe)
+    env["PIB_IMAGE_EXPECTED_ROOT_DEVICE"] = profile["root_device"]
     lock = STAGE / "runs" / run_id / "build-lock.json"
     print(f"PIB_KVM_GUEST_BUILD_START run_id={run_id} variant={variant}", flush=True)
     rc = run_logged(["/bin/bash", str(executable), str(lock), "--variant", variant], PRIVATE / "worker.log", env)

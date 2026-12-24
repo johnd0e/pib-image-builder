@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+die() { echo "E2 prepared release run resolution failed: $*" >&2; exit 1; }
+[[ $# -ge 1 && $# -le 3 ]] || die 'Usage: pib-resolve-release-prepared-run RELEASE_TAG [RELEASES_DIR [RUNS_DIR]]'
+tag=$1
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'release tag must have the form vX.Y.Z'
+releases_dir=${2:-/home/pib/pib-image-stage/releases}
+runs_dir=${3:-/home/pib/pib-image-stage/runs}
+marker="$releases_dir/$tag.prepared.run"
+[[ -f "$marker" && ! -L "$marker" ]] || die "No prepared release run marker exists for $tag."
+[[ "$(wc -l <"$marker")" -eq 1 ]] || die "prepared release marker for $tag must contain exactly one run ID"
+IFS= read -r run_id <"$marker" || die "could not read prepared release marker for $tag"
+[[ "$run_id" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die "prepared release marker for $tag contains a malformed run ID"
+run_dir="$runs_dir/$run_id"
+lock="$run_dir/build-lock.json"
+[[ -f "$lock" && ! -L "$lock" ]] || die "prepared run lock is missing or unsafe: $lock"
+(cd "$run_dir" && sha256sum --check --status build-lock.json.sha256) || die 'build-lock checksum does not match'
+python3 - "$lock" "$run_id" "$tag" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+run_id, tag = sys.argv[2:]
+if lock.get("schema_version") != 1 or lock.get("state") != "prepared":
+    raise SystemExit("prepared release marker must point to a prepared schema-1 run")
+if lock.get("run_id") != run_id or lock.get("software_version") != tag:
+    raise SystemExit("build-lock run ID or version does not match prepared release marker")
+sources = lock.get("sources", {})
+if lock.get("release_match") != "same_tag_in_both_repositories" or any(
+    sources.get(name, {}).get("tag") != tag for name in ("pib-backend", "cerebra")
+):
+    raise SystemExit("backend and Cerebra source tags do not match release tag")
+if not {"pib4edu", "pib5edu"}.issubset(lock.get("variants", [])):
+    raise SystemExit("automatic release run must contain both pib4edu and pib5edu")
+PY
+bash "$(dirname -- "${BASH_SOURCE[0]}")/pib-validate-build-lock" "$lock" "$runs_dir" >/dev/null || die 'release marker points to an incompatible or damaged recipe'
+printf '%s\n' "$run_id"
