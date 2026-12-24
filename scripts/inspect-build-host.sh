@@ -90,6 +90,22 @@ if [[ -d "$candidate" ]]; then
   find "$candidate" -maxdepth 2 -type f -name '*.img.zst' -printf 'BOOT_IMAGE=%p bytes=%s\n' | sort | tail -n 10
 fi
 
+echo '== latest virtual boot diagnostics =='
+boot_base="$host_home/pib-image-boot-tests"
+if [[ -d "$boot_base" ]]; then
+  latest="$(find "$boot_base" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+  if [[ -n "$latest" && -f "$latest/qemu.log" ]]; then
+    echo 'BOOT_QEMU_LOG_BEGIN'
+    tail -n 20 "$latest/qemu.log"
+    echo 'BOOT_QEMU_LOG_END'
+  fi
+  if [[ -n "$latest" && -f "$latest/console.log" ]]; then
+    echo 'BOOT_CONSOLE_MARKERS_BEGIN'
+    grep -E '^(PIB_BOOT_TEST=|.*(Kernel panic|Failed to execute /init|No working init|VFS: Unable to mount root|error: could not insert|qemu-system-aarch64:))' "$latest/console.log" | tail -n 20 || true
+    echo 'BOOT_CONSOLE_MARKERS_END'
+  fi
+fi
+
 echo '== filesystem capacity =='
 df -B1 --output=avail,size,target /
 
