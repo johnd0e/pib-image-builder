@@ -40,9 +40,9 @@ Remove dependencies on a predefined host account and reuse verified downloads ac
 ## 5. Verification
 
 - Test bootstrap with a non-pib account, non-default paths, invalid settings and unsafe permissions. Confirm target-image account paths remain unchanged.
-- Test cache hits, corruption, interrupted downloads, concurrent requests, freshness policy and offline prepared-run reuse.
+- Test cache hits, corruption, interrupted downloads, concurrent requests, source resolution and offline prepared-run reuse.
 - Test dry-run and applied pruning by age, size and free space, including active readers, hard links and attempts to escape the cache root.
-- Run the canonical repository checks and record results. Validate provisioning on a disposable compatible Linux host, then compare cold and warm builds. Physical boot acceptance remains a separate operator-authorized test.
+- Run the canonical repository checks and record results. Validate provisioning on a disposable compatible Linux host. Verify cache reuse with targeted fixtures and operation timings. Full cold/warm build comparison is optional post-implementation validation. Physical boot acceptance remains a separate operator-authorized test.
 
 ## Delivery order
 
@@ -99,7 +99,7 @@ Prune by explicit last-use metadata rather than filesystem atime. Select eligibl
 - Add fixtures for account discovery, explicit override, missing sudo caller, root account rejection, paths with spaces, unsafe permissions and symlink substitution.
 - Extend privilege-wrapper, self-healing host, publication, workflow dispatch and space recovery tests. Verify the wrapper cannot be redirected by environment variables.
 - Use a local HTTP fixture for cache hit/miss, truncated response, resume, digest mismatch, catalog and tag resolution, and concurrent fetches. Test pruning during fetch and materialization, hard links and dry-run immutability.
-- Exercise a non-default host account on a disposable compatible ARM64 Linux host. Compare cold and warm runs with identical pinned inputs and verify manifests and offline reuse after cache eviction.
+- Exercise a non-default host account on a disposable compatible ARM64 Linux host. Verify manifests and offline reuse after cache eviction. Measure individual operations only when their results inform an open decision; do not require a cold/warm build comparison.
 - Run the shell suite in [portable builder validation](portable-builder-validation.md) and tests/test-ghcr-docker-load.py. Record exact outcomes and separate static checks from physical boot acceptance.
 ## Cache integrity assessment, 2026-12-24
 
@@ -204,3 +204,28 @@ imports and cache eviction. Separate measured results from estimates and
 link to the validation evidence and this plan. Update the documentation
 index where applicable. Keep proposed optimizations clearly marked until
 implemented and verified.
+
+## Measurement scope
+
+Do not repeat full-build comparisons to demonstrate that cache reuse saves downloads. Time the remaining Base OS compressed-file hash and required extraction/verification on representative files, recording size, environment and cache effects. Docker output handling and model verification decisions are already accepted; test their behavior during implementation without repeating performance benchmarks. Record results here and distinguish observed timings from estimated savings.
+
+### Base OS targeted measurement, 2026-12-24
+
+Measured the official 2026-12-24 Raspberry Pi OS 64-bit archive in WSL
+(xz 5.8.3, Windows NTFS via /mnt/c). The archive was 1,186,986,032 bytes
+and the extracted image was 5,821,693,952 bytes. The raw SHA-256 matched
+the official catalog.
+
+| Operation | Elapsed |
+| --- | ---: |
+| Compressed SHA-256, first read | 6.108 s |
+| Compressed SHA-256, second read | 6.231 s |
+| xz -T0 extraction to temporary file | 97.917 s |
+| Extracted image SHA-256 | 46.366 s |
+
+These are workstation measurements with OS caching uncontrolled. They do
+not predict ARM64 or Linux-native filesystem timings. Avoiding one separate
+compressed hash pass could save roughly 6 seconds in this environment.
+Cache helper verification may perform additional reads and needs separate
+accounting when implementing the change. The temporary raw image was removed.
+No full build comparison was performed.
