@@ -138,3 +138,28 @@ interrupted writes and atomic promotion. Keep the official raw digest check.
 For pinned model archives, preserve verification before parsing untrusted
 archive contents. Benchmark any change against the complete acquisition path
 before rollout. The working recipe remains unchanged.
+### Docker import experiment, 2026-12-24
+
+The working ARM64 Docker daemon (overlayfs) was tested with three small,
+uniquely tagged synthetic OCI archives. No containers were started.
+The valid control loaded and saved successfully. Two other archives retained
+the original layer descriptor and supplied a bit-flipped layer or a different
+valid gzip layer of the same size.
+
+| Case | docker load exit | docker save exit | Expected layer present in export |
+| --- | ---: | ---: | --- |
+| Valid | 0 | 0 | Yes |
+| Bit flip | 0 | 0 | No |
+| Wrong valid layer | 0 | 0 | No |
+
+For both corrupt cases the daemon reported `Error unpacking image` and
+`content digest ... not found` while still reporting a loaded tag and returning
+zero. The saved archive lacked the expected compressed and raw layer hashes.
+The uniquely labeled test images were removed by verified ID after the test.
+
+Keep the cache-side OCI digest check. Import and export exit status alone do
+not establish integrity on this daemon. A future prototype could hash the
+exact blob bytes while writing the OCI stream, abort on mismatch and use an
+isolated temporary image reference until every descriptor is verified.
+Test partial imports and cleanup before adopting that approach. The current
+recipe remains unchanged.
