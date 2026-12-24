@@ -8,7 +8,7 @@
 
 **Tech stack.** Bash, Python 3, GitHub Actions, systemd, tmpfiles, sudoers, PiMod and KVM.
 
-**Design baseline.** The [Simplify redundant builder names](backlog.md#simplify-redundant-builder-names) backlog item covers the whole active naming surface. Local `b09b068` retired the unlocked route. The previous [filename migration](recipe-naming-migration-plan.md) supported two frozen generations. The current scope covers only future preparations. The [host transition plan](e2-host-cutover-plan.md) covers deployment and rollback.
+**Design baseline.** The [Simplify redundant builder names](backlog.md#simplify-redundant-builder-names) backlog item covers the whole active naming surface. Local `b09b068` retired the unlocked route. The previous [filename migration](recipe-naming-migration-plan.md) supported two frozen generations. The scope covers new preparations. Keep retained artifacts under existing retention, and reject release recovery if an old or mixed marker selects an incompatible run. The [host transition plan](e2-host-cutover-plan.md) covers deployment and rollback.
 
 ## Constraints and contracts
 
@@ -25,10 +25,14 @@
   installation locations and paths inside the produced image as separate
   contracts. Replace deployment-path text substitutions with explicit values
   or a generated, validated configuration consumed by the relevant scripts.
+  Migrate existing `host.json` fields in place during cutover and keep the prior
+  file for rollback. Privileged helpers must read the validated root-owned
+  configuration directly.
 - Preflight must verify the intended filesystem is mounted and writable by
   the required account before creating data. Record expected filesystem
-  identity during provisioning; do not silently use the parent filesystem
-  when a required mount is absent. Check permissions, ownership, path overlap
+  identity in the configuration from operator-supplied provisioning inputs before
+  checking the host. Refuse an absent or mismatched mount even if the parent
+  filesystem is writable. Check permissions, ownership, path overlap
   and available space. Keep the publication state path configurable.
 - Keep one installed pipeline per OS. The temporary test use case does not
   justify separate host configurations, privileged policies, service ports,
@@ -37,10 +41,7 @@
   fixtures for rendering tests and a controlled serial canary for the
   installed pipeline. Use a disposable ARM64 environment for independent
   full-install acceptance; verify its readiness before relying on it.
-- Revisit multiple installed instances only if a recurring need warrants
-  the operational cost. Host-wide Docker, admission locks and privileged
-  installation would still require coordination. Keep shared download-cache
-  locking and validation intact.
+- Keep shared download-cache locking and validation intact.
 
 ## Naming decisions
 
@@ -76,23 +77,23 @@ The locked flash interlock and its worker must still agree on `pib-flash-…` tm
 ## Task 1 — Inventory and freeze the target set
 
 - [ ] Verify the baseline commit and inventory tracked references with `git grep -n -Ei 'pib[-_]e2|PIB_E2_|E2_|e2-stage|/pib-image-build/e2|pib-build-e2'`. Split active callers from historical docs and deliberate retained interfaces above. Verify candidate destinations against filesystem, unit and command name collisions.
-- [ ] Map every recipe file in `recipe/pib-finalize-inputs` and each required file in `recipe/pib-e2-validate-build-lock` to an active consumer. Preserve SHA-256, path, size, ownership and executable checks. Remove validator logic that makes files optional solely for historical preparations. Keep any genuine current mode-specific behavior.
+- [ ] Map every recipe file in `recipe/pib-finalize-inputs` and each required file in `recipe/pib-e2-validate-build-lock` to an active consumer. Preserve SHA-256, path, size, ownership and executable checks. Remove validator logic that makes files optional solely for historical preparations. Keep any genuine current mode-specific behavior. Test that release recovery rejects retired or mixed recipe names selected through either a prepared or ready marker.
 - [ ] Update `scripts/install-trusted-recipe.py` and the renamed privileged wrapper to recognize exactly `pib-build-worker`. Have the validator reject mixed names and wrong hashes before worker launch. Adjust `tests/test-recipe-naming-compatibility.py` for current acceptance, historical-name rejection, missing/extra/tampered file cases, and trusted worker rejection. Rename it to `tests/test-current-recipe-names.py` and update its invocations.
 
 ## Task 2 — Update shared runtime and tooling
 
 - [ ] Implement the host configuration decision above. Verify all deployment-path consumers, including privileged helpers, HTTP state, cleanup and KVM, against the same validated configuration.
 - [ ] Rename the active host and staged helper sources as mapped. Update every literal basename branch and literal substitution in `scripts/host-settings.py`; use the neutral defaults above, derive the default cache from the stage root, and verify default and custom user/group, stage, cache, data and HTTP state paths. Update bootstrap, cleanup, inspection, export, service and KVM consumers together. Limit renderer changes to the deployment-path contract; avoid an unrelated redesign.
-- [ ] Include the storage migration in the administrative cutover, not ordinary helper refresh. Inventory actual configured roots and publication index paths. Preserve existing data, permissions, ownership and hard links; use a same-filesystem rename when safe. Refuse mount-point or cross-filesystem moves without a separately verified migration procedure. Test default and custom roots, publication records, rollback and interrupted transitions. Follow the [host cutover plan](e2-host-cutover-plan.md).
+- [ ] Include the storage migration in the administrative cutover, not ordinary helper refresh. Inventory configured roots and the absolute paths in live status and publication records. Verify the forward and reverse mappings. Preserve immutable historical run inputs. Preserve existing data, permissions, ownership and hard links; use a same-filesystem rename when safe. Refuse mount-point or cross-filesystem moves without a separately verified migration procedure. Test default and custom roots, publication records, rollback and interrupted transitions. Follow the [host cutover plan](e2-host-cutover-plan.md).
 - [ ] Update all global mutex callers and tmpfiles rule in one patch. Verify the staging lock is acquired in the existing order relative to the build lock. Cover build, cleanup, publication, preflight and refresh. Keep the separate per-run locks and candidate/download cache locks.
 - [ ] Update machine contracts end to end, including `PIB_IMAGE_INPUT_PREPARATION_PASS`, `PIB_IMAGE_RECIPE_STAGE_SHA256`, `PIB_IMAGE_BUILD_STARTED` and `PIB_IMAGE_BUILD_ALREADY_ACTIVE`. Audit prepare and build lifecycle marker variants, shell and Python literals, and workflow expressions for both producers and readers. Update `PIB_E2_TRUSTED_RECIPE_DIR` and both deadline variables on both sides of the launch boundary. Keep exit codes, retry markers and required tags consistent.
 - [ ] Update all readers of `PIB_E2_{RUNS,LOGS,CANDIDATE}_ROOT`, `PIB_E2_IMAGER_BASE_URL` and the HTTP unit environment. Update KVM and docs. Confirm command, variable and label use in actual deployments. Coordinate known callers. A search of connected source cannot establish the absence of private automation.
-- [ ] Provide the host install/upgrade entry point required by the [transition plan](e2-host-cutover-plan.md). The existing refresh does not install sudoers or the HTTP unit. Have the install path render and validate both, prepare the selector and snapshot, and provide verifiable failure status. Keep clean bootstrap and ordinary same-version refresh working independently.
+- [ ] Document and verify the host install steps in the [transition plan](e2-host-cutover-plan.md). Supplement the existing refresh for sudoers and the HTTP unit. Install and verify the snapshot and selector from root-controlled rendered source before granting sudo access. Keep clean bootstrap and ordinary same-version refresh working.
 
 ## Task 3 — Update the new image and verify its consumers
 
 - [ ] Rename image-installed helpers, units, image-owned directories and logs together with `recipe/pib-image.Pifile`, `recipe/pib-render-pifile` and preflight, KVM, SD inspection and first-boot fixtures. Keep ordering, conditions, permission bits and first-boot behavior. Recheck `After=`, `Wants=`, `WantedBy=` and `ExecStart=` wherever a unit name or path changes.
-- [ ] Coordinate the current first-boot diagnostics in the PIB 2 checkout. `setup/helpers/pib-boot-evidence.sh` consumes the old unit and log names. `setup/helpers/inspect-sd-firstboot.ps1` pins the inspector commit and hash. Advance the pin and SHA together after the new source is published through the normal workflow. An old commit remains fetchable, but its inspector is not evidence that it can inspect a new image. Align the helper README and fixtures with the new names.
+- [ ] Coordinate the current first-boot diagnostics in the PIB 2 checkout. `setup/helpers/pib-boot-evidence.sh` consumes the old unit and log names. `setup/helpers/inspect-sd-firstboot.ps1` pins the inspector commit and hash. Publish the new inspector source first. Verify the pinned commit and hash from the published bytes, update the PIB 2 pin and SHA together, and test the updated inspector against a new image before using it for acceptance. Align the helper README and fixtures with the new names.
 
 ## Task 4 — Validation and acceptance
 
