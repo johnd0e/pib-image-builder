@@ -84,7 +84,8 @@ Require `PIB_HOST_HELPERS_UPDATE=PASS` and rerun the
 Stage checkout changes as the build account before preparing or forking a
 run. The [staged recipe procedure](#prepare-resume-fork-or-build-an-immutable-run)
 covers that step separately. See [LAN service maintenance](#always-on-imager-lan-service)
-when the running server needs the staged code.
+when the running server needs the staged code. The helper refresh does not install, enable, or restart the HTTP unit.
+Use bootstrap or the documented host cutover for unit changes.
 
 ## Prepare, resume, fork, or build an immutable run
 

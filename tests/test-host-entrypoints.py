@@ -17,11 +17,12 @@ class HostEntrypoints(unittest.TestCase):
                 self.assertNotIn(f'bash "$temporary/tree/scripts/{outer}"', source)
 
 
-    def test_http_policy_checked_before_install_and_restart(self):
-        outer = (ROOT / "scripts/update-pib-image-builder-helpers.sh").read_text()
-        inner = (ROOT / "scripts/update-pib-host-helpers-install.sh").read_text()
-        self.assertLess(outer.index('host-settings.py" http-candidate-port'), outer.index('settings_source='))
-        self.assertLess(inner.index('pib-host-settings http-candidate-port'), inner.index('systemctl restart pib-image-http.service'))
+    def test_helper_refresh_leaves_http_service_untouched(self):
+        for name in ("update-pib-image-builder-helpers.sh", "update-pib-host-helpers-install.sh"):
+            source = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertNotIn("systemctl", source)
+            self.assertNotIn("pib-image-http.service", source)
+            self.assertNotIn("http-candidate-port", source)
 
 
 if __name__ == "__main__":

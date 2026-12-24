@@ -13,7 +13,7 @@ cat >"$tmp/bin/python3" <<'EOF'
 #!/usr/bin/env bash
 case "$2" in
   check-http-storage) exit 0 ;;
-  http-port) echo 9123 ;;
+  http-port) [[ "${FAIL_PORT:-}" != true ]] || exit 1; echo 9123 ;;
   *) exit 1 ;;
 esac
 EOF
@@ -31,6 +31,12 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/sleep"
 chmod +x "$tmp/bin/"*
 bash "$root/scripts/restart-image-http.sh" | grep -Fx 'IMAGE_HTTP_READY=PASS attempt=3'
 grep -Fx 'restart pib-image-http.service' "$PROBE_STATE.systemctl"
+rm "$PROBE_STATE.systemctl"
+if FAIL_PORT=true bash "$root/scripts/restart-image-http.sh" >"$tmp/output" 2>&1; then
+  echo 'Expected invalid port failure' >&2
+  exit 1
+fi
+! grep -q '^restart ' "$PROBE_STATE.systemctl"
 rm "$PROBE_STATE"
 if PROBE_MODE=never bash "$root/scripts/restart-image-http.sh" >"$tmp/output" 2>&1; then
   echo 'Expected readiness failure' >&2

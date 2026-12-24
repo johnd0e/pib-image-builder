@@ -9,8 +9,8 @@ fi
 project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 "$project/scripts/host-settings.py" check-http-storage
 systemctl daemon-reload
-systemctl restart pib-image-http.service
 http_port="$(python3 "$project/scripts/host-settings.py" http-port)"
+systemctl restart pib-image-http.service
 for attempt in {1..20}; do
   if headers="$(curl --fail --silent --connect-timeout 1 --max-time 2 \
     --dump-header - --output /dev/null "http://127.0.0.1:$http_port/healthz" 2>/dev/null)" \
