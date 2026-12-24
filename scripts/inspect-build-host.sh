@@ -40,6 +40,23 @@ root_source="$(findmnt -nro SOURCE /)"
 root_partuuid="$(lsblk -nro PARTUUID "$root_source" | head -n 1)"
 printf 'ROOT_DEVICE=%s\nROOT_PARTUUID=%s\n' "$root_source" "$root_partuuid"
 
+echo '== virtual boot prerequisites =='
+for tool in qemu-system-aarch64 qemu-img qemu-nbd zstd unzstd lsinitramfs unmkinitramfs; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    printf 'BOOT_TOOL=%s path=%s\n' "$tool" "$(command -v "$tool")"
+  else
+    printf 'BOOT_TOOL=%s status=missing\n' "$tool"
+  fi
+done
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  echo 'BOOT_KVM=accessible'
+else
+  echo 'BOOT_KVM=unavailable'
+fi
+for path in /boot/vmlinuz* /boot/initrd* /boot/firmware/kernel*; do
+  [[ ! -f "$path" ]] || printf 'BOOT_KERNEL_FILE=%s\n' "$path"
+done
+
 echo '== filesystem capacity =='
 df -B1 --output=avail,size,target /
 
