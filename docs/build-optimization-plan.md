@@ -214,3 +214,78 @@ any experiment.
 
 No production recipe change or large-file experiment was performed as part
 of this plan revision.
+## Full-size ARM64 experiments, 2026-12-24
+
+The authorized runs used private temporary files on the worker's ext4 NVMe
+filesystem. The original published image and cache objects were read only.
+The launcher used low CPU/I/O priority, checked for active build units and
+reserved 100 GiB of free space. It aborted on a detected active worker or
+low space. Both experiment directories were removed and free space returned
+to the pre-test value. No production recipe or publication state changed.
+
+### Compression and both hashes
+
+The v0.7.24 pib5edu image contained 15,556,772,352 raw bytes and
+7,653,909,318 compressed bytes. The baseline used `zstd -T0 -3` followed
+by separate file hashes. The native prototype used `tee` and
+`sha256sum` on both streams with explicit child waits. Each round included
+output synchronization. The private raw input was synchronized and
+POSIX_FADV_DONTNEED was requested before each run. Three pairs alternated
+execution order.
+
+| Pair | Baseline seconds | Stream seconds | Baseline read bytes | Stream read bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 190.353 | 145.924 | 38,765,318,144 | 15,556,775,936 |
+| 2 | 190.533 | 150.639 | 38,766,612,480 | 15,556,775,936 |
+| 3 | 202.357 | 147.843 | 38,767,464,448 | 15,556,775,936 |
+
+The median elapsed time fell from 190.533 s to 147.843 s, about 22.4%.
+Process-attributed physical reads fell about 59.9%. Median CPU time rose
+from 397.763 s to 474.833 s, about 19.4%. Output size and SHA-256 matched
+the published artifact in all six rounds. Each output independently decoded
+to the expected raw size and SHA-256.
+
+The full-size result supersedes the small-buffer performance interpretation.
+It justifies a guarded implementation trial. Preserve atomic publication,
+all pipeline exit statuses, exact lengths, frame compatibility and the
+independent downstream checks before considering deployment.
+
+### XZ extraction and cache materialization
+
+The actual pinned base archive was 1,186,986,032 bytes and extracted to
+5,821,693,952 bytes. The baseline used `xz -T0 -dc` and a separate raw
+hash. The stream used `tee` and `sha256sum` while decoding. Output was
+synchronized. Each output independently matched the official raw identity.
+
+| Pair | XZ baseline seconds | XZ stream seconds | Cache baseline seconds | Cache stream seconds |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 38.168 | 25.640 | 6.424 | 6.064 |
+| 2 | 35.136 | 31.827 | 6.318 | 6.034 |
+| 3 | 40.681 | 42.546 | 11.840 | 10.547 |
+
+XZ median elapsed time fell from 38.168 s to 31.827 s, about 16.6%.
+The third pair regressed, so repeat under representative load before
+adoption. Stream process-attributed reads were about 1.187 GB per round,
+versus 4.40–5.13 GB for the baseline. CPU time was similar.
+
+The cache trial used the actual archive as a private cache object.
+The median changed from 6.424 s to 6.064 s, about 5.6%. Both methods
+recorded about 1.187 GB of physical reads per round. The timing varied
+substantially and a larger benefit is unproven.
+
+### Limits and next decision
+
+The kernel's per-file eviction request is advisory. Process I/O counters
+include waited-for children and device counters include other host activity.
+The raw image exceeds RAM; the base archive and extracted base are smaller.
+These trials covered advisory eviction and repeated alternating runs.
+Separate warm-state trials, thermal monitoring and full per-stage memory
+sampling remain outstanding. No global cache settings were changed.
+The real build's end-to-end benefit remains unmeasured.
+
+Prioritize a guarded zstd prototype and a representative XZ repeat.
+Validate failure handling, legacy frozen runs and the full automated suite
+before any recipe rollout. Keep cache changes deferred pending stronger
+paired evidence. The local scripts are
+`.scratch/builder-fullsize-zstd.py` and
+`.scratch/builder-fullsize-xz-cache.py`.
