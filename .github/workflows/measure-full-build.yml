@@ -2,6 +2,12 @@ name: Measure full two-variant preparation and build
 
 on:
   workflow_dispatch:
+    inputs:
+      initial_run_id:
+        description: Optional completed initial run to reuse for timing
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -21,6 +27,12 @@ jobs:
           persist-credentials: false
       - name: Measure two fresh preparations and builds without publication
         shell: bash
+        env:
+          INITIAL_RUN_ID: ${{ inputs.initial_run_id }}
         run: |
           set -Eeuo pipefail
-          bash scripts/measure-full-build.sh "$GITHUB_RUN_ID"
+          if [[ -n "$INITIAL_RUN_ID" ]]; then
+            bash scripts/measure-full-build.sh "$GITHUB_RUN_ID" "$INITIAL_RUN_ID"
+          else
+            bash scripts/measure-full-build.sh "$GITHUB_RUN_ID"
+          fi
