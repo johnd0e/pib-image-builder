@@ -908,6 +908,33 @@ the candidate and the Raspberry Pi Imager catalog private during testing.
   Existing prepared-run hard links are an input-tree mechanism and
   require a full alias and ownership audit before any broader use.
 
+#### Deferred option — device-mapper COW for the Base OS working image
+
+**Decision, 2026-12-25: defer implementation.** On the current ext4 builder,
+a synthetic Base OS snapshot reduced setup from 28.548 s to 0.034 s, with
+approximately 4.37 GiB allocated by the sparse copy. The random-write fixture
+nearly filled its 128 MiB COW store. It did not include PIMOD installation,
+`PUMP`, PiShrink or export. The observed 13 min 40 s PIMOD stage and
+24 min 23 s total build give context for the roughly 28.5 s setup saving.
+Its end-to-end benefit remains unmeasured.
+
+This would apply to the writable PIMOD target before shrink. Protected
+decoded-cache hardlinks can accelerate read-only acquisition and share the
+same inode. They cannot provide an independently writable working image.
+The existing opt-in variant snapshot starts from the already-shrunk seed.
+Streaming hashes and compression address separate passes. Prefer qualifying
+those paths first, and profile PIMOD copy, zero-fill, writeback and shrink
+before revisiting this option.
+
+If profiling justifies it, evaluate the regular-file reflink/INPLACE path
+where supported. For the no-reflink case, a mapper would need a read-only
+verified origin, correctly aligned zero-backed growth for `PUMP 40G`, a
+bounded private writable store, and adapters for PIMOD's file/loop assumptions
+and PiShrink's regular-file truncation. Verify partition geometry, exact
+export length, flushes, snapshot health and recovery of owned devices.
+Materializing a regular file for shrink or export may consume the saving.
+Use the ordered feasibility checks below and the Section 1 performance gate
+before proposing enablement. Keep the existing path available for new runs.
 #### PIMOD working copy feasibility
 
 The current Pifile reads the verified base image with `FROM` and writes a
