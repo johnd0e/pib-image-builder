@@ -128,8 +128,8 @@ for p in Path("/proc").iterdir():
 PYDIAG
     if [[ -s /var/lib/pib-image/firstboot-failed ]]; then
       echo PIB_BOOT_PRIVATE_LOG_BEGIN
-      cat /var/lib/pib-image/firstboot-failed
-      tail -n 120 /var/log/pib-firstboot.log 2>/dev/null || true
+      awk '{ print "PIB_BOOT_PRIVATE_LINE " $0 }' /var/lib/pib-image/firstboot-failed
+      tail -n 120 /var/log/pib-firstboot.log 2>/dev/null | awk '{ print "PIB_BOOT_PRIVATE_LINE " $0 }' || true
       echo PIB_BOOT_PRIVATE_LOG_END
     fi
     echo PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED
@@ -249,6 +249,8 @@ class ConsoleLines:
         public = []
         for line in lines:
             line = line.rstrip(b"\r")
+            if line.startswith(b"PIB_BOOT_PRIVATE_LINE "):
+                continue
             if line == b"PIB_BOOT_PRIVATE_LOG_BEGIN":
                 self.private = True
                 continue
@@ -265,6 +267,10 @@ class ConsoleLines:
                 self.diagnostics.append(line.decode(errors="replace")[:300])
             public.append(line)
         return public
+
+
+def guest_deadline(deadline, terminal_at):
+    return terminal_at + GUEST_SHUTDOWN_SECONDS if terminal_at is not None else deadline
 
 
 def terminal_result(data):
@@ -363,7 +369,7 @@ def run_guest(args, job, image):
                 offset = 0
                 console_lines = ConsoleLines()
                 forced_stop = False
-                while proc.poll() is None and time.monotonic() < (terminal_at + GUEST_SHUTDOWN_SECONDS if terminal_at is not None else deadline):
+                while proc.poll() is None and time.monotonic() < guest_deadline(deadline, terminal_at):
                     if console.exists():
                         with console.open("rb") as stream:
                             stream.seek(offset)

@@ -101,7 +101,10 @@ if [[ -d "$boot_base" ]]; then
   fi
   if [[ -n "$latest" && -f "$latest/console.log" ]]; then
     echo 'BOOT_CONSOLE_MARKERS_BEGIN'
-    grep -E '^(PIB_BOOT_TEST=|.*(Kernel panic|Failed to execute /init|No working init|VFS: Unable to mount root|error: could not insert|qemu-system-aarch64:))' "$latest/console.log" | tail -n 20 || true
+    # Old logs may contain unescaped delimiters. Stop at the first private block.
+    awk '/^PIB_BOOT_PRIVATE_LOG_BEGIN/ { exit }
+         !/^PIB_BOOT_PRIVATE_LINE / { print }' "$latest/console.log" |
+      grep -E '^(PIB_BOOT_TEST=|.*(Kernel panic|Failed to execute /init|No working init|VFS: Unable to mount root|error: could not insert|qemu-system-aarch64:))' | tail -n 20 || true
     echo 'BOOT_CONSOLE_MARKERS_END'
   fi
 fi

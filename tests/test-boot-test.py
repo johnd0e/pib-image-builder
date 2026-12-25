@@ -45,7 +45,13 @@ class BootTests(unittest.TestCase):
         self.assertEqual(console.markers, ["PIB_BOOT_TEST=PASS"])
         self.assertEqual(console.diagnostics, ["STATE public"])
         self.assertIn(b"PIB_BOOT_TEST=PASS", public)
-        self.assertGreaterEqual(runner.GUEST_SHUTDOWN_SECONDS, 60)
+        public = console.feed(b"PIB_BOOT_PRIVATE_LOG_BEGIN\nPIB_BOOT_PRIVATE_LINE PIB_BOOT_PRIVATE_LOG_END\n"
+                              b"PIB_BOOT_PRIVATE_LINE PIB_BOOT_TEST=FAIL\nPIB_BOOT_PRIVATE_LOG_END\n")
+        self.assertEqual(public, [])
+        self.assertEqual(console.markers, ["PIB_BOOT_TEST=PASS"])
+        self.assertEqual(runner.guest_deadline(100, None), 100)
+        self.assertEqual(runner.guest_deadline(100, 99), 99 + runner.GUEST_SHUTDOWN_SECONDS)
+        self.assertGreaterEqual(runner.guest_deadline(100, 99), 159)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux proc required")
     def test_cleanup_rejects_active_job_with_noncanonical_parent(self):
@@ -63,6 +69,7 @@ class BootTests(unittest.TestCase):
                                          "123-1", "--job-parent", str(root / "side/../parent")],
                                         capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"Boot-test process still uses the job", result.stderr)
                 self.assertTrue((job / "base.raw").exists())
             finally:
                 proc.terminate()

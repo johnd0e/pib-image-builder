@@ -8,9 +8,9 @@ finish() {
 }
 capture_failure() {
   echo PIB_BOOT_PRIVATE_LOG_BEGIN
-  tail -n 120 /var/log/pib-firstboot.log 2>/dev/null || true
+  tail -n 120 /var/log/pib-firstboot.log 2>/dev/null | awk '{ print "PIB_BOOT_PRIVATE_LINE " $0 }' || true
   if [[ -s /var/lib/pib-image/firstboot-failed ]]; then
-    cat /var/lib/pib-image/firstboot-failed
+    awk '{ print "PIB_BOOT_PRIVATE_LINE " $0 }' /var/lib/pib-image/firstboot-failed
   fi
   echo PIB_BOOT_PRIVATE_LOG_END
 }
