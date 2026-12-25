@@ -5,6 +5,8 @@ description: Dispatch and monitor image builds and verify LAN and GitHub Release
 
 # PIB image-builder workflow
 
+Before development, identify the intended checkout and upstream. Check `git worktree list` in each related clone, including worktrees outside `C:\Repos`. Inspect `git-common-dir`, fetch and push remotes, and local-path remotes to identify related copies. Compare relevant branches and status with freshly fetched `origin/main`. Preserve dirty or unpushed work and identify the checkout used for the task. Follow [AGENTS.md](../../AGENTS.md) for direct integration into `main` and the conditions requiring a PR.
+
 1. Identify the repository, requested immutable input or version, variants and
    publication outcome. Check the active Actions runs and detached worker
    status before dispatch or retry. Keep untrusted pull requests off the
@@ -39,3 +41,7 @@ description: Dispatch and monitor image builds and verify LAN and GitHub Release
    [combined LAN publication](../../docs/release-workflow.md#publish-a-combined-lan-catalog-from-separate-runs)
    when separate runs must appear in one current LAN catalog. Report the
    immutable run ID, terminal state, completed outcomes and any blocker.
+
+After integration, verify the change on `origin/main` and reconcile task-owned branches, worktrees and clones. For PRs, compare the last integrated head and resulting change with current tips, including after squash or rebase. Before removing a clone, check unique refs and tags, detached HEAD, stashes, staged, working, untracked and ignored files, and dependent worktrees. Preserve and verify unique data outside the removal path.
+
+Within the authorized cleanup scope, use `git worktree remove` and `git branch -d` for clean integrated work. Use `git branch -D` only for a specifically verified squash/rebase branch with no unique work. Before deleting a remote branch, verify the push repository, current SHA, open PRs and dependencies. Keep canonical, active, dirty or uncertain copies and report their paths and reasons. Never force-remove worktrees.
