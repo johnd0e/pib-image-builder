@@ -75,6 +75,24 @@ class BootTests(unittest.TestCase):
                 proc.terminate()
                 proc.wait()
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux proc required")
+    def test_cleanup_allows_sibling_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = root / "123-1"
+            job.mkdir(mode=0o700)
+            (job / "base.raw").write_bytes(b"data")
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)",
+                                     str(root / "123-10")])
+            try:
+                result = subprocess.run([sys.executable, str(ROOT / "scripts/boot-test-cleanup.py"),
+                                         "123-1", "--job-parent", str(root)], capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((job / "base.raw").exists())
+            finally:
+                proc.terminate()
+                proc.wait()
+
     def test_select_variant_and_validate_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

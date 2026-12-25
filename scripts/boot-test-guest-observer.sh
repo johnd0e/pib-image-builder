@@ -18,17 +18,8 @@ last_failure=
 echo PIB_BOOT_TEST=OBSERVER_STARTED
 for ((elapsed=0; elapsed<@SECONDS@; elapsed+=5)); do
   if [[ -s /var/lib/pib-image/firstboot-complete ]]; then
-    for path in /usr/local/sbin/pib-first-boot /etc/NetworkManager/dispatcher.d/99-pib-update-ip; do
-      [[ -x "$path" ]] || finish RENAMED_PATH_MISSING
-    done
-    [[ -d /opt/pib-image && -d /usr/local/lib/pib-image ]] || finish RENAMED_PATH_MISSING
     [[ -d /dev/bus/usb ]] || finish USB_MISSING
     echo PIB_BOOT_USB=AVAILABLE
-    [[ "$(systemctl show pib-first-boot.service -p FragmentPath --value)" == /etc/systemd/system/pib-first-boot.service ]] || finish RENAMED_UNIT_MISSING
-    [[ "$(systemctl show pib-first-boot.service -p ExecStart --value)" == *"/usr/local/sbin/pib-first-boot"* ]] || finish RENAMED_UNIT_MISSING
-    for old in /opt/pib-e2 /usr/local/lib/pib-e2 /usr/local/sbin/pib-e2-first-boot /etc/systemd/system/pib-e2-first-boot.service; do
-      [[ ! -e "$old" && ! -L "$old" ]] || finish OLD_PATH_PRESENT
-    done
     substate="$(systemctl show pib-first-boot.service -p SubState --value)"
     if [[ "$substate" != exited ]]; then
       sleep 5
@@ -37,7 +28,8 @@ for ((elapsed=0; elapsed<@SECONDS@; elapsed+=5)); do
     [[ "$(systemctl show pib-first-boot.service -p ExecMainStatus --value)" == 0 ]] || finish FIRSTBOOT_FAILED
     code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1/)" || finish CEREBRA_HTTP_FAILED
     [[ "$code" == 200 ]] || finish CEREBRA_HTTP_FAILED
-    [[ -n "$(docker ps -q)" ]] || finish CONTAINERS_MISSING
+    containers="$(docker ps -q)" || finish DOCKER_FAILED
+    [[ -n "$containers" ]] || finish CONTAINERS_MISSING
     docker ps --format 'CONTAINER {{.Names}} {{.Status}}' || finish DOCKER_FAILED
     echo PIB_BOOT_CHECK=CEREBRA_HTTP_OK
     finish PASS 0

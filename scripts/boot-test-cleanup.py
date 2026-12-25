@@ -32,7 +32,8 @@ def main():
                     if proc.stat().st_uid != os.getuid():
                         continue
                     command = (proc / "cmdline").read_bytes()
-                    if str(job).encode() in command:
+                    # Match the complete directory boundary, not a sibling job ID.
+                    if re.search(re.escape(os.fsencode(job)) + rb"(?=/|,|\x00|$)", command):
                         raise ValueError("Boot-test process still uses the job")
                     cwd = (proc / "cwd").resolve(strict=True)
                     if cwd == job or job in cwd.parents:

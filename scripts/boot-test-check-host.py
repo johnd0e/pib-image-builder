@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 
-TOOLS = ("qemu-system-aarch64", "qemu-img", "zstd", "sfdisk", "blkid", "dd",
+TOOLS = ("qemu-system-aarch64", "zstd", "sfdisk", "blkid", "dd",
          "apt-cache", "apt-get", "dpkg-deb", "depmod", "modprobe", "find",
          "cpio", "du", "mkfs.ext4")
 

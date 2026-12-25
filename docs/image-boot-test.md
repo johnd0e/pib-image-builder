@@ -3,7 +3,7 @@
 ## Prepare
 
 Use an ARM64 Linux host with KVM and an account with read/write access to
-/dev/kvm. The runner needs Python 3.9 or newer, QEMU system ARM and qemu-img,
+/dev/kvm. The runner needs Python 3.9 or newer, QEMU system ARM,
 zstd, util-linux, coreutils, apt, dpkg, kmod, findutils, cpio and e2fsprogs.
 Debian package indexes and network access to Debian repositories are needed
 to download the generic ARM64 kernel and static BusyBox. The preflight checks
@@ -36,9 +36,16 @@ SHA-256 before unpacking. Set job_parent to an absolute private directory to
 use another volume. The default is ~/pib-image-boot-tests on the runner.
 The workflow allows 120 minutes, including preparation and shutdown.
 
+The runner supports the PIB layout with VFAT p1 and ext4 root p2. It boots
+the disposable decompressed raw file directly; the compressed source remains
+read-only and only logs are retained. The VM checks actual startup, while image
+preflight checks installed paths and units.
+
 A pass requires the first-boot completion marker, a successful service status,
 HTTP 200 from Cerebra and running containers. Diagnostic mode captures startup
 state and reports DIAGNOSTIC_CAPTURED; it does not establish a full pass.
+Use `--diagnose` for the local runner or enable `diagnose` in Actions to
+capture startup state. Diagnostic mode may remain quiet during guest startup.
 Progress appears in the Actions log while the guest runs. Inspect console.log
 and qemu.log in the private job directory for failures. The console can contain
 sensitive first-boot output and should remain private.

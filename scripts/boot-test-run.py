@@ -322,18 +322,15 @@ def run_guest(args, job, image):
             require(copy.returncode == 0 and z.wait() == 0, "image decompression failed")
         table = json.loads(output("sfdisk", "--json", raw))["partitiontable"]
         sector = table.get("sectorsize", 512)
-        candidates = []
-        for number, part in enumerate(table["partitions"], 1):
-            probe = subprocess.run(["blkid", "-p", "-O", str(part["start"] * sector), "-s", "TYPE",
-                                    "-o", "value", str(raw)], capture_output=True, text=True)
-            if probe.stdout.strip() == "ext4":
-                candidates.append((part["size"], number))
-        require(candidates, "no ext4 root partition")
-        partition = max(candidates)[1]
         parts = table["partitions"]
-        root_part = parts[partition - 1]
-        require(all(p["start"] <= root_part["start"] for p in parts),
-                "root partition must be last to expand")
+        require(len(parts) == 2 and parts[0]["start"] < parts[1]["start"],
+                "expected PIB boot p1 and root p2")
+        partition = 2
+        for part, expected in zip(parts, ("vfat", "ext4")):
+            probe = output("blkid", "-p", "-O", str(part["start"] * sector),
+                           "-s", "TYPE", "-o", "value", raw).strip()
+            require(probe == expected, f"expected {expected} partition")
+        root_part = parts[1]
         # Grow only the private decompressed copy. Reserve the final MiB for
         # partition-table metadata and keep the original start and identity.
         disk_bytes = max(raw.stat().st_size, 48 * 1024**3)
@@ -347,13 +344,11 @@ def run_guest(args, job, image):
                        text=True, check=True, stdout=subprocess.DEVNULL)
         print(f"BOOT_STAGE=prepare_kernel root_partition={partition}", flush=True)
         kernel, initrd, modules = prepare_kit(job, partition, args.timeout, args.diagnose)
-        overlay = job / "guest.qcow2"
-        run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw", "-b", raw, overlay)
         console = job / "console.log"
         cmd = machine_args(4, 6144, console)
         cmd += ["-kernel", str(kernel), "-initrd", str(initrd),
                 "-append", "console=ttyAMA0 panic=30 ds=nocloud systemd.mask=serial-getty@ttyAMA0.service",
-                "-drive", f"if=none,id=os,format=qcow2,file={overlay}",
+                "-drive", f"if=none,id=os,format=raw,file={raw}",
                 "-device", "virtio-blk-pci,drive=os",
                 "-drive", f"if=none,id=modules,format=raw,readonly=on,file={modules}",
                 "-device", "virtio-blk-pci,drive=modules",
