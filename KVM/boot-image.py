@@ -107,6 +107,53 @@ systemctl poweroff --no-block
 """
 
 
+DIAGNOSTIC = r"""#!/bin/bash
+set -u
+export SYSTEMD_PAGER=cat PAGER=cat
+echo PIB_BOOT_TEST=OBSERVER_STARTED
+stage_seen=0
+for ((i=0; i<@SECONDS@; i+=10)); do
+  if [[ -s /var/log/pib-firstboot.log ]] &&
+     grep -q '^Stage: starting PIB and Cerebra services\.' /var/log/pib-firstboot.log; then
+    ((stage_seen+=10))
+  fi
+  if [[ -s /var/lib/pib-image/firstboot-complete ]] || (( stage_seen >= 180 )); then
+    echo PIB_BOOT_DIAGNOSTIC=BEGIN
+    systemctl show pib-first-boot.service -p ActiveState -p SubState -p ExecMainStatus
+    timeout 20 docker ps -a --format 'CONTAINER {{.Names}} {{.Status}}' || true
+    timeout 20 docker ps -aq | while read -r id; do
+      [[ -n "$id" ]] || continue
+      timeout 10 docker inspect --format 'STATE {{.Name}} {{.State.Status}} restart={{.RestartCount}} {{if .State.Health}}health={{.State.Health.Status}} {{range .State.Health.Log}}exit={{.ExitCode}} {{end}}{{end}}' "$id" || true
+    done
+    python3 - <<'PYDIAG'
+from pathlib import Path
+for p in Path("/proc").iterdir():
+    if not p.name.isdigit():
+        continue
+    try:
+        args=(p/"cmdline").read_bytes().split(b"\0")
+        name=Path(args[0].decode(errors="replace")).name
+        if name in ("docker", "docker-compose"):
+            verbs=[a.decode(errors="replace") for a in args[1:] if a in
+                   (b"compose", b"up", b"ps", b"load", b"create", b"start", b"wait")]
+            print("DOCKER_PROCESS",p.name,name,*verbs)
+    except (OSError, IndexError):
+        pass
+PYDIAG
+    if [[ -s /var/lib/pib-image/firstboot-failed ]]; then
+      grep -E '^(result|exit_code|time)=' /var/lib/pib-image/firstboot-failed || true
+    fi
+    echo PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED
+    systemctl poweroff --no-block
+    exit 0
+  fi
+  sleep 10
+done
+echo PIB_BOOT_TEST=DIAGNOSTIC_TIMEOUT
+systemctl poweroff --no-block
+"""
+
+
 
 def run(*args, **kwargs):
     return subprocess.run([str(x) for x in args], check=True, **kwargs)
@@ -121,7 +168,7 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def prepare_kit(job, partition, seconds):
+def prepare_kit(job, partition, seconds, diagnose=False):
     kit = job / "kit"
     kit.mkdir()
     packages = kit / "packages"
@@ -169,7 +216,7 @@ def prepare_kit(job, partition, seconds):
             data = path.read_bytes()
         (init / "modules" / f"{index:03d}.ko").write_bytes(data)
     for name, content in (("init", INIT.replace("@PART@", str(partition))),
-                          ("observer", OBSERVER.replace("@SECONDS@", str(seconds))),
+                          ("observer", (DIAGNOSTIC if diagnose else OBSERVER).replace("@SECONDS@", str(seconds))),
                           ("observer.service", SERVICE)):
         (init / name).write_text(content, encoding="utf-8")
     (init / "init").chmod(0o755)
@@ -197,6 +244,7 @@ def main():
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--job", type=Path, required=True, help="new private directory")
     parser.add_argument("--timeout", type=int, default=2400)
+    parser.add_argument("--diagnose", action="store_true", help="capture container startup state")
     args = parser.parse_args()
     require(os.uname().machine == "aarch64" and os.access("/dev/kvm", os.R_OK | os.W_OK),
             "ARM64 KVM access required")
@@ -238,7 +286,7 @@ def main():
                        input=f"start={root_part['start']}, size={new_size}\n",
                        text=True, check=True, stdout=subprocess.DEVNULL)
         print(f"BOOT_STAGE=prepare_kernel root_partition={partition}", flush=True)
-        kernel, initrd, modules = prepare_kit(job, partition, args.timeout)
+        kernel, initrd, modules = prepare_kit(job, partition, args.timeout, args.diagnose)
         overlay = job / "guest.qcow2"
         run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw", "-b", raw, overlay)
         console = job / "console.log"
@@ -266,7 +314,8 @@ def main():
                                 b"PIB_BOOT_TEST=PASS", b"PIB_BOOT_TEST=UI_UNAVAILABLE",
                                 b"PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED", b"PIB_BOOT_TEST=TIMEOUT",
                                 b"PIB_BOOT_TEST=RENAMED_PATH_MISSING", b"PIB_BOOT_TEST=RENAMED_UNIT_MISSING",
-                                b"PIB_BOOT_TEST=OLD_PATH_PRESENT")):
+                                b"PIB_BOOT_TEST=OLD_PATH_PRESENT", b"PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED",
+                                b"PIB_BOOT_TEST=DIAGNOSTIC_TIMEOUT")):
                             terminal_at = terminal_at or time.monotonic()
                             if time.monotonic() - terminal_at > 20:
                                 break
@@ -283,7 +332,13 @@ def main():
         markers = [line.strip() for line in text.splitlines()
                    if line.startswith(("PIB_BOOT_TEST=", "PIB_BOOT_PROGRESS="))]
         print("\n".join(markers), flush=True)
-        require("PIB_BOOT_TEST=PASS" in markers,
+        if args.diagnose:
+            for line in text.splitlines():
+                if line.startswith(("CONTAINER ", "STATE ", "DOCKER_PROCESS ",
+                                    "ActiveState=", "SubState=", "ExecMainStatus=")):
+                    print(line[:300], flush=True)
+        expected = "PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED" if args.diagnose else "PIB_BOOT_TEST=PASS"
+        require(expected in markers,
                 "guest did not pass; inspect private console.log and qemu.log")
     finally:
         # Keep only diagnostic logs; never alter the source image.

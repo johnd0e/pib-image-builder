@@ -7,6 +7,11 @@ on:
         description: Immutable build run ID containing one candidate image
         required: false
         type: string
+      diagnose:
+        description: Capture container startup state instead of the short name check
+        required: false
+        default: false
+        type: boolean
       cleanup_job:
         description: Remove temporary files from a stopped boot job (run ID-attempt)
         required: false
@@ -39,6 +44,7 @@ jobs:
         if: inputs.cleanup_job == ''
         env:
           PIB_RUN_ID: ${{ inputs.run_id }}
+          PIB_DIAGNOSE: ${{ inputs.diagnose }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -50,4 +56,6 @@ jobs:
           base="$HOME/pib-image-boot-tests"
           mkdir -p -m 700 "$base"
           job="$base/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          python3 KVM/boot-image.py --image "${images[0]}" --job "$job" --timeout 3300
+          options=()
+          [[ "$PIB_DIAGNOSE" != true ]] || options+=(--diagnose)
+          python3 KVM/boot-image.py --image "${images[0]}" --job "$job" --timeout 3300 "${options[@]}"
