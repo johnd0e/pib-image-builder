@@ -23,10 +23,11 @@ def identity(value, size):
 
 class Prototype:
     """Caller supplies trusted cache and already-open run directory descriptors."""
-    def __init__(self, directory):
+    def __init__(self, directory, owner_uid=0):
+        self.owner_uid = owner_uid
         self.fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         info = os.fstat(self.fd)
-        if info.st_uid != 0 or info.st_mode & 0o022:
+        if info.st_uid != self.owner_uid or info.st_mode & 0o022:
             os.close(self.fd)
             raise ValueError("cache directory must be root-owned and protected")
 
@@ -39,7 +40,7 @@ class Prototype:
                      dir_fd=self.fd)
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != self.owner_uid or info.st_mode & 0o077:
                 raise ValueError("unsafe lock")
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -51,7 +52,7 @@ class Prototype:
                      dir_fd=self.fd)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.owner_uid
                     or info.st_mode & 0o222 or info.st_size != size):
                 raise ValueError("unsafe cache object")
             digest = hashlib.sha256()
@@ -178,5 +179,38 @@ os.unlink(p)
     print("HARDLINK_PROTOTYPE=PASS")
 
 
+def same_user_fixture():
+    """Exercise mechanics without privilege. This cannot prove write protection."""
+    if os.geteuid() == 0:
+        raise SystemExit("Use the root test when running as root")
+    data = b"private ARM fixture" * 10000
+    name = hashlib.sha256(data).hexdigest()
+    with tempfile.TemporaryDirectory(prefix="pib-hardlink-fixture-") as tmp:
+        root = Path(tmp)
+        cache, run = root / "cache", root / "run"
+        cache.mkdir()
+        run.mkdir()
+        helper = Prototype(cache, owner_uid=os.geteuid())
+        run_fd = os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            assert helper.publish(io.BytesIO(data), name, len(data)) == "published"
+            assert helper.publish(io.BytesIO(data), name, len(data)) == "hit"
+            helper.link(name, len(data), run_fd)
+            assert os.path.samestat((cache / name).stat(), (run / "base.img").stat())
+            assert not helper.evict(name, len(data))
+            (run / "base.img").unlink()
+            assert helper.evict(name, len(data))
+        finally:
+            os.close(run_fd)
+            helper.close()
+    print("SAME_USER_FIXTURE=PASS WRITE_PROTECTION=UNTESTED")
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] == ["--same-user-fixture"]:
+        same_user_fixture()
+    elif sys.argv[1:]:
+        raise SystemExit("unexpected arguments")
+    else:
+        main()
