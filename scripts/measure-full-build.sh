@@ -6,7 +6,7 @@ set -Eeuo pipefail
 [[ "$(findmnt -nro SOURCE /)" == /dev/nvme0n1p2 ]] || { echo 'Unexpected root device' >&2; exit 1; }
 cd -- "$(dirname -- "$0")/.."
 version=v0.7.24
-variants=pib4edu,pib5edu
+variants=pib5edu,pib4edu
 export PIB_IMAGE_MIN_FREE_GIB=100
 export PIB_IMAGE_JOB_DEADLINE_EPOCH=$(( $(date +%s) + 21000 ))
 work="$(mktemp -d /var/tmp/pib-measure-XXXXXXXX)"
@@ -41,5 +41,22 @@ for phase in initial repeat; do
   remaining=$((PIB_IMAGE_JOB_DEADLINE_EPOCH - $(date +%s)))
   (( remaining > 60 && remaining <= 21600 )) || { echo 'Deadline expired' >&2; exit 75; }
   measure "$phase.build" bash scripts/build-image.sh "$run_id" "$variants" "$remaining"
+  python3 - "$phase" "$run_id" <<'PYTIMING'
+import re, sys
+from pathlib import Path
+phase, run_id = sys.argv[1:]
+lines = (Path('/var/lib/pib-image-build/data/logs') / run_id / 'matrix.log').read_text().splitlines()
+start = [int(re.search(r'time_ns=(\d+)', l)[1]) for l in lines if l.startswith('PIB_IMAGE_MATRIX_START ')]
+ends = [(re.search(r'variant=(\w+)', l)[1], int(re.search(r'time_ns=(\d+)', l)[1])) for l in lines if l.startswith('PIB_IMAGE_VARIANT_COMPLETE ')]
+if len(start) != 1 or [v for v, _ in ends] != ['pib5edu', 'pib4edu']:
+    raise SystemExit('Missing or ambiguous variant timing markers')
+previous = start[0]
+for variant, end in ends:
+    if end < previous:
+        raise SystemExit('Invalid timing order')
+    print(f'MEASURE_VARIANT phase={phase} variant={variant} elapsed_ns={end-previous}', flush=True)
+    previous = end
+print(f'MEASURE_MATRIX phase={phase} elapsed_ns={previous-start[0]}', flush=True)
+PYTIMING
   echo "MEASURE_COMPLETE phase=$phase run_id=$run_id"
 done

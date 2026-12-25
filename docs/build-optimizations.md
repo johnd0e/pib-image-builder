@@ -10,7 +10,7 @@ the cache and source decisions.
 The locked variant worker can hash the raw and compressed streams during
 Zstandard compression. Base OS acquisition can hash decoded XZ bytes while
 writing the temporary image, bounded by the official extracted size.
-Both modes are disabled by default in `recipe/pib-stream-hash-policy`.
+Both modes are enabled by default in `recipe/pib-stream-hash-policy`.
 The setting is frozen with each new prepared recipe. Enable each mode only
 after its own ARM64 performance, failure recovery and compatibility checks.
 Existing prepared runs keep their original recipe.
@@ -57,7 +57,7 @@ Independent model cache-hit hash passes are outside the accepted scope.
 ## Other optimization boundaries
 
 Device-mapper COW has an isolated ARM64 prototype and a guarded worker
-implementation. The file-copy path remains the default. Device ownership,
+implementation. COW is enabled by default with a guarded file-copy fallback. Device ownership,
 capacity and teardown are guarded by the worker. Controlled multivariant
 correctness acceptance passed. Paired performance comparison and a default
 decision remain open. See the guarded device-mapper section below.
@@ -72,7 +72,7 @@ tuning remain subject to the
 ## Guarded device-mapper variants
 
 The new recipe includes an opt-in COW worker for non-seed variants.
-`cow_variants=0` keeps the file-copy lane as the default. The worker uses a
+`cow_variants=1` enables the guarded COW lane. The worker uses a
 read-only seed loop, a private sparse COW store, UUID-identified mappings and
 a private mount namespace. It edits and flushes the variant, runs the
 read-only device preflight, then streams the exact device length through the

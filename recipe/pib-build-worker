@@ -510,7 +510,7 @@ current_log="$matrix_log"
 : >"$matrix_log"
 completed_variants=()
 write_matrix_status RUNNING
-echo "PIB_IMAGE_MATRIX_START run_id=$run_id version=$version variants=${variants[*]} seed=$seed_variant at=$(date -Is)" | tee -a "$matrix_log"
+echo "PIB_IMAGE_MATRIX_START run_id=$run_id version=$version variants=${variants[*]} seed=$seed_variant at=$(date -Is) time_ns=$(date +%s%N)" | tee -a "$matrix_log"
 all_complete=1
 for variant in "${variants[@]}"; do
   if ! verified_artifact "$variant"; then all_complete=0; break; fi
@@ -531,6 +531,7 @@ fi
 for variant in "${variants[@]}"; do
   if build_one "$variant"; then
     echo "variant=$variant result=PASS" | tee -a "$matrix_log"
+    echo "PIB_IMAGE_VARIANT_COMPLETE variant=$variant time_ns=$(date +%s%N)" | tee -a "$matrix_log"
   else
     rc=$?
     write_matrix_status FAIL "$current_stage" "$rc"

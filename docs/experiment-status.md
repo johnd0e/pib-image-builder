@@ -42,12 +42,11 @@ or requirement changes, or when new evidence contradicts the result.
   scheduling and verify queued/running cancellation and detached worker outcomes
   in a separate lab repository and runner. See [the plan](worker-retention-scheduling-cancellation-checks-plan.md).
   Historical job gaps do not establish fairness or cancellation.
-- **Optimization rollout** - `stream_zstd_hash=0`, `stream_xz_hash=0`,
-  `cow_variants=0` and `decoded_base_cache=0` remain the frozen defaults.
-  Qualify integrated streaming Zstandard and compare non-seed COW against
-  file copy with identical compression settings. The prior education-pair
-  build passed correctness checks. XZ remains conditional. Decoded full-copy
-  caching, protected hardlinks and pre-shrink Base OS COW are deferred.
+- **Optimization rollout** - `stream_zstd_hash=1`, `stream_xz_hash=1` and
+  `cow_variants=1` are enabled for full-build qualification.
+  `decoded_base_cache=0` remains deferred. The prior education-pair build
+  passed correctness checks. Protected hardlinks and pre-shrink Base OS COW
+  remain deferred.
   Independent validator reads remain in place. See the
   [complexity review](optimization-complexity-review.md) and
   [rollout gates](build-optimization-assessment.md#rollout-decisions).

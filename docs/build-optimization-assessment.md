@@ -11,10 +11,10 @@ benchmark samples, their limits and simplification trade-offs.
 
 ## Outcome
 
-The frozen defaults are `stream_zstd_hash=0`, `stream_xz_hash=0`,
-`cow_variants=0` and `decoded_base_cache=0`. Keep the implementations and
-defaults while their decisions are open. Stage and prepare a fresh recipe
-snapshot for each policy change. Roll back by restoring the prior value for
+The current defaults are `stream_zstd_hash=1`, `stream_xz_hash=1`,
+`cow_variants=1` and `decoded_base_cache=0`. The first three are enabled
+for full-build qualification; decoded full-copy caching remains deferred.
+Stage and prepare a fresh recipe snapshot for each policy change. Roll back by restoring the prior value for
 new runs and retaining the helpers and policy for existing frozen runs.
 
 The fresh ARM64 education-pair build passed with opt-in non-seed COW.
