@@ -3,3 +3,5 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.md text eol=lf
+recipe/pib-* text eol=lf
+recipe/99-pib-* text eol=lf

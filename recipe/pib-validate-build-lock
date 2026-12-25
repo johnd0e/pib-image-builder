@@ -12,8 +12,10 @@ run_dir="$(dirname -- "$lock_file")"
 python3 - "$lock_file" "$run_dir" <<'PY'
 import hashlib
 import json
+import os
 import re
 import sys
+import time
 from pathlib import Path
 
 lock_path, run_dir = map(Path, sys.argv[1:])
@@ -53,9 +55,14 @@ def input_file(section, path_key, sha_key, size_key=None):
     if not re.fullmatch(r"[0-9a-f]{64}", str(expected or "")):
         raise SystemExit(f"{section}.{sha_key} is missing or malformed")
     digest = hashlib.sha256()
+    started = time.monotonic()
+    count = 0
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            count += len(chunk)
             digest.update(chunk)
+    if os.environ.get("PIB_IMAGE_VALIDATE_METRICS") == "1":
+        print(f"VALIDATE_READ section={section} bytes={count} seconds={time.monotonic()-started:.3f}", file=sys.stderr)
     if digest.hexdigest() != expected:
         raise SystemExit(f"{section}.{path_key} does not match the build lock")
     if size_key and path.stat().st_size != entry.get(size_key):

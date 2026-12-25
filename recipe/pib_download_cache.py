@@ -397,6 +397,128 @@ class Cache:
             print(f"CACHE_{'HIT' if hit else 'MISS'} sha256={key} transferred_bytes={transferred}")
             return hit
 
+    @staticmethod
+    def decoded_lock(identity):
+        return hashlib.sha256(("decoded-base-os:" + identity).encode()).hexdigest()
+
+    def decoded_directory(self, create=False):
+        return safe_directory(self.root / "decoded-base-os", create)
+
+    def clone_decoded(self, source, destination, identity, size):
+        import errno
+        import fcntl
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        temporary = None
+        try:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("unsafe decoded object")
+                if info.st_size != size:
+                    return None
+                out_fd, temporary = tempfile.mkstemp(dir=destination.parent)
+                with os.fdopen(out_fd, "w+b") as output:
+                    try:
+                        fcntl.ioctl(output.fileno(), 0x40049409, stream.fileno())
+                        lane = "reflink"
+                    except OSError as error:
+                        if error.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS):
+                            raise
+                        output.seek(0)
+                        output.truncate(0)
+                        lane = "copy"
+                    observed, count = hashlib.sha256(), 0
+                    reader = output if lane == "reflink" else stream
+                    if lane == "reflink":
+                        output.seek(0)
+                    for chunk in iter(lambda: reader.read(CHUNK), b""):
+                        count += len(chunk)
+                        if count > size:
+                            return None
+                        observed.update(chunk)
+                        if lane == "copy":
+                            output.write(chunk)
+                if count != size or observed.hexdigest() != identity:
+                    return None
+                os.link(temporary, destination)
+                return lane
+        finally:
+            if temporary is not None:
+                os.unlink(temporary)
+
+    def materialize_decoded(self, archive, identity, size, destination):
+        if not SHA.fullmatch(identity) or size <= 0:
+            raise ValueError("invalid decoded image identity")
+        directory = self.decoded_directory(True)
+        obj = directory / (identity + ".img")
+        meta = directory / (identity + ".json")
+        destination = Path(destination)
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("decoded destination already exists")
+        with self.lock(self.decoded_lock(identity)):
+            if obj.is_symlink() or (obj.exists() and not regular(obj)):
+                raise ValueError("unsafe decoded cache object")
+            if obj.exists():
+                lane = self.clone_decoded(obj, destination, identity, size)
+                if lane:
+                    atomic_json(meta, {"sha256": identity, "size": size, "last_used_at": time.time()})
+                    print(f"BASE_OS_DECODED_HIT materialization={lane}")
+                    return
+                obj.unlink()
+                meta.unlink(missing_ok=True)
+                print("BASE_OS_DECODED_INVALID")
+            fd, temporary = tempfile.mkstemp(prefix="." + identity + ".", suffix=".tmp", dir=directory)
+            process = None
+            try:
+                observed, count = hashlib.sha256(), 0
+                with os.fdopen(fd, "wb") as output:
+                    process = subprocess.Popen(["xz", "-T0", "-dc", "--", str(archive)], stdout=subprocess.PIPE)
+                    try:
+                        for chunk in iter(lambda: process.stdout.read(CHUNK), b""):
+                            count += len(chunk)
+                            if count > size:
+                                raise ValueError("decoded image exceeds expected size")
+                            observed.update(chunk)
+                            output.write(chunk)
+                        if process.wait() != 0:
+                            raise ValueError("XZ decoder failed")
+                    finally:
+                        process.stdout.close()
+                        if process.poll() is None:
+                            process.kill()
+                            process.wait()
+                    if count != size or observed.hexdigest() != identity:
+                        raise ValueError("decoded image size or SHA-256 mismatch")
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, obj)
+                temporary = None
+                atomic_json(meta, {"sha256": identity, "size": size, "last_used_at": time.time()})
+                lane = self.clone_decoded(obj, destination, identity, size)
+                if not lane:
+                    raise ValueError("published decoded object failed verification")
+                print(f"BASE_OS_DECODED_MISS materialization={lane}")
+            finally:
+                if temporary is not None:
+                    os.unlink(temporary)
+
+    def decoded_entries(self):
+        directory = self.decoded_directory()
+        if not directory.exists():
+            return
+        for obj in directory.glob("*.img"):
+            identity = obj.stem
+            if not SHA.fullmatch(identity) or not regular(obj):
+                continue
+            meta = directory / (identity + ".json")
+            try:
+                used = float(json.loads(meta.read_text())["last_used_at"]) if regular(meta) else obj.stat().st_mtime
+            except (ValueError, KeyError, TypeError):
+                continue
+            yield obj, used
+
     def entries(self):
         if not self.objects.exists():
             return
@@ -467,6 +589,7 @@ class Cache:
     def prune(self, older_than=None, max_size=None, target_free=None, clear=False, apply=False):
         entries = [(p, used, "object", p.stat().st_size) for p, used in self.entries()]
         entries += [(p, used, "tree", self.tree_bytes(p)) for p, used in self.tree_entries()]
+        entries += [(p, used, "decoded", p.stat().st_size) for p, used in self.decoded_entries()]
         entries.sort(key=lambda entry: (entry[1], entry[0].name))
         total = sum(size for _, _, _, size in entries)
         free = available_bytes(self.root)
@@ -479,12 +602,14 @@ class Cache:
             if not eligible:
                 continue
             try:
-                with self.lock(obj.name, nonblocking=True, existing=True):
-                    current = dict((p.name, u) for p, u in
-                                   (self.entries() if kind == "object" else self.tree_entries())).get(obj.name)
+                lock_name = self.decoded_lock(obj.stem) if kind == "decoded" else obj.name
+                with self.lock(lock_name, nonblocking=True, existing=True):
+                    collection = (self.entries() if kind == "object" else
+                                  self.decoded_entries() if kind == "decoded" else self.tree_entries())
+                    current = dict((p.name, u) for p, u in collection).get(obj.name)
                     if current is None or current != used:
                         continue
-                    if kind == "object":
+                    if kind in ("object", "decoded"):
                         st = obj.stat()
                         reclaim = st.st_blocks * 512 if st.st_nlink == 1 else 0
                     else:
@@ -494,6 +619,9 @@ class Cache:
                         if kind == "object":
                             obj.unlink()
                             (self.metadata / (obj.name + ".json")).unlink(missing_ok=True)
+                        elif kind == "decoded":
+                            obj.unlink()
+                            obj.with_suffix(".json").unlink(missing_ok=True)
                         else:
                             shutil.rmtree(obj)
                             (self.tree_metadata / (obj.name + ".json")).unlink(missing_ok=True)
@@ -512,6 +640,20 @@ class Cache:
             print(f"CACHE_FREE_BYTES actual={actual} observed_reclaimed={actual - initial_free}")
 
     def prune_partials(self, age, apply=False):
+        directory = self.decoded_directory()
+        if directory.exists():
+            for part in directory.glob(".*.tmp"):
+                match = re.fullmatch(r"\.([0-9a-f]{64})\.[A-Za-z0-9_]+\.tmp", part.name)
+                if not match or not regular(part):
+                    continue
+                try:
+                    with self.lock(self.decoded_lock(match.group(1)), nonblocking=True, existing=True):
+                        if regular(part) and time.time() - part.stat().st_mtime >= age:
+                            print(f"{'DELETE' if apply else 'WOULD_DELETE'}_DECODED_PARTIAL {part.name}")
+                            if apply:
+                                part.unlink()
+                except (FileNotFoundError, BlockingIOError):
+                    print(f"SKIP_BUSY_OR_UNTRACKED {part.name}")
         if not self.partial.exists():
             return
         for part in self.partial.iterdir():
@@ -584,6 +726,11 @@ def main():
     base.add_argument("destination", type=Path)
     base.add_argument("receipt", type=Path)
     base.add_argument("--archive-size", type=int)
+    decoded = sub.add_parser("materialize-decoded-base-os")
+    decoded.add_argument("archive", type=Path)
+    decoded.add_argument("identity")
+    decoded.add_argument("size", type=int)
+    decoded.add_argument("destination", type=Path)
     invalidate = sub.add_parser("invalidate-base-os")
     invalidate.add_argument("identity")
     invalidate.add_argument("receipt", type=Path)
@@ -637,6 +784,8 @@ def main():
         result = cache.fetch_image(args.url, args.identity, args.image_size, args.destination,
                                    args.archive_size, base_os=True)
         atomic_json(args.receipt, result)
+    elif args.action == "materialize-decoded-base-os":
+        cache.materialize_decoded(args.archive, args.identity, args.size, args.destination)
     elif args.action == "invalidate-base-os":
         receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
         print("BASE_OS_CACHE_INVALIDATED" if cache.invalidate_base_os(args.identity, receipt)
@@ -664,6 +813,8 @@ def main():
             print(f"{path.name} bytes={path.stat().st_size} last_used_at={used}")
         for path, used in sorted(cache.tree_entries()):
             print(f"tree {path.name} bytes={cache.tree_bytes(path)} last_used_at={used}")
+        for path, used in sorted(cache.decoded_entries()):
+            print(f"decoded {path.name} bytes={path.stat().st_size} last_used_at={used}")
     elif args.action == "clear":
         cache.prune(clear=True, apply=args.apply)
     else:

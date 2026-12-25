@@ -986,3 +986,37 @@ the candidate and the Raspberry Pi Imager catalog private during testing.
   guarded recovery for retained attempts once their worker has stopped.
   KVM is evidence for the covered boot path. Release acceptance still
   needs the required physical first-boot checks on authorized hardware.
+
+## Decoded cache prototype and validation instrumentation
+
+The opt-in `decoded_base_cache=1` path stores a verified raw image under
+`decoded-base-os/<official-sha256>.img`. It keeps the existing archive
+acquisition and provenance checks. On a hit it creates a separate inode
+with Linux FICLONE when supported, otherwise copies while hashing. It
+verifies the resulting bytes before publishing the run input. The cache
+object is never exposed as a writable hard link. A miss decodes with a
+bounded byte count, verifies the official digest and size, synchronizes
+and atomically publishes the object. Per-identity locks serialize
+materialization and eviction. Inspect, prune, clear and aged temporary-file
+cleanup include the new namespace.
+
+The existing archive acquisition may already decode an archive on a cold
+miss when the catalog omits its compressed digest. This prototype retains
+that check. Combining that decode with publication of the raw object remains
+a separate optimization. A warm hit still materializes and verifies the
+entire raw image. Reflink reduces writes where supported and still requires
+a verification read. Each retained version consumes roughly 5.42 GiB for
+the observed base, in addition to archives and run inputs.
+
+Set `PIB_IMAGE_VALIDATE_METRICS=1` to report per-input logical bytes and
+elapsed validation time. This instrumentation preserves every existing
+verification boundary. Removing a validation pass requires measured
+benefit and protected evidence bound to the exact bytes; mutable receipts
+cannot authorize a privileged skip. Physical I/O and peak storage need
+separate host measurements.
+
+The decoded cache remains disabled by default. Local tests cover cold and
+warm materialization, corruption, independent writes, eviction under lock
+and invalid inputs. ARM64 filesystem, performance and failure-injection
+acceptance remain open. Roll back by setting `decoded_base_cache=0` for
+new preparations. Existing prepared runs remain self-contained.

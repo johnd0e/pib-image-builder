@@ -163,10 +163,17 @@ cache_root="${PIB_IMAGE_CACHE_ROOT:-$staging_root/cache/downloads}"
 cache_tool="$staging_root/recipe/pib_download_cache.py"
 cache_receipt="$(mktemp "$run_dir/inputs/.base-os-receipt.XXXXXX")"
 source "$staging_root/recipe/pib-stream-hash-policy"
+decoded_base_cache=${decoded_base_cache:-0}
+[[ "$decoded_base_cache" =~ ^[01]$ ]] || die "invalid decoded cache policy"
 [[ "$stream_zstd_hash" =~ ^[01]$ && "$stream_xz_hash" =~ ^[01]$ ]] || die 'invalid stream hash policy'
 
 extract_base_image() {
   local output="$stream_attempt/image"
+  if (( decoded_base_cache )); then
+    python3 "$cache_tool" --root "$cache_root" materialize-decoded-base-os \
+      "$compressed" "$expected_image_sha" "$expected_image_bytes" "$image" || return $?
+    return 0
+  fi
   if (( stream_xz_hash )); then
     xz -T0 -dc "$compressed" |
       python3 "$staging_root/recipe/pib_hash_image_stream.py" --expected-size "$expected_image_bytes" \

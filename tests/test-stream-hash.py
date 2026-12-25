@@ -175,11 +175,11 @@ class AcquisitionTests(unittest.TestCase):
             item["image_download_sha256"] = sha(self.archive.read_bytes())
         self.catalog.write_text(json.dumps({"os_list": [item]}))
 
-    def run_acquire(self, name, streaming=True):
+    def run_acquire(self, name, streaming=True, decoded=False):
         policy = self.recipe / "pib-stream-hash-policy"
         # This file is root-owned in the fixture, so replace it through the writable root.
         policy.unlink()
-        policy.write_text(f"stream_zstd_hash=0\nstream_xz_hash={int(streaming)}\n")
+        policy.write_text(f"stream_zstd_hash=0\nstream_xz_hash={int(streaming)}\ndecoded_base_cache={int(decoded)}\n")
         run = self.runs / name
         run.mkdir()
         (run / "inputs").mkdir()
@@ -220,6 +220,17 @@ class AcquisitionTests(unittest.TestCase):
                     self.assertEqual(lock["base_os"]["image_sha256"], sha(image))
                     self.assertEqual(lock["base_os"]["image_size_bytes"], len(image))
                     self.assertFalse(list((run / "inputs").glob(".base-os-stream.*")))
+
+    def test_decoded_cache_acquisition(self):
+        for official in (True, False):
+            with self.subTest(official=official):
+                self.catalog_for(official)
+                for index in range(2):
+                    process, run = self.run_acquire(f"decoded-{official}-{index}", decoded=True)
+                    self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                    self.assertEqual((run / "inputs/base-os.img").read_bytes(), self.raw)
+                    self.assertIn("BASE_OS_DECODED_" + ("MISS" if index == 0 and official else "HIT"),
+                                  process.stdout)
 
     def test_invalid_images_do_not_advance(self):
         original = self.archive.read_bytes()

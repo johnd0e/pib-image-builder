@@ -389,6 +389,70 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"previous")
         self.assertFalse(self.cache.get(self.key, target))
         self.assertEqual(target.read_bytes(), b"previous")
+    @unittest.skipUnless(__import__("shutil").which("xz"), "requires xz")
+    def test_decoded_cache_lifecycle(self):
+        import lzma
+        from unittest.mock import patch
+        archive = self.root / "base.xz"
+        archive.write_bytes(lzma.compress(self.data))
+        target = self.root / "first.img"
+        self.cache.materialize_decoded(archive, self.key, len(self.data), target)
+        self.assertEqual(target.read_bytes(), self.data)
+        target.write_bytes(b"modified")
+        cached = self.cache.decoded_directory() / (self.key + ".img")
+        self.assertEqual(cached.read_bytes(), self.data)
+        with patch.object(cache_module.subprocess, "Popen", side_effect=AssertionError("unexpected decode")):
+            self.cache.materialize_decoded(archive, self.key, len(self.data), self.root / "second.img")
+        self.assertEqual((self.root / "second.img").read_bytes(), self.data)
+        cached.write_bytes(b"x" * len(self.data))
+        self.cache.materialize_decoded(archive, self.key, len(self.data), self.root / "repaired.img")
+        self.assertEqual(cached.read_bytes(), self.data)
+        with self.cache.lock(self.cache.decoded_lock(self.key)):
+            self.cache.prune(clear=True, apply=True)
+            self.assertTrue(cached.exists())
+        self.cache.prune(clear=True, apply=True)
+        self.assertFalse(cached.exists())
+        self.assertEqual((self.root / "second.img").read_bytes(), self.data)
+
+    def test_decoded_clone_and_copy_fallback(self):
+        import errno
+        from unittest.mock import patch
+        source = self.root / "source.img"
+        source.write_bytes(self.data)
+        def clone(out_fd, operation, in_fd):
+            while True:
+                data = os.read(in_fd, 1024)
+                if not data:
+                    return 0
+                os.write(out_fd, data)
+        with patch("fcntl.ioctl", side_effect=clone):
+            self.assertEqual(self.cache.clone_decoded(source, self.root / "clone", self.key, len(self.data)), "reflink")
+        with patch("fcntl.ioctl", side_effect=OSError(errno.EOPNOTSUPP, "unsupported")):
+            self.assertEqual(self.cache.clone_decoded(source, self.root / "copy", self.key, len(self.data)), "copy")
+        for name in ("clone", "copy"):
+            path = self.root / name
+            self.assertEqual(path.read_bytes(), self.data)
+            self.assertNotEqual(path.stat().st_ino, source.stat().st_ino)
+            path.write_bytes(b"changed")
+            self.assertEqual(source.read_bytes(), self.data)
+
+    @unittest.skipUnless(__import__("shutil").which("xz"), "requires xz")
+    def test_decoded_cache_rejects_bad_input(self):
+        import lzma
+        archive = self.root / "base.xz"
+        archive.write_bytes(lzma.compress(self.data))
+        target = self.root / "bad.img"
+        for key, size in (("0" * 64, len(self.data)), (self.key, len(self.data) - 1),
+                          (self.key, len(self.data) + 1)):
+            with self.assertRaises(ValueError):
+                self.cache.materialize_decoded(archive, key, size, target)
+            self.assertFalse(target.exists())
+        archive.write_bytes(b"truncated")
+        with self.assertRaises(ValueError):
+            self.cache.materialize_decoded(archive, self.key, len(self.data), target)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.cache.decoded_directory().glob("*.img")))
+
     def test_concurrent_fetch_and_corruption(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             hits = list(pool.map(self.fetch, ["a", "b", "c", "d"]))

@@ -111,4 +111,13 @@ filesystem did not support reflinks in the recorded probe.
 A decoded Base OS cache is a candidate for guarded evaluation because
 the base changes infrequently. It would require verified immutable objects,
 bounded retention and independent run inputs. See the optimization plan
-for the proposed design and cost limits. It is not implemented yet.
+for the proposed design and cost limits. An opt-in prototype is implemented and remains disabled by default.
+
+The decoded-cache prototype tries FICLONE and falls back to a verified
+copy. Both paths verify the resulting raw identity before promotion. It
+adds a cache namespace covered by inspection and pruning. The existing
+compressed archive path remains in use. Set `decoded_base_cache=0` for
+new preparations to return to the XZ path. Optional validator timing is
+available through `PIB_IMAGE_VALIDATE_METRICS=1`. No validation boundary
+has been removed. See the [plan](build-optimization-plan.md) for limitations
+and remaining ARM64 acceptance.

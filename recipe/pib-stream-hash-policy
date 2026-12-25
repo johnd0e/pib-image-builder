@@ -2,3 +2,5 @@
 stream_zstd_hash=0
 stream_xz_hash=0
 cow_variants=0
+# Opt in for new preparations after decoded-cache acceptance.
+decoded_base_cache=0
