@@ -334,6 +334,7 @@ HOST_PATH_BINDINGS = {'Invoke-PibBuilderHostSetup.ps1': ['root_device', 'root_pa
  'pib-build-client': ['stage_root', 'data_root', 'root_device'],
  'pib-build-worker': ['pishrink', 'stage_root', 'data_root', 'root_device', 'root_partuuid'],
  'pib-check-builder': ['pishrink', 'stage_root', 'data_root', 'root_device'],
+ 'pib-cow-variant.py': ['data_root'],
  'pib-finalize-inputs': ['stage_root'],
  'pib-flash-interlock': ['stage_root', 'data_root', 'root_device'],
  'pib-flash-worker': ['stage_root', 'data_root', 'root_device'],

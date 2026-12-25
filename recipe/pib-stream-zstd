@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Run only with an attempt-owned output directory on the candidate filesystem.
+set -Eeuo pipefail
+[[ $# -eq 3 ]] || { echo 'Usage: pib-stream-zstd RAW EXPECTED_BYTES ATTEMPT_DIR' >&2; exit 2; }
+raw=$1
+expected=$2
+attempt=$3
+recipe_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+[[ "$expected" =~ ^[1-9][0-9]*$ && ( -f "$raw" || -b "$raw" ) && -d "$attempt" ]] || exit 2
+[[ ! -e "$attempt/image.zst" && ! -e "$attempt/raw.json" && ! -e "$attempt/zstd.json" ]] || exit 2
+# The caller checks the pipeline status and validates both provisional results.
+python3 "$recipe_dir/pib_hash_image_stream.py" --expected-size "$expected" --result "$attempt/raw.json" <"$raw" |
+  /usr/bin/zstd -T0 -3 --stream-size="$expected" -c |
+  python3 "$recipe_dir/pib_hash_image_stream.py" --result "$attempt/zstd.json" >"$attempt/image.zst"

@@ -371,6 +371,24 @@ class CacheTests(unittest.TestCase):
         return self.cache.fetch(self.url, self.key, self.root / name,
                                 len(self.data), allow_http=True)
 
+    def test_verified_copy_preserves_destination_on_failure(self):
+        from unittest.mock import patch
+        source = self.root / "source"
+        source.write_bytes(self.data)
+        self.cache.put(self.key, source)
+        target = self.root / "target"
+        target.write_bytes(b"previous")
+        # A cache hit must not perform a separate digest pass.
+        with patch.object(cache_module, "digest", side_effect=AssertionError("extra read")):
+            self.assertTrue(self.cache.get(self.key, target, len(self.data)))
+            self.assertTrue(self.fetch("fetched"))
+        self.assertEqual(target.read_bytes(), self.data)
+        target.write_bytes(b"previous")
+        (self.cache.objects / self.key).write_bytes(b"corrupt")
+        self.assertFalse(self.cache.get(self.key, target, len(self.data)))
+        self.assertEqual(target.read_bytes(), b"previous")
+        self.assertFalse(self.cache.get(self.key, target))
+        self.assertEqual(target.read_bytes(), b"previous")
     def test_concurrent_fetch_and_corruption(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             hits = list(pool.map(self.fetch, ["a", "b", "c", "d"]))
@@ -689,6 +707,13 @@ class CacheTests(unittest.TestCase):
         self.assertTrue(partial.exists())
         self.cache.prune_partials(1, apply=True)
         self.assertFalse(partial.exists())
+
+
+def load_tests(loader, tests, pattern):
+    """Include the focused stream and acquisition fixtures in the canonical suite."""
+    stream_tests = load("stream_tests", ROOT / "tests/test-stream-hash.py")
+    tests.addTests(loader.loadTestsFromModule(stream_tests))
+    return tests
 
 
 if __name__ == "__main__":

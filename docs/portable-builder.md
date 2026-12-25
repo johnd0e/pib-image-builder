@@ -185,3 +185,5 @@ current settings, use the [shared cache commands](#shared-cache).
 Use [disposable host acceptance](portable-builder-acceptance.md) to verify
 clean provisioning and cold/warm builds. Physical boot acceptance requires
 separate authorization.
+
+See [build optimizations](build-optimizations.md) for active safeguards and pending rollout gates.

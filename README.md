@@ -26,6 +26,7 @@ This is temporary. See the [publication backlog](docs/backlog.md#parameterize-im
 
 ## Documentation
 
+- [Build optimizations](docs/build-optimizations.md)
 - [Builds, releases and Imager publication](docs/release-workflow.md)
 - [Host checks and maintenance](docs/host-setup.md) and [runner operations](docs/runner-operations.md)
 - [Portable host and shared cache](docs/portable-builder.md) and [validation](docs/portable-builder-validation.md)

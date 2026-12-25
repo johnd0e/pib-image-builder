@@ -66,11 +66,11 @@ Remove dependencies on a predefined host account and reuse verified downloads ac
 
 ### Host settings contract
 
-Proposed bootstrap interface: `bootstrap-pib-e2-host.sh --expected-root-partuuid ID [--user NAME] [--stage-root PATH] [--cache-root PATH] [--authorized-keys FILE]`. Resolve the account with `getent passwd` and `id`; prefer an explicit user, then the validated sudo caller. Fail with an actionable message for direct root invocation without a selected account. Derive defaults from the resolved home, keeping the existing stage location for an existing pib installation.
+Proposed bootstrap interface: `bootstrap-pib-image-builder.sh --expected-root-partuuid ID [--user NAME] [--stage-root PATH] [--cache-root PATH] [--authorized-keys FILE]`. Resolve the account with `getent passwd` and `id`; prefer an explicit user, then the validated sudo caller. Fail with an actionable message for direct root invocation without a selected account. Derive defaults from the resolved home, keeping the existing stage location for an existing pib installation.
 
 Store a versioned, root-owned settings document under /etc/pib-image-builder. Use a strict parser with an allowlist of keys and absolute paths; never source it as shell code. Validate parent ownership and permissions before privileged use. Treat the build account as trusted to submit builds, but never execute its writable files as root. Audit existing wrapper execution of staged recipes before allowing configurable paths; move privileged executable code into root-owned installation paths or drop privileges before executing user-owned code.
 
-Update scripts/bootstrap-pib-e2-host.sh, recipe/pib-e2-bootstrap-runner, scripts/update-pib-e2-host-helpers.sh, recipe/pib-e2-ci-runner-privileged, the sudoers template, tmpfiles rules and the HTTP service together. Render and validate units and sudoers with systemd-analyze verify and visudo -c before installing. Preserve the existing wrapper allowlist and shared lock ownership semantics.
+Update scripts/bootstrap-pib-image-builder.sh, recipe/pib-bootstrap-builder, scripts/update-pib-image-builder-helpers.sh, recipe/pib-build-control, the sudoers template, tmpfiles rules and the HTTP service together. Render and validate units and sudoers with systemd-analyze verify and visudo -c before installing. Preserve the existing wrapper allowlist and shared lock ownership semantics.
 
 ### Runtime and workflow
 
@@ -84,7 +84,7 @@ Introduce a single cache helper with fetch, inspect and prune operations. Propos
 
 Use objects/sha256 for immutable content, metadata for provenance and last use, and separate locks and partial files. Use per-key exclusive locks for download and publication; readers hold a compatible lock until the object has been linked or copied. Pruning must acquire the same lock without waiting and recheck eligibility after acquisition. Never unlink lock files while they may be in use. Publish by atomic rename on the same filesystem. Reject unsafe file types. Apply the consumer-specific integrity decisions below, including Docker output checks and no additional model cache-hit verification.
 
-Integrate recipe/pib-e2-acquire-base-os first. If upstream omits a compressed digest, validate extracted identity against official metadata and record the observed compressed digest with its provenance and retain it on cache hits without rehashing the compressed file. Adapt recipe/pib-e2-fetch-ghcr-image.py and acquire-containers to retain verified blobs across successful imports. Reuse the existing Whisper content-addressed entries through a guarded migration. Audit upstream model installers before redirecting their caches; unsupported installers remain isolated until their integrity contract is understood.
+Integrate recipe/pib-acquire-base-os first. If upstream omits a compressed digest, validate extracted identity against official metadata and record the observed compressed digest with its provenance and retain it on cache hits without rehashing the compressed file. Adapt recipe/pib-fetch-ghcr-image.py and acquire-containers to retain verified blobs across successful imports. Reuse the existing Whisper content-addressed entries through a guarded migration. Audit upstream model installers before redirecting their caches; unsupported installers remain isolated until their integrity contract is understood.
 
 Prune by explicit last-use metadata rather than filesystem atime. Select eligible oldest entries until the requested limit is met. Distinguish logical bytes from blocks actually reclaimed, especially for hard-linked run inputs. Skip unknown files and active partial transfers. Restrict deletion to validated cache descendants, without following symlinks. Report unmet space targets without deleting runs.
 
@@ -249,3 +249,207 @@ checks. Implement and test bounded temporary output and cleanup in the
 actual acquisition path before rollout. This fixture establishes behavior,
 not production performance; the separate full-size timing above measures
 the cost of the redundant read. The working recipe is unchanged.
+
+## Implementation sequence for the accepted optimizations
+
+Implement in the order below. Use isolated cache roots, run directories and
+network fixtures for automated checks, and a disposable ARM64 Docker daemon
+for the import check. Each step should pass its focused checks before the
+next step ships. Full cold and warm image builds are outside this rollout.
+
+### 1. Base OS archive and manifest
+
+- Add a Base OS-specific entry point in `recipe/pib_download_cache.py` and
+  wire it into `recipe/pib-acquire-base-os`. For catalog entries without an
+  official compressed digest, look up the alias by official raw SHA-256.
+  Under the existing alias and object locks, validate the alias and original
+  archive provenance, reject unsafe paths, check the selected compressed
+  size if supplied, and materialize the candidate privately. Missing or
+  incomplete metadata, a pruned object, or a size mismatch is a miss. Keep
+  generic cache verification and the path for an official compressed digest
+  in place.
+- Return structured acquisition metadata to the recipe. On a hit, use the
+  stored compressed SHA-256 and source from the original verified archive.
+  Remove both the alias lookup's compressed hash pass and the recipe's
+  separate compressed hash pass on this path. On a miss, calculate and store
+  the observed compressed digest and source for the newly verified archive.
+  Keep current catalog selection separate from archive origin in
+  `base-os.json`. Add an explicit compressed digest status to distinguish
+  a historical digest on a hit from a digest computed during this
+  preparation. Preserve the existing `download_sha256_verified` field
+  and allow prepared runs and forks to read older manifests without the
+  new status. The SD capture pipeline records an analogous status for
+  [previously recorded source hashes](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/wsl/build-pib-image.sh#L705-L745).
+- Decode through a bounded stream into a same-directory temporary raw file.
+  Count and hash raw bytes as they are written. Reject a chunk before
+  writing it if it would exceed the official raw size. Read to the end of
+  the stream and require decoder success, exact raw size and the official
+  raw SHA-256 before atomically promoting the validated file. The SD
+  pipeline provides a [streaming hash pattern](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/wsl/hash-image-stream.py#L6-L18).
+  Its length check runs at EOF, so the builder needs its own pre-write
+  bound for XZ. Use the same validation on hit
+  and miss, and publish a new cache alias only after validation. Adjust the
+  entry point's upfront cleanup and failure traps so a failed attempt keeps
+  any previously published destination and clears only its own temporary
+  output. Write the new manifest and lock checksum after successful
+  validation. Handle unknown compressed size as absent.
+- On failed validation of a cached candidate, invalidate the matching alias
+  and suspect object under the same locks after confirming they still point
+  to the failed entries. Retry once with a fresh download of the current
+  selection. Reuse download partials only when tied to the same archive
+  source and expected metadata. A malformed complete download, a second
+  validation failure, or a filesystem error stops preparation. Keep only
+  valid resumable partials and report the stage and reason.
+- Extend `tests/test-portable-builder.py` and exercise the recipe entry point
+  with a synthetic catalog and archives. Cover the cold miss and warm hit,
+  prove zero transfer and zero full compressed hash passes on that hit, and
+  verify historical provenance when the catalog URL changes. Cover changed
+  compressed size, a catalog entry with an official compressed digest,
+  missing or malformed alias metadata, unsafe files, same-size corruption,
+  a valid wrong archive, truncation, over- and undersized raw output,
+  interruption and atomic promotion. Independently hash and measure the
+  promoted raw file in the fixture and compare against fixed fixture
+  expectations and the emitted manifest. Use an independent oracle like
+  the [SD pipeline fixture](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/wsl/tests/test-image-pipeline.sh#L46-L73).
+  Verify that oversized decoded data never grows the temporary file beyond
+  the declared limit, even before cleanup. Assert the destination, temporary
+  files, manifest and lock state on failures.
+
+### 2. Docker load and OCI cache
+
+- First change `recipe/pib-fetch-ghcr-image.py` to validate Docker load
+  status and output while keeping current blob verification. Drain both
+  output streams during the streamed tar write, or capture merged output
+  in a temporary log, so a verbose import cannot block writing the tar.
+  Keep diagnostics on stderr and the registry digest as the only success
+  value on stdout. Reject nonzero exit, a broken stream and the observed
+  unpack or content-digest errors even when the status is zero and Docker
+  prints a loaded tag. Match the known diagnostic forms with fixture
+  coverage for normal output.
+- Treat a load as unapproved until that gate passes. Use an attempt-owned
+  staging tag and promote it to the selected tag only after success, with
+  cleanup of attempt-owned refs and run-local OCI links on failure. Preserve
+  any prior selected tag. Keep the caller's platform and export checks and
+  block digest recording, archive publication and build-lock advancement
+  after a rejected load. Preserve the existing failure propagation through
+  `recipe/pib-acquire-containers`.
+- After those checks pass, remove the full SHA-256 read on OCI cache hits
+  in `fetch_blob`. Retain descriptor, safe-file and exact size checks,
+  per-object locking, and full digest validation before promoting new or
+  completed partial downloads. On a rejected import, discard identified
+  suspect cache hits under the matching object locks after confirming their
+  identity. If the diagnostic identifies no blob, quarantine the unchanged
+  cache hits used by that attempt so the next attempt downloads them again.
+  Keep the original error and let the next preparation retry with live tag
+  resolution. Avoid pruning the daemon or replacing entries produced by
+  concurrent workers.
+- Extend `tests/test-ghcr-recovery.py` with mocked exit and output cases,
+  including zero with each observed error, nonzero, a broken pipe and a
+  successful import. Check diagnostics, cleanup and absence of a success
+  digest on failure. Cover a warm reuse without rehashing, size mismatch
+  and a cold or resumed digest mismatch. Extend
+  `tests/test-ghcr-docker-load.py` with the valid, bit-flip and same-size
+  wrong-layer archives. Assert that failed imports cannot be exported or
+  published by the preparation path and that a pre-existing target tag
+  survives. Remove only uniquely owned test images.
+
+### 3. Source resolution and model policy
+
+- Keep catalog and tagged GHCR lookups live for each new preparation,
+  including a warm cache. Use the resolved raw digest or OCI descriptors to
+  look up reusable bytes. Fail new preparation when required source
+  resolution fails. Prepared runs and forks continue using their frozen
+  inputs. Keep live small installer and signing-key downloads, and continue
+  using pinned model assets with their existing acquisition and installer
+  checks. Leave model cache-hit checks and source expiry policy as they are.
+- In the existing portable builder and GHCR fixtures, change a catalog
+  selection and move a tag between preparations against the same cache.
+  Verify fresh source requests, reuse of unchanged immutable bytes and
+  fetching of changed digests. Simulate an unavailable source with a
+  populated cache and verify the preparation fails. Exercise the frozen
+  prepared-run or fork path with network access disabled. Verify existing
+  model and variant checks without adding a model hash pass.
+
+### 4. Validation, documentation and release
+
+- Run the focused commands in `docs/portable-builder-validation.md` for the
+  changed portable builder and GHCR tests, including the Docker-backed
+  check on a disposable daemon, then run the applicable canonical suites.
+  Record revision, exact commands and results. Check changed Bash files for
+  syntax and LF endings, compile changed Python files and run
+  `git diff --check`. Record the proven number of eliminated reads and
+  reference the measured Base OS timings above. Use isolated stage-level
+  checks for the rollout gate.
+- Add `docs/build-optimizations.md` and link it from the root README and
+  portable builder guide. Document the shipped behavior, rationale,
+  eligibility and retained checks for each optimization. Explain historical
+  Base OS provenance, live resolution and source failure, Docker diagnostic
+  limitations and partial-import handling, cache invalidation and recovery,
+  and model cache policy. Label timing measurements and estimates and link
+  to this plan and validation results.
+- Release in the same order, with the Docker success gate deployed before
+  removal of OCI hit hashes. Keep manifest readers compatible with frozen
+  runs. If a stage fails its gate, hold the next stage and revert that
+  stage's recipe change if needed. Keep the Docker success gate when
+  restoring OCI hash verification. Leave existing build locks and prepared
+  inputs available for their original runs.
+
+### Docker output gate implementation, 2026-12-24
+
+The GHCR helper now loads into a unique staging tag, checks the exit status
+and known unpack/content-digest diagnostics, and tags the selected reference
+only after acceptance. The attempt tag is removed on success and failure.
+The mocked recovery suite covers a zero-exit error with a loaded message.
+The Docker-backed fixture now includes corrupt layers and checks that the
+previous selected tag survives.
+
+The local recovery suite passed seven tests in WSL. The Docker-backed
+fixture could not run without a usable daemon. Keep OCI cache-hit SHA-256
+verification until that gate passes on the deployment daemon. Model policy
+remains unchanged. The [optimization guide](build-optimizations.md) describes
+the current boundaries.
+### Docker-backed validation on the ARM64 builder, 2026-12-24
+
+The updated `python3 tests/test-ghcr-docker-load.py` passed on the pinned
+builder (aarch64, Docker driver overlayfs). The valid control loaded and
+exported successfully. Both a bit-flipped layer and a different valid gzip
+layer of the same size produced unpack/content-digest diagnostics and were
+rejected before promotion. The existing selected tag retained its image ID.
+The test removed its unique tags and the isolated staging directory.
+
+An initial fixture reused the control layer and Docker satisfied it from its
+content store. The corrected test uses unique expected layers for each case.
+The shared OCI cache-hit hash removal and its invalidation/recovery tests
+remain separate work. No production recipe or publication was deployed.
+### Shared OCI cache-hit implementation, 2026-12-24
+
+Shared OCI hits now use regular-file identity, size and recorded digest
+metadata without a full SHA-256 read. New downloads and completed partials
+still require a digest check. Rejected imports invalidate matching unchanged
+hits under the object lock, or all unchanged hits from the attempt when the
+diagnostic identifies no matching digest. A later preparation downloads the
+invalidated objects. Concurrently changed objects are preserved.
+
+The WSL GHCR recovery suite passed ten tests, including no-rehash hits,
+same-size corruption, selective invalidation and concurrent replacement.
+The ARM64 builder Docker fixture passed with overlayfs. It rejected a
+corrupted shared hit, preserved the selected tag, and successfully imported
+the verified redownload. Only isolated cache objects and unique test tags
+were used. The production recipe was not deployed.
+### Base OS provenance and recovery implementation, 2026-12-24
+
+The Base OS path without an official compressed digest now reuses a matching
+archive and its recorded source and digest. The manifest distinguishes
+historical and newly observed digests. The official raw size and SHA-256
+remain mandatory. A failed extraction triggers a bounded independent archive
+check only for a historical hit. A confirmed invalid archive is invalidated
+under the image and object locks if its identity is unchanged, and the
+current selection is downloaded once. Filesystem failures stop the attempt.
+Partial downloads are keyed by source and expected metadata.
+
+The WSL portable suite passed 40 tests and the GHCR recovery suite passed
+10. The Base OS fixtures covered changed catalog URLs, same-size corruption,
+successful recovery, a failed redownload, source-bound partials, absent
+archive size and destination collisions. Bash syntax, Python compilation,
+recipe source completeness and git diff checks passed. No live catalog or
+production cache was modified during these tests.

@@ -23,6 +23,10 @@ die() {
 lock_file="$(realpath -e -- "$1")" || die 'Build lock is missing.'
 lock_run_dir="$(dirname -- "$lock_file")"
 locked_recipe_dir="${PIB_IMAGE_TRUSTED_RECIPE_DIR:?root-owned recipe snapshot required}"
+source "$locked_recipe_dir/pib-stream-hash-policy"
+[[ "$stream_zstd_hash" =~ ^[01]$ && "$stream_xz_hash" =~ ^[01]$ && "$cow_variants" =~ ^[01]$ ]] || die 'Invalid frozen stream hash policy.'
+stream_attempt=''
+
 shift
 case "$#" in
   0) selection=(--all) ;;
@@ -41,7 +45,7 @@ bash -n "$pishrink"
 for tool in /usr/sbin/losetup /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/parted /usr/bin/zstd; do
   [[ -x "$tool" ]] || die "Required image tool is missing: $tool"
 done
-for helper in pib-validate-build-lock pib-select-variants pib-render-pifile pib-set-image-variant \
+for helper in pib-cow-variant.py pib_hash_image_stream.py pib-stream-zstd pib-stream-hash-policy pib-validate-build-lock pib-select-variants pib-render-pifile pib-set-image-variant \
   pib-image.Pifile pib-image-preflight pib-apt-diagnostics pib-os-packages pib-configure-base \
   pib-read-variant pib-build-apps pib-install-parity-services pib-audio-defaults pib-audio-defaults.service pib-finalize pib-first-boot \
   pib-first-boot.service pib-firstboot-display pib-open-hardware-ids pib-enable-wifi-radio-first-boot pib-wifi-radio-first-boot.service \
@@ -116,7 +120,7 @@ pib_image_wait_lock 9 exclusive image-build "$admission_deadline" || exit $?
 mkdir -p "$logs_root"
 [[ -z "$cleanup_run_ids_csv" ]] || die 'failed-raw cleanup must run in workflow preflight before immutable input preparation; fork a clean prepared run'
 mkdir -p "$root/input" "$run_root/recipe" "$work_root" "$candidate_root" "$logs_root"
-for helper in pib-validate-build-lock pib-select-variants pib-render-pifile pib-set-image-variant \
+for helper in pib-cow-variant.py pib_hash_image_stream.py pib-stream-zstd pib-stream-hash-policy pib-validate-build-lock pib-select-variants pib-render-pifile pib-set-image-variant \
   pib-image.Pifile pib-image-preflight pib-apt-diagnostics pib-os-packages pib-configure-base \
   pib-read-variant pib-build-apps pib-install-parity-services pib-audio-defaults pib-audio-defaults.service pib-finalize pib-first-boot \
   pib-first-boot.service pib-firstboot-display pib-open-hardware-ids pib-enable-wifi-radio-first-boot pib-wifi-radio-first-boot.service \
@@ -144,10 +148,13 @@ report_resources() {
   printf 'PIB_IMAGE_RESOURCE_USAGE memory_peak_bytes=%s cpu_usage_usec=%s docker_memory_current_bytes=%s disk_free_bytes=%s\n' "${peak:-unavailable}" "${cpu:-unavailable}" "${docker:-unavailable}" "${free:-unavailable}"
 }
 cleanup_sensitive() {
+  if [[ -n "$stream_attempt" ]]; then rm -rf -- "$stream_attempt"; fi
   rm -f -- "$root/input/pib-password-hash" "$key_tmp"
   report_resources || true
 }
 trap cleanup_sensitive EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 python3 "$locked_recipe_dir/pib-public-keys.py" /home/pib/.ssh/authorized_keys >"$key_tmp"
 install -m 0644 "$key_tmp" "$root/input/authorized_keys"
 install -m 0600 "$stage/pib-password-hash" "$root/input/pib-password-hash"
@@ -356,29 +363,82 @@ build_one() {
   image_sum="$image.sha256"
   manifest_sum="$manifest.sha256"
   compressed_tmp="$image.tmp.$$"
+  local cow_used=0 cow_rc=0
+  stream_attempt=''
   if [[ "$variant" != "$seed_variant" ]]; then
     raw="$work_root/${safe_version}-${variant}.raw.img"
     [[ ! -e "$raw" && ! -e "$compressed_tmp" ]] || { echo "Partial output exists for $variant; preserving it." >&2; return 41; }
     current_stage='capacity_check_variant'
     check_capacity "$variant_headroom" || { echo 'Less than 30 GiB is free for one copied image and compression output.' >&2; return 42; }
-    run_stage clone_common_image /bin/cp --reflink=auto --sparse=always -- "$seed_raw" "$raw" || return $?
-    run_stage set_variant /bin/bash "$locked_recipe_dir/pib-set-image-variant" "$raw" "$variant" || return $?
+    if (( cow_variants )); then
+      stream_attempt="$(mktemp -d "$candidate_root/.stream-${variant}.XXXXXX")" || return $?
+      if run_stage cow_variant unshare --mount --propagation private -- python3 "$locked_recipe_dir/pib-cow-variant.py" \
+        build "$seed_raw" "$variant" "$work_root" "$stream_attempt" "$locked_recipe_dir" "$root/input/authorized_keys"; then
+        cow_used=1
+      else
+        cow_rc=$?
+        # Exit 75 is reserved for setup failure before any edit. Never fall back after edits.
+        [[ "$cow_rc" -eq 75 && ! -e "$stream_attempt/image.zst" && ! -e "$stream_attempt/raw.json" \
+          && ! -e "$stream_attempt/zstd.json" ]] || return "$cow_rc"
+        rm -rf -- "$stream_attempt" || return $?
+        stream_attempt=''
+        echo 'COW_SETUP_FALLBACK=file-copy' | tee -a "$current_log" "$matrix_log"
+      fi
+    fi
+    if (( ! cow_used )); then
+      run_stage clone_common_image /bin/cp --reflink=auto --sparse=always -- "$seed_raw" "$raw" || return $?
+      run_stage set_variant /bin/bash "$locked_recipe_dir/pib-set-image-variant" "$raw" "$variant" || return $?
+    fi
   fi
-  run_stage image_preflight /bin/bash "$locked_recipe_dir/pib-image-preflight" "$raw" "$variant" "$root/input/authorized_keys" || return $?
-  run_stage zstd_compress /usr/bin/zstd -T0 -3 -o "$compressed_tmp" "$raw" || return $?
-  [[ -s "$compressed_tmp" ]] || { echo 'Compression completed without creating an artifact.' >&2; return 47; }
-  mv -- "$compressed_tmp" "$image" || return $?
+  if (( ! cow_used )); then
+    run_stage image_preflight /bin/bash "$locked_recipe_dir/pib-image-preflight" "$raw" "$variant" "$root/input/authorized_keys" || return $?
+  fi
+  local lock_sha image_sha image_bytes raw_bytes raw_sha pifile_sha manifest_sha base_sha plan_sha recipe_sha
+  if (( cow_used )); then
+    raw_bytes="$(stat -c %s "$seed_raw")" || return $?
+  else
+    raw_bytes="$(stat -c %s "$raw")" || return $?
+  fi
+  if (( stream_zstd_hash || cow_used )); then
+    if (( ! cow_used )); then
+      stream_attempt="$(mktemp -d "$candidate_root/.stream-${variant}.XXXXXX")" || return $?
+      run_stage zstd_stream_hash /bin/bash "$locked_recipe_dir/pib-stream-zstd" "$raw" "$raw_bytes" "$stream_attempt" || return $?
+    fi
+    local stream_values
+    stream_values="$(python3 - "$stream_attempt" "$raw_bytes" <<'PY'
+import json, re, sys
+from pathlib import Path
+attempt, expected = Path(sys.argv[1]), int(sys.argv[2])
+raw = json.loads((attempt / 'raw.json').read_text(encoding='utf-8'))
+compressed = json.loads((attempt / 'zstd.json').read_text(encoding='utf-8'))
+size = (attempt / 'image.zst').stat().st_size
+for result in (raw, compressed):
+    if not re.fullmatch(r'[0-9a-f]{64}', result['sha256']):
+        raise SystemExit('invalid stream digest')
+if raw['size_bytes'] != expected or size <= 0 or compressed['size_bytes'] != size:
+    raise SystemExit('stream size mismatch')
+print(raw['sha256'], compressed['sha256'], size)
+PY
+    )" || return $?
+    read -r raw_sha image_sha image_bytes <<<"$stream_values"
+    # A hard link publishes a complete file without replacing a concurrent candidate.
+    ln -T -- "$stream_attempt/image.zst" "$image" || return $?
+    rm -rf -- "$stream_attempt" || return $?
+    stream_attempt=''
+  else
+    run_stage zstd_compress /usr/bin/zstd -T0 -3 -o "$compressed_tmp" "$raw" || return $?
+    [[ -s "$compressed_tmp" ]] || { echo 'Compression completed without creating an artifact.' >&2; return 47; }
+    mv -- "$compressed_tmp" "$image" || return $?
+    image_sha="$(sha256sum "$image" | awk '{print $1}')" || return $?
+    image_bytes="$(stat -c %s "$image")" || return $?
+    raw_sha="$(sha256sum "$raw" | awk '{print $1}')" || return $?
+  fi
   # The root build worker produces the image for the pib-owned HTTP and manifest consumers.
   chgrp pib -- "$candidate_root" "$image" || return $?
   chmod 0750 -- "$candidate_root" || return $?
   chmod 0640 -- "$image" || return $?
 
-  local lock_sha image_sha image_bytes raw_bytes raw_sha pifile_sha manifest_sha base_sha plan_sha recipe_sha
   lock_sha="$(awk '{print $1}' "$lock_file.sha256")" || return $?
-  image_sha="$(sha256sum "$image" | awk '{print $1}')" || return $?
-  image_bytes="$(stat -c %s "$image")" || return $?
-  raw_bytes="$(stat -c %s "$raw")" || return $?
-  raw_sha="$(sha256sum "$raw" | awk '{print $1}')" || return $?
   pifile_sha="$(sha256sum "$seed_pifile" | awk '{print $1}')" || return $?
   base_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_os"]["image_sha256"])' "$lock_file")" || return $?
   plan_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["build_plan"]["manifest_sha256"])' "$lock_file")" || return $?
@@ -430,7 +490,7 @@ PY
   manifest_sha="$(sha256sum "$manifest" | awk '{print $1}')" || return $?
   printf '%s  %s\n' "$image_sha" "$image" >"$image_sum" || return $?
   printf '%s  %s\n' "$manifest_sha" "$manifest" >"$manifest_sum" || return $?
-  if [[ "$variant" != "$seed_variant" ]]; then rm -f -- "$raw" || return $?; fi
+  if [[ "$variant" != "$seed_variant" ]] && (( ! cow_used )); then rm -f -- "$raw" || return $?; fi
   printf 'result=PASS\nrun_id=%s\nvariant=%s\nimage=%s\nimage_sha256=%s\npreflight=PASS\n' \
     "$run_id" "$variant" "$image" "$image_sha" >"$status" || return $?
   completed_variants+=("$variant")

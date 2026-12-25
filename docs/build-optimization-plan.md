@@ -2,42 +2,44 @@
 
 Current decisions and open rollout gates are summarized in [experiment status](experiment-status.md). Full-size ARM64 measurements supersede the earlier synthetic trials; do not repeat them without a specific change or new evidence.
 
+> **Current COW acceptance, 2026-12-25:** The fresh ARM64 multivariant build passed. See the acceptance record at the end of this document. The default remains file-copy pending the separate enablement decision.
+
 ## Goal
 
 Reduce preparation and build time, NVMe traffic, and peak disk use on the dedicated ARM64 builder. Preserve the frozen-run contract, image preflight, compressed and extracted image identity, and Raspberry Pi Imager compatibility. The changes and numeric gates below are proposals. The initial plan contained no measurements. See the synthetic experiment results below.
 
 ## Current behavior
 
-- The locked build runs PIMOD once per matrix to create a common seed. Its recipe starts from verified Raspberry Pi OS Desktop ARM64, sets the recipe directive `PUMP 40G`, installs the ARM64 environment and PIB payload in a chroot, then shrinks the seed in place with pinned PiShrink and checks it. Each non-seed variant uses `cp --reflink=auto --sparse=always`, mounts the copy to set the variant and embedded provenance, and passes its own preflight. Reflink depends on the backing filesystem. When sharing fails, the sparse copy still has to read and copy data. The seed has a 45 GiB headroom check and variants have a 30 GiB check. [Locked build](../recipe/pib-build-e2-locked-variants), [Pifile](../recipe/pib-blockly-e2-locked.Pifile), [variant helper](../recipe/pib-e2-set-image-variant), [preflight](../recipe/pib-e2-image-preflight).
-- Every variant already uses `zstd -T0 -3`. The builder then reads the raw and compressed files separately to compute their SHA-256 values. Candidate resume is a metadata check. Release-manifest generation independently hashes compressed bytes from disk and uses recorded extracted identity, with a decode fallback for older manifests. Publication-access repair independently hashes the candidate when that action is invoked. These checks serve different stages. [Locked build](../recipe/pib-build-e2-locked-variants), [manifest generator](../scripts/create-release-manifest.py), [privileged wrapper](../recipe/pib-e2-ci-runner-privileged).
-- The content-addressed download cache already supports object locks, partial transfers, verification, eviction, and reuse of base OS archives and OCI blobs. Base acquisition materializes an archive, hashes it, extracts it with `xz -T0 -dc`, and compares extracted length and SHA-256 with official metadata. A miss without an official compressed digest first decodes the archive in the cache helper to establish the extracted identity. Forks already hard-link prepared input trees. [Base OS acquisition](../recipe/pib-e2-acquire-base-os), [cache implementation](../recipe/pib_download_cache.py), [shared cache guide](portable-builder.md#shared-cache), [fork helper](../recipe/pib-e2-fork-prepared-run).
+- The locked build runs PIMOD once per matrix to create a common seed. Its recipe starts from verified Raspberry Pi OS Desktop ARM64, sets the recipe directive `PUMP 40G`, installs the ARM64 environment and PIB payload in a chroot, then shrinks the seed in place with pinned PiShrink and checks it. Each non-seed variant uses `cp --reflink=auto --sparse=always`, mounts the copy to set the variant and embedded provenance, and passes its own preflight. Reflink depends on the backing filesystem. When sharing fails, the sparse copy still has to read and copy data. The seed has a 45 GiB headroom check and variants have a 30 GiB check. [Locked build](../recipe/pib-build-worker), [Pifile](../recipe/pib-image.Pifile), [variant helper](../recipe/pib-set-image-variant), [preflight](../recipe/pib-image-preflight).
+- Every variant already uses `zstd -T0 -3`. The builder then reads the raw and compressed files separately to compute their SHA-256 values. Candidate resume is a metadata check. Release-manifest generation independently hashes compressed bytes from disk and uses recorded extracted identity, with a decode fallback for older manifests. Publication-access repair independently hashes the candidate when that action is invoked. These checks serve different stages. [Locked build](../recipe/pib-build-worker), [manifest generator](../scripts/create-release-manifest.py), [privileged wrapper](../recipe/pib-build-control).
+- The content-addressed download cache already supports object locks, partial transfers, verification, eviction, and reuse of base OS archives and OCI blobs. Base acquisition materializes an archive, hashes it, extracts it with `xz -T0 -dc`, and compares extracted length and SHA-256 with official metadata. A miss without an official compressed digest first decodes the archive in the cache helper to establish the extracted identity. Forks already hard-link prepared input trees. [Base OS acquisition](../recipe/pib-acquire-base-os), [cache implementation](../recipe/pib_download_cache.py), [shared cache guide](portable-builder.md#shared-cache), [fork helper](../recipe/pib-fork-prepared-run).
 - The SD conversion pipeline already uses a read-only loop origin, a device-mapper COW snapshot, and a checked PiShrink adapter. It streams the resulting byte range through raw SHA-256, compression, and compressed SHA-256 without materializing a second raw file. Ordinary Zstandard is the default. Seekable output and full archive readback are separate opt-ins. This is a reference implementation for the builder. The builder's variant stage starts from an already shrunk seed and does not need the SD pipeline's shrink adapter. [SD build and compression path](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/wsl/build-pib-image.sh), [stream hash helper](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/wsl/hash-image-stream.py), [seekable output guide](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/SEEKABLE_ZSTD.md).
 
 ## 1. Measure the baseline on a dedicated ARM64 worker
 
-1. Use a disposable builder with the same ARM64 hardware class, NVMe layout and filesystem as the normal worker. Record CPU count and affinity, memory and swap limits, cooling and throttling, kernel, storage and mount options, tool versions, worker revision, and enabled services. Keep storage headroom, service load and network conditions comparable. Record actual reflink capability with an explicit same-filesystem probe and record which copy path was used. Keep production locks, runs, downloads, devices and publication separate from the experiment.
+1. Use the existing ARM64 builder during an agreed quiet window. Keep experiments in private, bounded directories on its NVMe filesystem. Record CPU count and affinity, memory and swap limits, cooling and throttling, kernel, storage and mount options, tool versions, worker revision, and enabled services. Keep storage headroom, service load and network conditions comparable. Record actual reflink capability with an explicit same-filesystem probe and record which copy path was used. Keep production locks, runs, downloads, devices and publication separate from the experiment.
 2. Freeze the same OS metadata response and archive, application commits, OCI and asset identities, APT repository snapshot or fixture with identical signed indexes and package versions, recipe dependencies, profile, variant order, and tool pins. Use fresh run IDs with matching input digests. Use a single seed build, the normal Pi 4/Pi 5 education pair, and all variants, with a representative run for each Smart Chats profile. For clone, codec and recovery tests, start with the exact same preflighted raw seed or candidate. Compare separately built images by filesystem and provenance contracts where timestamps or ext4 journal bytes can differ.
 3. Run paired baseline and treatment rounds in alternating order. Start with at least three pairs per relevant case and repeat when the difference approaches run-to-run variation. Distinguish cold persistent download, Docker, and package caches from a warm repeat, and distinguish page-cache state from both. Use disposable cache namespaces, equal initial cache snapshots and worker-local page-cache controls. Include warm persistent caches with cold page cache for disk-read tests. Test prepared-run build and retry separately from fresh preparation. Use a controlled mirror for measured download tests and report HTTP transfer time and bytes separately.
-4. Record stage and end-to-end wall time, elapsed time excluding and including lock waits, process/cgroup user and system CPU time, peak RSS, swap and thermal throttling. Record worker I/O accounting and backing-device read/write bytes, throughput, queue depth, service time and I/O wait. Sample available space and allocated blocks for seed, variant, overlays, inputs and output, alongside logical file sizes and COW high-water marks. Capture compression and decode throughput, artifact sizes, APT/download metrics, fsck time and startup/cleanup duration. Use `STAGE_START`, `STAGE_END` and `E2_RESOURCE_USAGE` where present. Add instrumentation as a separate patch and quantify its overhead before changing behavior. Include writeback completion and identical integrity work inside both timed paths.
+4. Record stage and end-to-end wall time, elapsed time excluding and including lock waits, process/cgroup user and system CPU time, peak RSS, swap and thermal throttling. Record worker I/O accounting and backing-device read/write bytes, throughput, queue depth, service time and I/O wait. Sample available space and allocated blocks for seed, variant, overlays, inputs and output, alongside logical file sizes and COW high-water marks. Capture compression and decode throughput, artifact sizes, APT/download metrics, fsck time and startup/cleanup duration. Use `STAGE_START`, `STAGE_END` and `PIB_IMAGE_RESOURCE_USAGE` where present. Add instrumentation as a separate patch and quantify its overhead before changing behavior. Include writeback completion and identical integrity work inside both timed paths.
 5. Keep raw samples, medians, ranges and paired differences. As a starting gate, require at least 5% median end-to-end improvement in the affected lane, or at least 10% lower target-stage time or physical read/write bytes or peak allocation, with at most 5% end-to-end regression in the other tested cache state. Require the effect to exceed baseline variation. Section-specific gates below also apply. Review any threshold changes before the paired tests. [Runner operations](runner-operations.md).
 
 ## 2. Hash both streams during image compression
 
-**Priority P1.** Replace only the two producer-side rereads in the locked matrix. Feed the preflighted raw file, or later a mapper of known size, through a bounded counting SHA-256 filter into Zstandard. Hash and count the encoder output as it is written to a same-filesystem temporary candidate. Reuse the SD pipeline's filter design in a frozen builder-owned helper. Propagate every pipeline exit, confirm the expected input length and the output length on disk, and require successful close before emitting digests, sidecars and PASS evidence. Preserve the non-overwriting candidate contract and stage-specific errors. Benchmark `--stream-size` with the exact byte count where supported so the standard frame can retain its content-size field. Keep `-T0 -3` fixed initially. Stdin framing and filter overhead can change size or throughput. [Zstandard CLI reference](https://github.com/meta/zstd/blob/dev/programs/zstd.1.md).
+**Accepted for guarded implementation, P1.** Replace only the two producer-side rereads in the locked matrix. Feed the preflighted raw file, or later a mapper of known size, through a bounded counting SHA-256 filter into Zstandard. Hash and count the encoder output as it is written to a same-filesystem temporary candidate. Reuse the SD pipeline's filter design in a frozen builder-owned helper. Propagate every pipeline exit, confirm the expected input length and the output length on disk, and require successful close before emitting digests, sidecars and PASS evidence. Preserve the non-overwriting candidate contract and stage-specific errors. Benchmark `--stream-size` with the exact byte count where supported so the standard frame can retain its content-size field. Keep `-T0 -3` fixed initially. Stdin framing and filter overhead can change size or throughput. [Zstandard CLI reference](https://github.com/meta/zstd/blob/dev/programs/zstd.1.md).
 
 Compare the current file encoder plus separate hashes with the filter pipeline against the same seed and non-seed image. Measure physical reads with cold pages, CPU and wall time with warm pages, compressed size and peak RAM. Outside the timed runs, independently reread the archive and decode it to compare both lengths and hashes against the manifest and original raw bytes. Cover truncation, short reads, killed processes, short writes and ENOSPC. Require identical extracted bytes, a standard artifact no more than 1% larger than baseline, no incomplete PASS, and passing Imager checks. Preserve independent downstream readbacks. Revert to file compression plus post-write hashes for new runs if framing, compatibility, failures or the performance gate regress.
 
 ## 3. Hash the base image during XZ extraction
 
-**Priority P1 after the stream helper.** In base acquisition, count and hash decoded bytes as they are written to the run's temporary image. Bound output by official extracted length. Preserve decoder completion, size, official hash and compression/download provenance checks before renaming the image and updating the lock. Preserve the official compressed hash check where available. When it is absent, continue to require the official extracted hash and size, recording the observed compressed digest. A later change may let the cache miss path validate and materialize the decoded image in one pass so it can commit the alias and run input after the same validation. Keep resumable partial download handling and per-object locking intact through this change. XZ already requests automatic threading. Actual parallel decoding depends on archive block layout and memory limits. [XZ manual](https://tukaani.org/xz/man/xz.1.html).
+**Accepted for guarded implementation, P1 after the stream helper.** In base acquisition, count and hash decoded bytes as they are written to the run's temporary image. Bound output by official extracted length. Preserve decoder completion, size, official hash and compression/download provenance checks before renaming the image and updating the lock. Preserve the official compressed hash check where available. When it is absent, continue to require the official extracted hash and size, recording the observed compressed digest. A later change may let the cache miss path validate and materialize the decoded image in one pass so it can commit the alias and run input after the same validation. Keep resumable partial download handling and per-object locking intact through this change. XZ already requests automatic threading. Actual parallel decoding depends on archive block layout and memory limits. [XZ manual](https://tukaani.org/xz/man/xz.1.html).
 
-Compare current and streaming acquisition for both metadata cases on cache hits, misses and resumed downloads. Report decoder CPU and RSS, physical reads and writes, and verify whether the no-compressed-digest miss really drops from two decodes to one when the later change is enabled. Reject truncated archives, wrong archive or decoded hashes, wrong sizes and outputs over the limit. Require the same lock and offline build behavior under eviction. Roll back the alias/extraction integration independently if partial recovery, cache integrity or timing regress.
+Compare current and streaming acquisition for both metadata cases on cache hits, misses and resumed downloads. Report decoder CPU and RSS and physical reads and writes. Reject truncated archives, wrong archive or decoded hashes, wrong sizes and outputs over the limit. Require the same lock and offline build behavior under eviction. Keep the existing cache-miss decode in both lanes. Follow the [accepted implementation sequence](#accepted-streaming-hash-implementation-sequence) for the enablement and rollback gates.
 
 ## 4. Avoid cache materialization copies where safe
 
-**Priority P1 for verify-and-copy in one pass, P2 for sharing or a decoded cache.** Today `Cache.get` hashes then copies, while `put` checks the source, copies and checks the destination. First measure copy and digest work independently. Test one pass for hashing and writing a private temporary destination, with a verified length and atomic placement. Keep an independent check where a different consumer requires proof of bytes at rest. Next compare a verified reflink and an atomic same-filesystem promotion of an already verified private object. Use plain verified copies across filesystems and wherever ownership, filesystem support or isolation requires them. Evaluate caching decoded base images separately, keyed by official extracted SHA-256 and length. Include the extra storage, integrity reads and eviction costs in that comparison.
+**Priority P1 for verify-and-copy in one pass, P2 for sharing or a decoded cache.** The previous `Cache.get` path hashed then copied. The current generic hit path verifies while copying. The cache import path still checks the source, copies and checks the destination. First measure copy and digest work independently. Test one pass for hashing and writing a private temporary destination, with a verified length and atomic placement. Keep an independent check where a different consumer requires proof of bytes at rest. Next compare a verified reflink and an atomic same-filesystem promotion of an already verified private object. Use plain verified copies across filesystems and wherever ownership, filesystem support or isolation requires them. Evaluate caching decoded base images separately, keyed by official extracted SHA-256 and length. Include the extra storage, integrity reads and eviction costs in that comparison.
 
-Keep every prepared run self-contained after cache eviction. Allow hard links only if all aliases and containing directories prevent unauthorized inode writes, including chmod/chown paths and already-open writable descriptors. Prefer reflinks or copies when independent ownership or write access is needed. Audit current fork aliases and consumers before extending that pattern. Never share a writable PIMOD target, variant raw, or candidate with the cache. Use validated descriptors, enforce regular-file and path boundaries and serialize verification, materialization, replacement and pruning using the existing lock order. Preserve object and alias validation and corruption recovery. [Cache implementation](../recipe/pib_download_cache.py), [fork helper](../recipe/pib-e2-fork-prepared-run).
+Keep every prepared run self-contained after cache eviction. Allow hard links only if all aliases and containing directories prevent unauthorized inode writes, including chmod/chown paths and already-open writable descriptors. Prefer reflinks or copies when independent ownership or write access is needed. Audit current fork aliases and consumers before extending that pattern. Never share a writable PIMOD target, variant raw, or candidate with the cache. Use validated descriptors, enforce regular-file and path boundaries and serialize verification, materialization, replacement and pruning using the existing lock order. Preserve object and alias validation and corruption recovery. [Cache implementation](../recipe/pib_download_cache.py), [fork helper](../recipe/pib-fork-prepared-run).
 
 Compare baseline copies, single-pass copies and verified reflinks on the normal topology and on a cross-filesystem fallback. On warm repeats measure cache hit CPU, physical traffic, allocated blocks, transferred bytes and prune reclaim. Test corruption, concurrent prune/read, symlink substitution, mutation after materialization, partial writes and prepared-run reuse after eviction. Require no writable sharing across cache and run boundaries, same locked digests and meaningful net savings after counting retained decoded objects. Restore copies and existing cache schemas as the fallbacks.
 
@@ -49,9 +51,11 @@ Check kernel support, sector geometry, origin identity, capacity and COW status,
 
 Compare verified reflink, sparse-copy fallback and COW on the same seed and representative variants. Measure clone/setup time, writes, allocated and changed blocks, compression read throughput and cleanup. Force small-COW overflow, full backing storage, cleanup failure and missing kernel support; verify the source digest and absence of stale resources after recovery. Compare partition geometry, embedded variant and provenance, read-only preflight, and offline first-boot results. Require clear savings on the deployment filesystem, with the verified-reflink result as the reference where available. Otherwise retain `cp --reflink=auto --sparse=always` and the existing guardrails.
 
+Follow the [agreed implementation and enablement sequence](#agreed-cow-implementation-and-enablement-sequence).
+
 ## 6. Profile PIMOD, package setup and the I/O-heavy steps
 
-**Priority P1 for profiling, P2 for measured changes.** Time PIMOD base copy/growth, mounts, APT operations, app setup, payload and OCI installs, finalization and PiShrink separately using the pinned worker and existing APT diagnostics. The Pifile has a bootstrap APT update/install sequence. The OS helper updates again, installs another package group, then introduces the PIB repository before another update/install. ROS and Python setup also run within the seed build. Attribute network, dpkg unpack/triggers, application setup, zeroing and writeback costs before choosing a change. [APT diagnostics](../recipe/pib-e2-apt-diagnostics), [OS packages](../recipe/pib-e2-os-packages), [app setup](../recipe/pib-e2-build-apps).
+**Priority P1 for profiling, P2 for measured changes.** Time PIMOD base copy/growth, mounts, APT operations, app setup, payload and OCI installs, finalization and PiShrink separately using the pinned worker and existing APT diagnostics. The Pifile has a bootstrap APT update/install sequence. The OS helper updates again, installs another package group, then introduces the PIB repository before another update/install. ROS and Python setup also run within the seed build. Attribute network, dpkg unpack/triggers, application setup, zeroing and writeback costs before choosing a change. [APT diagnostics](../recipe/pib-apt-diagnostics), [OS packages](../recipe/pib-os-packages), [app setup](../recipe/pib-build-apps).
 
 - If repeated downloads dominate, test a worker-local mirror or verified package download cache with the same signed indexes, package versions, architecture and repositories. If repeated index refresh dominates, test combining only steps that use the same sources and need no intervening refresh. Keep repository changes, apt sandbox permissions, signature checks and failure reporting intact. Review installed package and Python inventories, service enablement, source and key hashes, and existing installer parity before adoption. A reusable prepared base layer is a later option only if its cache key covers the OS digest, pinned recipes, dependency snapshots and tool versions, and the layer excludes per-run credentials and state.
 - If host I/O dominates, isolate copy/growth, embedded OCI archive copying, PiShrink checks and zeroing, and per-variant global `sync`. Compare a scoped filesystem flush only if the resulting write and unmount ordering has equivalent durability. Measure any smaller seed growth or sparse-copy change against the complete seed workload and a worst-case space fixture. Preserve filesystem integrity, first-boot expansion, offline startup, cleanup and shrink semantics.
@@ -61,9 +65,9 @@ Compare verified reflink, sparse-copy fallback and COW on the same seed and repr
 
 **Priority P2 for seed recovery, P3 for archive and validation changes.**
 
-- Current seed recovery decodes a candidate to a regular raw file after checking candidate metadata. Evaluate sparse decode into a temporary file with explicit decode exit, exact extracted length and hash checked against the candidate manifest. Preserve preflight and require strong evidence at the point where a recovered seed feeds another variant. Compare current and sparse recovery for the same candidate, including corrupted archives, short writes and interruption. Require identical raw digest, hole-sensitive allocation savings and safe retry. Fall back to the existing file-based recovery with equivalent validation when sparse output is unavailable. [Seed recovery](../recipe/pib-build-e2-locked-variants).
-- Preparation exports OCI images with `docker save`, inspects the archive and hashes it. The tar is copied into the image and read by variant preflight and offline first-boot Docker import. The payload is already streamed from a normalized tar into Zstandard, but its archive is hashed again. Measure these costs and distinguish verification from data movement. First trial in-flight hashing when writing new tar or payload artifacts, preserving independent checks and tar validation from disk. Consider a different OCI archive representation only as a separate contract change with required list, tag, digest, manifest, and offline load checks, including first-boot retry and deletion after successful import. Undo archive changes if Docker load, target boot time, existing prepared runs or end-to-end metrics regress. [OCI acquisition](../recipe/pib-e2-acquire-containers), [payload preparation](../recipe/pib-e2-prepare-payload), [image preflight](../recipe/pib-e2-image-preflight), [first boot](../recipe/pib-e2-first-boot).
-- Count full-file validation reads at preparation, privileged build admission, frozen worker startup and publication, separating the routine path from optional repair and legacy decode. Merge work only within the same trust boundary on the same protected bytes. A cross-stage handoff needs immutable, trusted storage and an explicit threat and corruption review. Require fresh content verification or equivalent protected-storage evidence at each retained trust boundary. Prefer retaining independent checks until measured cost justifies a verified design. Compare identical normal and interrupted runs; require rejection of changed, truncated, swapped or stale artifacts and preserve Imager's two hash and size pairs. [Locked input validation](../recipe/pib-e2-validate-build-lock), [manifest generator](../scripts/create-release-manifest.py).
+- Current seed recovery decodes a candidate to a regular raw file after checking candidate metadata. Evaluate sparse decode into a temporary file with explicit decode exit, exact extracted length and hash checked against the candidate manifest. Preserve preflight and require strong evidence at the point where a recovered seed feeds another variant. Compare current and sparse recovery for the same candidate, including corrupted archives, short writes and interruption. Require identical raw digest, hole-sensitive allocation savings and safe retry. Fall back to the existing file-based recovery with equivalent validation when sparse output is unavailable. [Seed recovery](../recipe/pib-build-worker).
+- Preparation exports OCI images with `docker save`, inspects the archive and hashes it. The tar is copied into the image and read by variant preflight and offline first-boot Docker import. The payload is already streamed from a normalized tar into Zstandard, but its archive is hashed again. Measure these costs and distinguish verification from data movement. First trial in-flight hashing when writing new tar or payload artifacts, preserving independent checks and tar validation from disk. Consider a different OCI archive representation only as a separate contract change with required list, tag, digest, manifest, and offline load checks, including first-boot retry and deletion after successful import. Undo archive changes if Docker load, target boot time, existing prepared runs or end-to-end metrics regress. [OCI acquisition](../recipe/pib-acquire-containers), [payload preparation](../recipe/pib-prepare-payload), [image preflight](../recipe/pib-image-preflight), [first boot](../recipe/pib-first-boot).
+- Count full-file validation reads at preparation, privileged build admission, frozen worker startup and publication, separating the routine path from optional repair and legacy decode. Merge work only within the same trust boundary on the same protected bytes. A cross-stage handoff needs immutable, trusted storage and an explicit threat and corruption review. Require fresh content verification or equivalent protected-storage evidence at each retained trust boundary. Prefer retaining independent checks until measured cost justifies a verified design. Compare identical normal and interrupted runs; require rejection of changed, truncated, swapped or stale artifacts and preserve Imager's two hash and size pairs. [Locked input validation](../recipe/pib-validate-build-lock), [manifest generator](../scripts/create-release-manifest.py).
 
 ## 8. Evaluate codec tuning and optional seekable output
 
@@ -200,7 +204,7 @@ any experiment.
 
 ### Proposed procedure
 
-1. Prefer a disposable ARM64 host with matching NVMe, ext4 and memory.
+1. Use the existing ARM64 host with isolated, bounded experiment files.
    Record host identity, RAM, swap, filesystem, free space, CPU, zstd/xz
    versions, thread settings, thermal state and concurrent load. Use a
    dedicated experiment directory and cache namespace. On the shared worker,
@@ -233,7 +237,7 @@ any experiment.
 6. Apply the same size-aware method to XZ extraction and cache copy/hash.
    Use actual pinned archives and cache objects, including cold and warm
    hits, partials and corruption fixtures in the isolated namespace.
-   Measure one change at a time. Test failures on disposable storage only.
+   Measure one change at a time. Test failures only on private, size-limited storage.
    Adopt changes only after integrity checks and the gates in section 1 pass.
 
 No production recipe change or large-file experiment was performed as part
@@ -307,9 +311,679 @@ Separate warm-state trials, thermal monitoring and full per-stage memory
 sampling remain outstanding. No global cache settings were changed.
 The real build's end-to-end benefit remains unmeasured.
 
-Prioritize a guarded zstd prototype and a representative XZ repeat.
-Validate failure handling, legacy frozen runs and the full automated suite
-before any recipe rollout. Keep cache changes deferred pending stronger
-paired evidence. The local scripts are
+The subsequent operator decision accepts guarded implementation of streaming
+Zstandard hashing and XZ extraction hashing. Keep both opt-in until their
+focused correctness and performance gates pass. Repeat representative XZ
+measurements because one full-size pair regressed. Validate failure handling,
+legacy frozen runs and the applicable automated suite before rollout.
+Keep cache materialization changes deferred pending stronger paired evidence.
+The local scripts are
 `.scratch/builder-fullsize-zstd.py` and
 `.scratch/builder-fullsize-xz-cache.py`.
+
+### Device-mapper COW feasibility on ARM64, 2026-12-24
+
+A privileged, isolated test ran on the worker's ext4 NVMe filesystem
+(/dev/nvme0n1p2). It used a private 5,821,693,952-byte Base OS image
+verified against the official raw SHA-256. The source archive was read only.
+The test applied 8,192 deterministic, scattered 4 KiB writes to each private
+variant and compared SHA-256 over the full resulting byte range.
+
+| Lane | Setup | Writes + fsync | Full SHA-256 read | Allocated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse copy | 28.548 s | 0.113 s | 14.625 s | 4,506,251,264 |
+| Device-mapper snapshot | 0.034 s | 2.967 s | 12.537 s | 133,660,672 |
+
+The filesystem rejected `cp --reflink=always`. The two resulting digests
+matched, the private origin digest remained unchanged, and the snapshot
+was removed in 0.023 s. A deliberately undersized 8 MiB store reported
+`Invalid`. The main 128 MiB store approached capacity
+(`261056/262144` sectors reported), so its size is unsuitable as a default.
+
+This was one round with uncontrolled page-cache state and synthetic
+block writes to a Base OS image. It did not exercise actual variant edits,
+partition preflight, compression, first boot, interruption recovery or
+a production-size shrunk seed. Physical I/O and peak storage were not
+sampled. The full SHA-256 read is a read-throughput proxy only. Temporary
+files and the test's own loop and mapper devices were removed. The working
+recipe and published images were unchanged.
+
+The result supports a guarded prototype on a representative shrunk seed.
+Measure real filesystem edits, COW high-water marks and compression,
+exercise overflow and recovery, and verify preflight before adopting it.
+
+### Real variant COW prototype on ARM64, 2026-12-24
+
+The isolated prototype in [cow-variant-prototype.py](../tests/experiments/cow-variant-prototype.py)
+ran on the worker's ext4 NVMe filesystem. It verified and privately decoded
+the published v0.7.24 pib5edu image (15,556,772,352 bytes). The published
+run allowed only pib5edu, so the prototype extended the lock and updated its
+checksum and provenance in the private seed fixture to allow pib4edu.
+Published inputs and the original lock were untouched.
+
+It compared the existing file-copy setter with the same variant and
+provenance edits on a device-mapper snapshot. Both outputs passed the
+trusted recipe's file-based preflight. The snapshot was materialized only
+for that independent preflight. The original private seed digest remained
+unchanged and the owned mounts, mappings and loops were removed.
+
+| Operation | File copy | Device-mapper COW |
+| --- | ---: | ---: |
+| Setup | 64.437 s | 0.035 s |
+| Variant edit | 0.211 s | 0.103 s |
+| Allocated bytes | 13,767,491,584 | 94,208 |
+
+The snapshot's full-range SHA-256 read took 32.716 s. The snapshot setup
+measurement excludes creation of the root partition mapping. File-copy
+editing used the existing setter, while the prototype used a scoped sync
+of the mounted filesystem. This was one run with uncontrolled page cache.
+The copy and COW allocation figures exclude the shared seed, filesystem
+metadata outside the files and compression output.
+
+This result supports further guarded implementation work on ext4. It does
+not establish end-to-end speed, physical I/O, compression throughput,
+first-boot behavior, capacity bounds or interruption recovery. Use the
+implementation and enablement sequence below for the rollout. Repeated
+paired runs are needed to quantify performance.
+
+The prototype requires ARM64 root in a private mount namespace, a matching
+installed root-owned recipe snapshot, the existing publication state and
+at least 100 GiB free. It creates private temporary files and maps only its
+own loops. It is an operator-run experiment and is not part of the production
+build workflow.
+
+### Agreed COW implementation and enablement sequence
+
+The real variant prototype supports implementing the guarded path. On ext4
+it reduced setup from 64.437 s to 0.035 s and reduced variant file allocation
+from 13,767,491,584 bytes to 94,208 bytes. The snapshot setup timing excludes
+partition mapping. The prototype materialized the snapshot for file-based
+preflight, and it did not measure direct compression, first boot or
+interruption recovery. Use the measurements to justify implementation.
+Keep repeated paired performance measurements separate from the single
+controlled build required for enablement.
+
+1. Add the device-mapper path behind an internal opt-in for non-seed
+   variants. Keep the shrunk, preflighted seed on a read-only loop and put
+   all variant writes into a private, worker-owned COW store. Create an
+   exact-length mapper and guarded partition mappings under the existing
+   privileged worker and serialization. Validate the registered origin,
+   geometry, capacity and mapper status. Preserve existing free-space
+   gates and keep `cp --reflink=auto --sparse=always` as the default until
+   the enablement gate passes. Keep it as the fallback when the host
+   cannot safely create an eligible snapshot before edits begin.
+2. Run the existing variant and provenance changes against the owned
+   device, flush and unmount the writable filesystem, then run complete
+   device-aware preflight against the same snapshot with read-only mounts.
+   Stream the mapper's exact seed byte range directly into Zstandard and
+   the raw and compressed hash checks. Check snapshot health after edits,
+   during final validation and before promoting the candidate. Keep the
+   current archive, manifest, and lock contracts. A failed or invalid
+   snapshot must stop the attempt and leave no eligible candidate.
+   Recover or discard the owned snapshot before retrying from the seed.
+3. Pass the applicable canonical checks and isolated COW tests before a
+   real build. Compare variant, embedded provenance, filesystems,
+   partition geometry, exact output length and decoded hash with the
+   file-copy lane where the expected bytes are deterministic. Verify the
+   seed digest independently. Exercise an undersized COW store, backing
+   filesystem exhaustion, missing kernel support, interruption during
+   edit and compression, and failed teardown. Check that failed attempts
+   cannot promote an artifact and that normal cleanup removes only
+   worker-owned mounts, partition mappings, mapper, loops and COW files
+   in dependency order. For recoverable teardown failures, preserve
+   owned state and verify guarded recovery after the worker stops.
+4. Use the single existing ARM64 builder carefully. The isolated non-seed
+   worker and failure fixtures have passed. For a fresh multivariant
+   acceptance, schedule an explicitly authorized run in a quiet window,
+   using a fresh run ID and the existing deployment filesystem. Confirm
+   no active build, sufficient reserved space and a working file-copy
+   fallback. Scope the opt-in to the frozen test recipe and keep its
+   candidates unpublished. Do not alter the default recipe, live services,
+   global caches or existing runs. Verify seed and non-seed preflight,
+   manifest hashes, seed identity and resource cleanup. Record timings and
+   peak COW use. Stop if the host becomes busy or headroom is threatened.
+5. Enable COW for eligible non-seed variants only after that build passes.
+   Keep the file-copy lane and document how to return to it without
+   changing prepared-run inputs. Leave COW disabled if the checks or
+   controlled build fail. Keep the existing hardware first-boot and
+   distribution gates for any resulting image release.
+
+### Future option: compress directly to storage
+
+Consider streaming a preflighted raw image or COW snapshot through Zstandard
+to storage without retaining a local compressed artifact. This is a separate
+future optimization. The current local artifact and publication contracts
+remain the default.
+
+Evaluate transfer backpressure, interrupted uploads, retries, remote staging
+and atomic promotion. Count and hash both streams, verify the stored size and
+digest, and publish the manifest only after storage confirms completion.
+Retain the seed and any required snapshot until acknowledgement. Define how
+to recover a variant after a failed transfer and how Imager obtains the
+published artifact. Removing the local compressed candidate changes the
+current seed-recovery and offline-publication contracts.
+
+### Future option: request another variant after a successful build
+
+The current worker removes its common raw seed after a successful matrix.
+A later request cannot attach a COW snapshot to that deleted file. The
+existing recovery path can decode a verified seed candidate for the selected
+seed variant when it remains available. A request for only a different
+variant selects that variant as the seed, so it does not automatically
+reuse the earlier candidate.
+
+Evaluate an explicit reuse path for a compatible, retained or reconstructed
+seed. Verify the source artifact and frozen lock, confirm that the requested
+variant is allowed, and check recipe, profile and input identities before
+reuse. A single-variant lock cannot authorize another variant. Define a new
+prepared run and provenance contract when the variant set changes. Keep
+source artifacts immutable and use a read-only origin for any COW snapshot.
+
+Compare retaining a raw seed with reconstructing it from a verified artifact
+on demand. Account for disk headroom, retention and eviction, concurrent
+readers, decompression time and COW capacity. Use a fresh build when no
+compatible source remains. Include this decision in the design for direct
+streaming, which may remove the local compressed recovery source.
+
+#### Potential implementation costs and decision criteria
+
+The ARM64 prototype decoded a 15,556,772,352-byte published image into a
+private raw seed in 57.1 s, including output flush. This excludes the
+subsequent full raw identity check. The snapshot setup took 0.035 s, excluding
+partition mapping, and the variant edit took 0.103 s. A full snapshot SHA-256
+read took 32.716 s. These are single-run observations with uncontrolled
+page-cache state. Compression and upload were not measured.
+
+Keeping a raw seed indefinitely costs its allocated blocks for the entire
+retention period. Reconstructing it on demand incurs a full decode, a
+verification pass, temporary raw storage, COW allocation and output space.
+Actual allocation depends on sparse handling and filesystem behavior.
+If only the remote artifact remains, include download time, bandwidth and
+temporary storage. Measure peak usage while the seed, COW and output coexist.
+
+Prefer evaluating on-demand reconstruction for infrequent requests. Reuse
+requires a verified source artifact, compatible pinned inputs and a new
+prepared-run provenance contract when the requested variant was absent from
+the original lock. Do not edit the original lock or published artifact.
+Reject incompatible sources and fall back to a fresh build. Define retention,
+concurrent-reader locking, expiry and cleanup before enabling reuse.
+
+Compare this path with a fresh PIMOD build and with retaining a raw seed
+for a bounded period. Include direct-streaming recovery costs if that
+separate future option is adopted. This remains a potential feature for
+later evaluation. No implementation or rollout is approved by this note.
+
+### Accepted streaming hash implementation sequence
+
+Implement Zstandard producer-side hashes first, then reuse the bounded
+counting and hashing code for Base OS XZ extraction. Both changes are
+accepted for guarded implementation and focused validation. Keep them
+independently opt-in until their own enablement gates pass.
+
+1. **Add the frozen stream helper and wire Zstandard first.** Add a
+   recipe-owned helper such as `recipe/pib_hash_image_stream.py` and include
+   it in recipe staging and the root-owned recipe snapshot. Give it a
+   binary stdin-to-stdout interface, an optional expected byte count and a
+   private result path for the final count and SHA-256. Where a length is
+   supplied, reject excess before forwarding a chunk and reject short
+   input at EOF. Write result metadata only after a successful output
+   flush. Treat it as provisional until the caller has confirmed all
+   producer, filter, encoder and writer exits and closed the output. Use the
+   helper shipped with the selected recipe in both privilege contexts.
+
+2. **Replace the producer rereads in the locked matrix.** In
+   `recipe/pib-build-worker`, start after the existing seed or
+   variant preflight. Pass the known raw file byte count through the first
+   filter, then `zstd -T0 -3`, then the compressed output filter into a
+   privately created same-filesystem temporary candidate. Qualify
+   `--stream-size` with that exact count where supported. Require a
+   nonempty compressed output and confirm the counted size against the
+   file on disk. Check all stages before promotion, using explicit child
+   waits for any processes outside the primary pipeline. Keep existing
+   artifact names, owner and mode, manifest fields, checksum sidecars and
+   candidate resume behavior. Publish PASS only after the candidate and
+   its required evidence are complete. Preserve existing candidates on
+   collisions and ensure signal or write failure cannot create a usable
+   partial candidate. Preserve independent release-manifest and
+   publication-access readbacks. The initial lane takes regular raw files,
+   with the exact-count interface reusable by the separately gated COW
+   path later.
+
+3. **Prove the Zstandard path before proceeding to XZ.** Exercise the
+   helper and the locked compression boundary with small fixed fixtures
+   for seed and non-seed images. Independently hash/archive-stat the
+   candidate and decode it to compare both byte counts, both digests and
+   the complete raw identity with the original fixture and manifest. Test
+   standard frame metadata and supported Imager clients on disposable
+   media. Inject short/long input, compressor and filter failure, broken
+   pipes, short writes, ENOSPC, INT/TERM and candidate collisions. Verify
+   no PASS or overwrite and cover restart with a complete candidate and
+   a candidate interrupted before its evidence committed. Run
+   `tests/test-portable-builder.py`, `tests/test-ci-build-resume.sh`,
+   `tests/test-release-manifest.sh`, `tests/test-publication-access.sh`,
+   `tests/test-failed-raw-cleanup.sh` and
+   `tests/test-recipe-source-completeness.sh` with the applicable
+   canonical suite. On representative ARM64 seed and variant files, pair
+   the current compressor and separate hashes with the integrated path
+   under cold and warm pages and comparable writeback. Apply Section 1's
+   performance gate and Section 2's maximum 1% archive-size increase,
+   with matching decoded bytes and passing compatibility checks. The
+   22.4% elapsed and 59.9% read reductions from the full-size prototype
+   came with 19.4% higher CPU. Measure the actual helper before enabling
+   it and include CPU and peak RSS.
+
+4. **Wire Base OS extraction to the same helper.** In
+   `recipe/pib-acquire-base-os`, retain the current download/cache branch,
+   and replace only the post-extraction raw-file hash read in the guarded
+   lane. Pass `xz -T0 -dc` through the helper with the official raw byte
+   count into an attempt-owned same-directory temporary raw file. Reject
+   any chunk before writing it if it would exceed the official raw size.
+   Require decoder success through EOF, a successfully closed file, the
+   exact raw size and official SHA-256 before atomic promotion or
+   manifest and lock advancement. Preserve a previous valid destination
+   and clean up output from the failed attempt. Retain the official
+   compressed digest check where supplied and keep the accepted cache-hit
+   historical provenance policy for catalogs that supply only the raw
+   digest. Keep live catalog resolution, compressed size checks, download
+   locking and partial recovery under the
+   [shared-cache plan](portable-builder-and-shared-cache-plan.md).
+   Leave the existing cache-miss validation decode in
+   `recipe/pib_download_cache.py`; combining it with final extraction is
+   future work.
+
+5. **Prove Base OS identity and recovery.** Extend the acquisition
+   fixtures in `tests/test-portable-builder.py` to exercise the actual
+   recipe with and without an official compressed digest. Cover hit,
+   miss and resumed download, short and oversized decoded output, bad
+   XZ checksum or truncation, valid wrong archive, raw and official
+   compressed digest mismatches, interruption and write failure.
+   Independently hash and measure the final raw fixture, assert the
+   temporary output never grows beyond the bound, and check that failure
+   does not advance the manifest or lock. Exercise a frozen run and a
+   compatible fork after cache eviction. Repeat the paired full-size XZ
+   stage comparison under representative load and cold/warm pages, with
+   identical archive and cache behavior within each pair. The earlier
+   median improved 16.6% and one pair regressed. Record the eliminated
+   raw-image reread, elapsed time, CPU, RSS and physical I/O. Apply
+   Section 1's performance gate independently of Zstandard and keep the
+   separate raw hash path available if the gain is within variation or
+   any correctness or recovery gate fails.
+
+6. **Enable or roll back each path independently.** Run the relevant
+   [canonical checks](portable-builder-validation.md) and record the
+   revision, exact commands, results and measurement limits. Enable each
+   guarded lane for newly prepared runs only after its correctness,
+   compatibility and performance gates pass. Keep the existing file
+   compression plus separate hashes and XZ extraction plus separate raw
+   hash as selectable new-run fallbacks. Bind the selected code to the
+   staged and trusted recipe through the existing freeze path. Keep
+   installed snapshots and inputs needed by older prepared runs and
+   verify their existing validators, legacy manifests and candidates
+   without rewriting them. Roll back future runs through the guarded
+   setting or prior trusted recipe, preserving completed evidence and
+   reconciling attempt-owned temporary output first. Keep unrelated cache,
+   Docker, model and COW policies under their own gates.
+
+### Guarded implementation status — 2026-12-24
+
+The Zstandard and Base OS XZ streaming paths are implemented for new
+prepared recipes. The frozen `pib-stream-hash-policy` independently selects
+each path. Both values remain 0. Changing a value requires staging and
+preparing a new recipe snapshot. Existing prepared runs retain their
+original worker and evidence.
+
+The shared binary filter enforces the raw length when supplied and writes
+provisional count and digest metadata after flushing. The Zstandard boundary
+checks all pipeline exits and output size before publishing a complete
+candidate without replacement. Base OS extraction checks decoder completion,
+the official raw length and SHA-256 before promotion. The download cache
+and independent publication checks remain unchanged.
+
+Local validation used x86_64 WSL on 2026-12-24, on a working tree based on
+`cdf5a08`. `python3 tests/test-portable-builder.py` passed 36 tests,
+including eight stream and acquisition fixtures. The standalone
+`python3 tests/test-stream-hash.py -v` passed the same eight fixtures.
+The GHCR recovery test and all `tests/test-*.sh` checks except
+`test-portable-account-container.sh` passed. Bash syntax, LF bytes and
+Python compilation were checked for the changed scripts.
+
+The Docker-backed GHCR check and portable account container check were not
+run because this environment has no usable Docker daemon. ARM64 paired
+measurements, representative seed and variant recovery tests, and Imager
+write/verify remain open. No production enablement is approved by these
+local results. Apply each lane's performance and compatibility gates
+independently before changing its frozen policy.
+
+### Guarded COW and cache status — 2026-12-24
+
+Base OS cache provenance and one retry for a confirmed invalid historical
+archive are implemented. The official raw image digest and size remain
+mandatory. Local acquisition and portable-builder fixtures passed.
+
+The guarded COW worker is wired into the variant worker with
+`cow_variants=0`. It includes device preflight, stream validation, guarded
+cleanup and an explicit recovery command. Local mock tests cover validation
+and cleanup. The integrated ARM64 worker and full device preflight passed on a private
+copy. Controlled multivariant build acceptance remains open. The file-copy
+lane remains the default.
+
+The Docker-backed GHCR fixture passed on the ARM64 builder with Docker
+29.10.2. It ran under the shared image-build lock and reported
+`GHCR_DOCKER_LOAD=PASS`. The real daemon accepted the control image,
+reported unpack errors for both corrupt layers, preserved the selected tag,
+and the cache invalidation and verified re-download check passed. The
+temporary test files and uniquely tagged images were cleaned up by the
+fixture. Earlier interrupted SSH transfers may have left empty task-owned
+directories under `/tmp/pib-ghcr-test-*`; inspect those separately.
+
+### ARM64 synthetic COW integration — 2026-12-24
+
+The isolated synthetic fixture passed on the ARM64 builder. It compared
+variant and provenance files against the file-copy lane, checked ext4,
+streamed the snapshot through Zstandard and independently verified decoded
+length and SHA-256. The seed digest remained unchanged. An undersized store
+was rejected, simulated interruption cleaned up, and an injected teardown
+failure retained state that the guarded recovery command removed.
+
+The fixture reported `COW_FIXTURE=PASS` under the shared build lock in a
+private mount namespace. It used synthetic files and did not publish or run
+the production build. It did not exercise the complete production image
+preflight, a real filesystem-exhaustion event, or an end-to-end multivariant
+build. COW remains disabled. The deployment-worker acceptance gate remains
+open until an appropriate controlled environment is available.
+
+The temporary synthetic staging directory was subsequently matched by
+file hashes and removed. The cleanup command reported
+`COW_STAGING_CLEANED` and `MATCHED_AND_CLEANED 1`.
+
+The separate WSL failure-guard fixture also passed. It filled a private
+16 MiB tmpfs to ENOSPC, confirmed the headroom guard rejected setup, and
+injected a missing snapshot target after loop allocation. Cleanup preserved
+the seed and detached the owned loops. WSL's kernel itself rejected a real
+snapshot target, and the same cleanup check passed there. These checks cover
+setup failure handling. They do not simulate exhaustion of a live snapshot
+during a production edit or compression.
+
+### ARM64 full preflight and worker — 2026-12-24
+
+The full device-aware preflight passed on a private copy of a published
+15,556,772,352-byte image. The separate worker fixture then invoked the
+guarded COW worker end to end on a private copy, including full preflight,
+direct Zstandard streaming and mapper health checks. Independent decoding
+matched the recorded raw length and SHA-256, the compressed hash matched,
+and the seed still matched the published raw digest. The fixture reported
+`COW_WORKER_FIXTURE=PASS`; both working and staging directories were removed.
+
+This used the published variant from the frozen lock. It did not run a fresh
+multivariant PIMOD build or publish an artifact. The controlled deployment
+build and enablement gate remain open. COW stays disabled by default.
+
+### ARM64 failure injection — 2026-12-24
+
+The isolated synthetic ARM64 fixture passed actual SIGTERM injection during
+the mounted edit and during the streaming compression process. It also
+exhausted a private 4 MiB tmpfs backing store and confirmed the snapshot
+failure was detected. The headroom guard was bypassed only inside this
+test to force the exhaustion. The seed stayed unchanged and owned resources
+were cleaned up. The test reported `COW_SIGNAL_FIXTURE=PASS`.
+
+The SSH connection reset during the first attempt. A later probe confirmed
+its temporary directories were gone. The repeat ran with a 180-second
+timeout and a persistent result log. Its exit status was 0, and the staging
+directory was removed after checking the file hashes and result.
+
+The remaining gate is a fresh controlled multivariant build on the single
+existing ARM64 builder during an authorized quiet window. The working
+builder and public publication remain unchanged, and COW stays disabled.
+
+### ARM64 non-seed worker acceptance fixture — 2026-12-24
+
+The isolated worker fixture passed on a private copy of the published
+`pib5edu` image. It extended only the private fixture lock to allow
+`pib4edu`, ran the guarded worker for that non-seed variant, passed the full
+device preflight, and independently decoded and verified the raw and
+compressed hashes. The private seed remained unchanged. The worker reported
+`COW_WORKER_FIXTURE=PASS`, and the working and staging directories were
+removed. The fixture changed no published inputs.
+
+This is a non-seed worker test using an existing published image. A fresh
+controlled multivariant PIMOD build on the existing builder remains the
+enablement gate. Schedule and isolate it as described in step 4. The
+file-copy default and publication and first-boot gates remain unchanged.
+
+### Controlled ARM64 multivariant acceptance — 2026-12-25
+
+Run `20261224T225244Z-v0.7.24-442240` built the fresh `pib5edu,pib4edu`
+matrix with Smart Chats enabled on the existing ARM64 NVMe builder. The
+private mount namespace used independent stage and data directories and a
+root-owned test recipe with `cow_variants=1`. The normal build lock was
+held by the worker. Candidates were never published. The test retained its
+private seed solely for independent verification.
+
+The worker reported `E2_LOCKED_MATRIX_PASS`. Both variants passed device
+preflight. The `pib4edu` stage completed through COW without file-copy
+fallback, and the final mapper status was `snapshot 216/2097152 16`.
+Independent compressed SHA-256, manifest checksum, decoded length and
+decoded SHA-256 checks passed for both candidates. The retained seed matched
+the `pib5edu` extracted identity. `ACCEPTANCE_VERIFIED=PASS` and exit 0
+were recorded, and the private work directory was removed.
+
+| Variant | Compressed SHA-256 | Extracted SHA-256 |
+| --- | --- | --- |
+| pib5edu | b55e8d57a3ea765fe30530cee698a8750441a045b0234f3b80e84bb2f1b09020 | 959616e1d37fdd3d6d9af20621692a30213ac305535ef0f6f681e523df4b3a7a |
+| pib4edu | 1ef4da7b0e52181011e8647309be1756be0c1813599e8d57c5ca79b34c9cdc91 | 02161275c05d79eb0c203e2a00a4cda2471cac35dd8f95a9a8e9504cafd3acc4 |
+
+Build wall time was 24 min 23 s, excluding preparation and independent
+verification. PIMOD took 13 min 40 s, PiShrink 2 min 39 s, seed compression
+2 min 50 s, and the COW variant stage 3 min 18 s. The last mapper status
+is a point sample and does not establish peak COW allocation. The worker
+reported 144203890688 free bytes at completion. This single acceptance run
+does not establish a performance advantage over file-copy.
+
+An earlier attempt stopped before PIMOD because the test compared extra
+staged files against the frozen subset. The comparison was corrected and
+the private work was cleaned before the successful fresh run. The file-copy
+default remains unchanged. Enabling COW for future prepared runs is a
+separate rollout decision. Publication and hardware first-boot checks remain
+required for release artifacts.
+
+### Cache decision revisited — 2026-12-25
+
+The generic cache `get` and `fetch` hit paths now copy and SHA-256
+in one pass into a private temporary file, then atomically replace the
+destination after verification. A failed check preserves the previous
+destination. The object lock remains held throughout. This removes one
+source read on these paths. The special historical Base OS archive hit
+continues to use its existing provenance and extracted-image verification
+flow. Cache import and independent downstream checks are unchanged.
+
+The Linux portable-builder suite passed 41 tests, including the new
+single-pass hit and corrupt-object destination-preservation test. No new
+ARM64 performance measurement was made for this exact implementation.
+
+Reflink support already exists in the non-seed variant worker via
+`cp --reflink=auto --sparse=always`. The builder's ext4 filesystem rejected
+`--reflink=always` in the earlier probe. Prepared-run forks use hard
+links for immutable input trees on the same filesystem. The generic
+download cache currently makes independent copies.
+
+Given infrequent Base OS changes and repeated preparations, a decoded
+Base OS cache is now a worthwhile guarded candidate. Key it by the official
+extracted SHA-256 and size, retain the archive and provenance, and publish
+only fully verified decoded objects atomically under the existing lock
+order. Materialize independent run inputs with a reflink where supported or
+a verified copy. Use hard links only after proving all consumers and aliases
+cannot mutate the shared inode. Preserve standalone prepared runs after
+eviction and the XZ fallback. Budget roughly 5.42 GiB per decoded version
+for the observed base, plus run copies and temporary space. Measure warm-hit
+cost against XZ decode and include integrity reads, retention and eviction
+before enabling. No decoded cache is implemented by this decision.
+
+## Remaining implementation and rollout
+
+Deliver the work in independently reviewable changes. Use the existing
+[validation commands](portable-builder-validation.md) after each change.
+Device-backed acceptance uses a disposable environment. Use the shared ARM64
+builder only in a separately authorized quiet window with fresh run IDs,
+isolated caches and output, known storage headroom and the production build
+lock. Capture the effective recipe digest, host and tool versions, before
+and after filesystem usage, result logs and both image identities. Keep
+the candidate and the Raspberry Pi Imager catalog private during testing.
+
+### 1. Qualify the integrated code on the renamed host
+
+- [ ] Prepare one new run from the neutral recipe with
+  `stream_zstd_hash=0`, `stream_xz_hash=0` and `cow_variants=0`.
+  Verify the staged and root-owned recipes agree, the four helper files
+  are frozen in the exact manifest, and an existing neutral-name run can
+  still validate and select the snapshot associated with its own manifest.
+  Confirm the new preparation resolves fresh source metadata and an
+  offline build or fork of frozen inputs survives cache eviction.
+- [ ] Record the base path for generic `Cache.get` and `Cache.fetch`.
+  With the object lock held, the digest and optional size are computed
+  during the copy to a private destination and promotion occurs after
+  verification. This removes one source read. Compare the exact new
+  implementation against the previous two-read path with real cache
+  objects under cold and warm pages. Verify hit transfer counters,
+  destination preservation, object integrity and fetch recovery when the
+  hit is corrupt. Keep the historical Base OS archive alias policy and
+  independent downstream verification. Do not infer this optimization's
+  gain from the earlier copy-only benchmark.
+- [ ] Qualify the compression and XZ options independently using the
+  [streaming acceptance sequence](#accepted-streaming-hash-implementation-sequence).
+  Keep Zstandard framing, preflight, exact count, full pipeline completion,
+  safe promotion and independent readback. For XZ, cover both official
+  compressed-digest and historical raw-digest cases. Change only the
+  passing flag in a new frozen recipe. To roll back, use the previous
+  policy for newly prepared runs and retain any failed attempt evidence.
+
+### 2. Prototype decoded Base OS caching
+
+- [ ] Start with the existing `pib-acquire-base-os` acquisition path and
+  `pib_download_cache.py` object and alias locks. Design a separate
+  decoded object namespace keyed by the catalog's official raw SHA-256
+  and byte length. Resolve the live catalog before lookup, retain the
+  XZ archive and its provenance independently, and let the currently
+  pinned metadata determine valid compressed digest and size where
+  supplied. A cache alias cannot establish that the current catalog
+  supplied the historical compressed digest. Document the lock order
+  across raw identity, archive object, decoded object and eviction.
+- [ ] Add a private same-filesystem decode target. Enforce the expected
+  length while decoding, verify the official raw digest, check decoder
+  success and written size, then atomically promote and record the
+  verified object. When the catalog omits a compressed digest, prototype
+  feeding the already verified miss decode to both cache publication and
+  run materialization so the archive is decoded once. Admit concurrent
+  readers only after the object is fully published. Leave incomplete
+  archive transfers resumable and keep the existing XZ lane as fallback.
+- [ ] Materialize an independent `inputs/base-os.img`. On ordinary
+  filesystems, hash while copying under the object lock. On filesystems
+  with verified clone support, clone explicitly and verify the resulting
+  bytes unless a separate immutable-storage verification design has
+  passed review. Charge about 5.42 GiB per observed decoded version,
+  plus the compressed object, write attempts and independently
+  materialized run inputs. Define byte and age limits and include decoded
+  objects and partials in dry-run cleanup and lock-aware eviction. A
+  prepared run and its forks must survive eviction and offline retry.
+- [ ] Extend the cache and acquisition fixtures for cold, warm and resumed
+  downloads, cache contention and concurrent eviction, truncated XZ,
+  incorrect catalog digest and size, same-length corruption, replacement
+  between lookup and read, interrupted writes, ENOSPC, and stale or
+  missing provenance. Confirm invalidation targets only the unchanged
+  corrupt object, the archive fallback gets one retry, and storage/I/O
+  errors preserve run state. Exercise old cache/run data without the new
+  decoded namespace. Use the Section 1 measurement gate with decode,
+  verification, materialization, peak allocation and retention costs
+  included. Disable new decoded writes and lookups to roll back. Prune
+  the new namespace through its own locks after checking for active users.
+
+### 3. Evaluate reflinks and writable working copies
+
+- [ ] Add a disposable same-filesystem probe matching the real source and
+  destination mounts. Compare an explicit successful reflink with a
+  verified sparse copy, and record failure on the current ext4 builder.
+  A clone has a separate inode. Check that writes, chmod, truncation,
+  deletion and cleanup on the clone cannot change the cache or frozen
+  input. Test cross-filesystem and clone-unsupported fallback and report
+  the actual lane. Keep independent verification at trust boundaries.
+  Existing prepared-run hard links are an input-tree mechanism and
+  require a full alias and ownership audit before any broader use.
+- [ ] Profile PIMOD's pinned `FROM` implementation, growth to `PUMP 40G`,
+  partition geometry, loop and mount setup, chroot writes, finalization and
+  PiShrink. Attribute base materialization, writeback and APT separately.
+  If PIMOD supports a verified precreated file, test a reflinked private
+  regular file first, with the original input mounted or opened read-only.
+  Verify the generated Pifile, exact input digest, filesystem layout and
+  post-shrink identity. Retain the current file path on ext4 or a clone
+  failure. Revert any experimental PIMOD wiring independently.
+- [ ] Treat device-mapper COW for a PIMOD working copy as a separate
+  feasibility experiment. The variant snapshot uses a fixed-size
+  already-shrunk seed. A larger PIMOD working image needs an explicit
+  design for reported geometry, growth and zero-fill, partition rescan,
+  write ordering and the file/loop assumptions in pinned PIMOD and
+  PiShrink. Measure write amplification and COW high-water across
+  APT, app install, finalization and shrink. Validate mount and device
+  identity, filesystem health, seed digest, interruption and disk
+  exhaustion, and cleanup in a disposable ARM64 setup. Stop if the
+  current interfaces require an unsafe larger origin, an unaudited tool
+  fork, or insufficient worst-case headroom. Keep the regular-file build
+  path as the recovery lane. Changing the device interface requires a
+  separate review and explicit rollout decision.
+
+### 4. Measure validator rereads at each boundary
+
+- [ ] Trace `pib-finalize-inputs`, `pib-prepare-inputs` completion and
+  `pib-build-control start` through the installed validator, then
+  `pib-build-worker` through the frozen validator. Trace prepared-run
+  fork validation separately through `verify-prepared`. Include
+  `pib-image-preflight`, candidate resume/repair, manifest generation
+  and publication as distinct consumers. For each pass, capture files,
+  logical bytes, backing-device reads, cache state, wall time, process
+  identity, the source of the expected digest, and the interval during
+  which other processes can change the bytes. Keep status polling on its
+  current inexpensive metadata path.
+- [ ] Start with repeated reads of the same stable descriptor within
+  one process, or combine a necessary copy with verification. For a
+  cross-stage change, first demonstrate that prior evidence is bound to
+  the exact opened bytes and selected recipe, is generated by a trusted
+  verifier, and stays valid across restart, cancellation and ownership
+  changes. An operator-owned JSON receipt, inode number, timestamp or
+  run ID cannot authorize a privileged skip. Retain independent
+  verification across operator-to-root, admitted-to-running worker,
+  guest/host transfer and candidate-to-publication boundaries without
+  protected immutable storage and an approved handoff design.
+- [ ] Benchmark Base OS, containers and payload reads separately.
+  Extend the frozen-lock and worker fixtures with same-size mutation,
+  swapped or replaced inode, symlink, incorrect receipt/recorded digest,
+  stale or interrupted evidence, old frozen recipe and a corrupt
+  candidate at publication. Require identical rejection and Imager
+  hash/size results. Accept a change only when it passes the Section 1
+  measurement gate. Revert to full validation at each boundary on
+  any integrity or compatibility regression.
+
+### 5. Decide the non-seed COW rollout
+
+- [ ] Carry forward the [controlled ARM64 result](#controlled-arm64-multivariant-acceptance--2026-12-25)
+  as historical correctness evidence for the prior recipe. Run a fresh
+  controlled candidate with the renamed recipe before flipping the default.
+  Verify current rendered work root, shared lock, mapper identity and
+  embedded paths. Use the education pair with a separate control
+  file-copy run from equivalent frozen inputs. Check both device
+  preflights, independent compressed and decoded hashes and sizes,
+  semantic variant/provenance equality, unchanged seed, mapper peak
+  allocation and actual progress through the COW lane.
+- [ ] On a disposable worker, confirm pre-edit setup failure returns to
+  file copy only after confirmed cleanup. Inject active snapshot
+  exhaustion, late I/O error, SIGTERM and teardown failure. Require no
+  eligible incomplete candidate, no removal of foreign devices, and a
+  retry only after owned resources are recovered. Record the released
+  lock, absent mappings and loops and restored storage headroom.
+- [ ] Compare paired COW/file-copy timing, physical I/O, and peak disk
+  use from the same seed. Require the established performance and safety
+  gates and independent Raspberry Pi Imager verification. Use
+  conditional enablement only after a separate rollout decision. To
+  roll back, set `cow_variants=0` for newly prepared runs, keep earlier
+  frozen configurations intact, and use the exact frozen helper's
+  guarded recovery for retained attempts once their worker has stopped.
+  KVM is evidence for the covered boot path. Release acceptance still
+  needs the required physical first-boot checks on authorized hardware.

@@ -119,6 +119,37 @@ class Cache:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
+    def _copy_verified(self, source, destination, key, size=None):
+        """Publish a private copy only after verifying the bytes written."""
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        temporary = None
+        try:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError(f"unsafe cache entry: {source}")
+                if size is not None and info.st_size != size:
+                    return False
+                out_fd, temporary = tempfile.mkstemp(dir=destination.parent)
+                observed, count = hashlib.sha256(), 0
+                with os.fdopen(out_fd, "wb") as output:
+                    for chunk in iter(lambda: stream.read(CHUNK), b""):
+                        count += len(chunk)
+                        if size is not None and count > size:
+                            return False
+                        observed.update(chunk)
+                        output.write(chunk)
+                if observed.hexdigest() != key or (size is not None and count != size):
+                    return False
+                os.replace(temporary, destination)
+                temporary = None
+                return True
+        finally:
+            if temporary is not None:
+                os.unlink(temporary)
+
     def get(self, key, destination, size=None):
         with self.lock(key):
             obj = self.objects / key
@@ -126,11 +157,10 @@ class Cache:
                 raise ValueError(f"unsafe cache entry: {obj}")
             if not obj.exists():
                 return False
-            if digest(obj) != key or (size is not None and obj.stat().st_size != size):
+            if not self._copy_verified(obj, destination, key, size):
                 print(f"CACHE_VERIFY_FAILURE sha256={key}")
                 return False
             self.record(key, "verified-local", obj.stat().st_size)
-            self._copy(obj, destination)
             return True
 
     def put(self, key, source, size=None, provenance="local"):
@@ -169,17 +199,84 @@ class Cache:
         return bool(SHA.fullmatch(key) and info.get("verified_image_sha256") == identity
                     and self.get(key, destination))
 
-    def fetch_image(self, url, identity, image_size, destination, archive_size=None):
+    def base_os_hit(self, identity, destination, archive_size):
+        # Caller holds the image lock. The object lock also excludes pruning.
+        alias = self.aliases / (identity + ".json")
+        if not regular(alias):
+            return None
+        try:
+            info = json.loads(alias.read_text(encoding="utf-8"))
+            key = info.get("sha256", "")
+            if not isinstance(key, str) or not SHA.fullmatch(key) or info.get("verified_image_sha256") != identity:
+                return None
+        except (ValueError, AttributeError):
+            return None
+        with self.lock(key):
+            obj = self.objects / key
+            meta = self.metadata / (key + ".json")
+            if not regular(obj) or not regular(meta):
+                return None
+            try:
+                record = json.loads(meta.read_text(encoding="utf-8"))
+                size = obj.stat().st_size
+                source = record.get("source", "")
+                if (record.get("sha256") != key or record.get("size") != size
+                        or (archive_size and size != archive_size)
+                        or urllib.parse.urlsplit(source).scheme != "https"):
+                    return None
+            except (ValueError, AttributeError, TypeError):
+                return None
+            self._copy(obj, destination)
+            self.record(key, "verified-local", size)
+            info = obj.stat()
+            return {"sha256": key, "size": size, "source": source, "status": "historical",
+                    "stamp": [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]}
+
+    def invalidate_base_os(self, identity, receipt):
+        if not SHA.fullmatch(identity):
+            raise ValueError("invalid image identity")
+        key = receipt.get("sha256", "")
+        if not SHA.fullmatch(key) or receipt.get("status") != "historical":
+            raise ValueError("invalid base OS receipt")
+        lock_key = hashlib.sha256(("image:" + identity).encode()).hexdigest()
+        with self.lock(lock_key), self.lock(key):
+            alias = self.aliases / (identity + ".json")
+            obj = self.objects / key
+            if not regular(alias) or not regular(obj):
+                return False
+            try:
+                current = json.loads(alias.read_text(encoding="utf-8"))
+            except ValueError:
+                return False
+            info = obj.stat()
+            stamp = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+            if (not isinstance(current, dict) or current.get("sha256") != key
+                    or current.get("verified_image_sha256") != identity or stamp != receipt.get("stamp")):
+                return False
+            alias.unlink()
+            obj.unlink()
+            (self.metadata / (key + ".json")).unlink(missing_ok=True)
+            return True
+
+    def fetch_image(self, url, identity, image_size, destination, archive_size=None, base_os=False):
         # The official extracted-image digest identifies the archive before its
         # compressed digest is known. Keep interrupted transfers under that key.
         if not SHA.fullmatch(identity) or urllib.parse.urlsplit(url).scheme != "https":
             raise ValueError("invalid image identity or URL")
         lock_key = hashlib.sha256(("image:" + identity).encode()).hexdigest()
         with self.lock(lock_key):
-            if self.alias_get(identity, destination):
+            if base_os:
+                hit = self.base_os_hit(identity, destination, archive_size)
+                if hit:
+                    print(f"BASE_OS_CACHE_HIT image_sha256={identity}")
+                    return hit
+            elif self.alias_get(identity, destination):
                 print(f"BASE_OS_CACHE_HIT image_sha256={identity}")
                 return
-            directory = safe_directory(self.partial / ("image-" + identity + "-resume"))
+            partial_key = ("image-" + identity + "-" + hashlib.sha256(
+                json.dumps([url, image_size, archive_size]).encode()).hexdigest()
+                if base_os else "image-" + identity)
+            directory = safe_directory(self.partial / (partial_key + "-resume"))
             archive = directory / "image.xz"
             if archive.is_symlink() or (archive.exists() and not regular(archive)):
                 raise ValueError("unsafe image partial")
@@ -223,16 +320,7 @@ class Cache:
             if archive_size is not None and archive.stat().st_size != archive_size:
                 raise ValueError("archive size mismatch; partial retained")
             try:
-                observed = hashlib.sha256()
-                received = 0
-                with lzma.open(archive, "rb") as stream:
-                    for chunk in iter(lambda: stream.read(CHUNK), b""):
-                        received += len(chunk)
-                        if received > image_size:
-                            raise ValueError("extracted image exceeds expected size")
-                        observed.update(chunk)
-                if received != image_size or observed.hexdigest() != identity:
-                    raise ValueError("extracted image size or SHA-256 mismatch")
+                validate_base_image(archive, identity, image_size)
             except (ValueError, EOFError, lzma.LZMAError):
                 archive.unlink(missing_ok=True)
                 directory.rmdir()
@@ -240,11 +328,17 @@ class Cache:
             key = digest(archive)
             self.put(key, archive, provenance=urllib.parse.urlsplit(url)._replace(query="", fragment="").geturl())
             self.alias_put(identity, key)
-            if not self.get(key, destination):
+            if base_os:
+                result = self.base_os_hit(identity, destination, archive_size)
+                if not result:
+                    raise ValueError("verified archive disappeared")
+                result["status"] = "observed"
+            elif not self.get(key, destination):
                 raise ValueError("verified archive disappeared")
             archive.unlink()
             directory.rmdir()
             print(f"BASE_OS_CACHE_MISS image_sha256={identity} transferred_bytes={transferred}")
+            return result if base_os else None
 
     def fetch(self, url, key, destination, size=None, allow_http=False):
         scheme = urllib.parse.urlsplit(url).scheme
@@ -256,9 +350,13 @@ class Cache:
             for path in (obj, part):
                 if path.is_symlink() or (path.exists() and not regular(path)):
                     raise ValueError(f"unsafe cache entry: {path}")
-            if obj.exists() and (digest(obj) != key or (size is not None and obj.stat().st_size != size)):
+            if obj.exists():
+                if self._copy_verified(obj, destination, key, size):
+                    self.record(key, urllib.parse.urlsplit(url)._replace(query="", fragment="").geturl(), obj.stat().st_size)
+                    print(f"CACHE_HIT sha256={key} transferred_bytes=0")
+                    return True
                 obj.unlink()
-            hit = obj.exists()
+            hit = False
             transferred = 0
             if not hit:
                 offset = part.stat().st_size if part.exists() else 0
@@ -417,7 +515,7 @@ class Cache:
         if not self.partial.exists():
             return
         for part in self.partial.iterdir():
-            match = re.fullmatch(r"image-([0-9a-f]{64})-[A-Za-z0-9_]+", part.name)
+            match = re.fullmatch(r"image-([0-9a-f]{64})-[A-Za-z0-9_-]+", part.name)
             if match and not part.is_symlink() and part.is_dir():
                 lock_key = hashlib.sha256(("image:" + match.group(1)).encode()).hexdigest()
                 try:
@@ -455,6 +553,21 @@ class Cache:
                 print(f"SKIP_BUSY {part.name}")
 
 
+def validate_base_image(archive, identity, image_size):
+    if not SHA.fullmatch(identity) or image_size <= 0:
+        raise ValueError("invalid image identity or size")
+    observed = hashlib.sha256()
+    received = 0
+    with lzma.open(archive, "rb") as stream:
+        for chunk in iter(lambda: stream.read(CHUNK), b""):
+            received += len(chunk)
+            if received > image_size:
+                raise ValueError("extracted image exceeds expected size")
+            observed.update(chunk)
+    if received != image_size or observed.hexdigest() != identity:
+        raise ValueError("extracted image size or SHA-256 mismatch")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -464,6 +577,20 @@ def main():
     fetch.add_argument("sha256")
     fetch.add_argument("destination", type=Path)
     fetch.add_argument("--size", type=int)
+    base = sub.add_parser("fetch-base-os")
+    base.add_argument("url")
+    base.add_argument("identity")
+    base.add_argument("image_size", type=int)
+    base.add_argument("destination", type=Path)
+    base.add_argument("receipt", type=Path)
+    base.add_argument("--archive-size", type=int)
+    invalidate = sub.add_parser("invalidate-base-os")
+    invalidate.add_argument("identity")
+    invalidate.add_argument("receipt", type=Path)
+    check = sub.add_parser("check-base-os")
+    check.add_argument("archive", type=Path)
+    check.add_argument("identity")
+    check.add_argument("image_size", type=int)
     image = sub.add_parser("fetch-image")
     image.add_argument("url")
     image.add_argument("identity")
@@ -506,6 +633,19 @@ def main():
     if args.action == "fetch":
         hit = cache.fetch(args.url, args.sha256, args.destination, args.size)
         print("CACHE_HIT" if hit else "CACHE_MISS")
+    elif args.action == "fetch-base-os":
+        result = cache.fetch_image(args.url, args.identity, args.image_size, args.destination,
+                                   args.archive_size, base_os=True)
+        atomic_json(args.receipt, result)
+    elif args.action == "invalidate-base-os":
+        receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+        print("BASE_OS_CACHE_INVALIDATED" if cache.invalidate_base_os(args.identity, receipt)
+              else "BASE_OS_CACHE_CHANGED")
+    elif args.action == "check-base-os":
+        try:
+            validate_base_image(args.archive, args.identity, args.image_size)
+        except (ValueError, EOFError, lzma.LZMAError):
+            raise SystemExit(3)
     elif args.action == "fetch-image":
         cache.fetch_image(args.url, args.identity, args.image_size, args.destination, args.archive_size)
     elif args.action == "get":

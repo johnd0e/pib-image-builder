@@ -121,6 +121,12 @@ required_recipe.update({
     "pib-lock-budget", "pib-fetch-ghcr-image.py", "pib-public-keys.py",
     "pib_download_cache.py", "pib-open-hardware-ids",
 })
+# New recipes freeze the optimization helpers together. Existing neutral-name
+# snapshots carry neither these helpers nor a worker that needs them.
+optimization_recipe = {"pib_hash_image_stream.py", "pib-stream-zstd",
+                       "pib-stream-hash-policy", "pib-cow-variant.py"}
+if optimization_recipe.intersection(names):
+    required_recipe.update(optimization_recipe)
 if set(names) != required_recipe:
     raise SystemExit("frozen recipe manifest has a missing or extra file entry")
 for item in entries:

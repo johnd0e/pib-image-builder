@@ -43,6 +43,11 @@ class HostPaths(unittest.TestCase):
         self.assertIn("stage='/var/lib/pib-image-build/data/stage'", result)
         self.assertIn("data='/srv/custom-data'", result)
         self.assertIn("image='/home/pib/app'", result)
+        cow = (ROOT / "recipe/pib-cow-variant.py").read_text()
+        rendered = host.bind_host_paths(cow, "pib-cow-variant.py", config)
+        self.assertIn('WORK_ROOT = Path("/srv/custom-data/work")', rendered)
+        self.assertIn('BUILD_LOCK = Path("/run/lock/pib-image-build.lock")', rendered)
+        self.assertIn('opt/pib-image/build-lock.json', rendered)
         with self.assertRaisesRegex(ValueError, "undeclared host path"):
             host.bind_host_paths(source, "unknown-helper", config)
 

@@ -39,6 +39,10 @@ files=(
   pib-acquire-containers
   pib-fetch-ghcr-image.py
   pib_download_cache.py
+  pib_hash_image_stream.py
+  pib-stream-zstd
+  pib-stream-hash-policy
+  pib-cow-variant.py
   pib-public-keys.py
   pib-acquire-assets
   pib-acquire-base-os

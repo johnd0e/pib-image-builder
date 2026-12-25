@@ -56,6 +56,13 @@ class CurrentNames(unittest.TestCase):
                 exec(contract, dict(Path=Path, hashlib=hashlib, root=root, run_dir=root,
                                     recipe_manifest={"files": files}))
             check(entries)
+            optimization_names = {"pib_hash_image_stream.py", "pib-stream-zstd",
+                                  "pib-stream-hash-policy", "pib-cow-variant.py"}
+            prior_recipe = [item for item in entries if Path(item["path"]).name not in optimization_names]
+            check(prior_recipe)
+            for name in sorted(optimization_names):
+                with self.subTest(missing_optimization_helper=name), self.assertRaises(SystemExit):
+                    check([item for item in entries if Path(item["path"]).name != name])
             for bad in (entries[1:], entries + [entries[0]],
                         entries + [dict(entries[0], path="recipe/pib-e2-retired")],
                         [dict(entries[0], path="recipe/../escape")] + entries[1:]):

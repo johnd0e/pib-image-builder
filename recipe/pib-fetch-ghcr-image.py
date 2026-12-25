@@ -6,9 +6,11 @@ import http.client
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -84,20 +86,63 @@ def file_digest(path):
     return "sha256:" + digest.hexdigest()
 
 
-def fetch_blob(base, descriptor, headers, cache, partial_path=None):
+def object_stamp(path):
+    """Return identity and change metadata without following symlinks."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"unsafe OCI cache entry: {path}")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def shared_hit_stamp(shared, key, size):
+    path = shared.objects / key
+    stamp = object_stamp(path)
+    if not stamp or stamp[2] != size:
+        return None
+    metadata = shared.metadata / (key + ".json")
+    if object_stamp(metadata) is None:
+        return None
+    try:
+        record = json.loads(metadata.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return None
+    return stamp if isinstance(record, dict) and record.get("sha256") == key and record.get("size") == size else None
+
+
+def invalidate_cached_hits(hits, diagnostics):
+    """Remove only unchanged objects used by the rejected import."""
+    identified = {value.split(":")[1] for value in diagnostics}
+    selected = [hit for hit in hits if hit[1] in identified] or hits
+    for shared, key, stamp in selected:
+        with shared.lock(key):
+            path = shared.objects / key
+            if object_stamp(path) != stamp:
+                print(f"OCI_CACHE_INVALIDATION_SKIPPED sha256={key} reason=changed", file=sys.stderr)
+                continue
+            path.unlink()
+            (shared.metadata / (key + ".json")).unlink(missing_ok=True)
+            print(f"OCI_CACHE_INVALIDATED sha256={key}", file=sys.stderr)
+
+
+def fetch_blob(base, descriptor, headers, cache, partial_path=None, verified_hit=False):
     digest = checked_digest(descriptor["digest"])
     size = descriptor["size"]
     if not isinstance(size, int) or size <= 0:
         raise ValueError("invalid blob size")
     path = cache / digest.split(":")[1]
-    if path.exists() and path.stat().st_size == size and file_digest(path) == digest:
+    stamp = object_stamp(path)
+    partial = partial_path or path.with_suffix(".partial")
+    object_stamp(partial)
+    if stamp and stamp[2] == size and (verified_hit or file_digest(path) == digest):
         print(f"OCI_BLOB_CACHE_HIT digest={digest} transferred_bytes=0", file=sys.stderr, flush=True)
         return path
     print(f"OCI_BLOB_CACHE_MISS digest={digest}", file=sys.stderr, flush=True)
     transferred = 0
     if path.exists() and path.stat().st_size >= size:
         path.unlink()
-    partial = partial_path or path.with_suffix(".partial")
     for attempt in range(1, 7):
         try:
             offset = partial.stat().st_size if partial.exists() else 0
@@ -147,6 +192,44 @@ def add_bytes(archive, name, data):
     archive.addfile(info, io.BytesIO(data))
 
 
+# Docker can report unpack failures while returning zero and printing a loaded tag.
+LOAD_ERROR = re.compile(
+    rb"error unpacking image|failed to (?:extract|unpack)|"
+    rb"content digest [^\r\n]{0,512}(?:not found|mismatch)|"
+    rb"unexpected (?:commit )?digest|error response from daemon", re.IGNORECASE
+)
+
+
+def inspect_docker_load_output(output, diagnostics=None):
+    """Forward diagnostics and detect errors across chunk boundaries."""
+    tail = b""
+    rejected = False
+    while True:
+        chunk = output.read(65536)
+        if not chunk:
+            break
+        combined = tail + chunk
+        rejected |= bool(LOAD_ERROR.search(combined))
+        if diagnostics is not None:
+            diagnostics.update(value.decode("ascii") for value in
+                               re.findall(rb"sha256:[0-9a-f]{64}", combined))
+        tail = combined[-1024:]
+        sys.stderr.write(chunk.decode("utf-8", errors="replace"))
+    sys.stderr.flush()
+    return rejected
+
+
+def finish_staged_image(staging, reference, promote):
+    try:
+        if promote:
+            subprocess.run(["docker", "tag", staging, reference], check=True,
+                           stdout=sys.stderr, stderr=sys.stderr)
+    finally:
+        # Only the unique tag created for this attempt may be removed.
+        subprocess.run(["docker", "image", "rm", staging], check=False,
+                       stdout=sys.stderr, stderr=sys.stderr)
+
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("Usage: pib-fetch-ghcr-image.py ghcr.io/OWNER/IMAGE:TAG CACHE_DIR")
@@ -189,62 +272,100 @@ def main():
     blobs = [config, *image["layers"]]
     shared_root = os.environ.get("PIB_IMAGE_CACHE_ROOT")
     paths = []
-    for item in blobs:
-        digest = checked_digest(item["digest"])
-        if shared_root:
-            shared = Cache(shared_root)
-            key = digest.split(":")[1]
-            # Materialize a run-local link while holding the same lock used by pruning.
-            with shared.lock(key):
-                path = fetch_blob(base, item, authenticated_headers, shared.objects, shared.partial / key)
-                shared.record(key, base, path.stat().st_size)
-                local = cache / key
-                if local.exists():
-                    local.unlink()
+    hits = []
+    linked_paths = []
+    try:
+        for item in blobs:
+            digest = checked_digest(item["digest"])
+            if shared_root:
+                shared = Cache(shared_root)
+                key = digest.split(":")[1]
+                # Materialize a run-local link while holding the same lock used by pruning.
+                with shared.lock(key):
+                    stamp = shared_hit_stamp(shared, key, item["size"])
+                    path = fetch_blob(base, item, authenticated_headers, shared.objects, shared.partial / key,
+                                      verified_hit=stamp is not None)
+                    shared.record(key, base, path.stat().st_size)
+                    local = cache / key
+                    if local.exists():
+                        local.unlink()
+                    try:
+                        os.link(path, local)
+                    except OSError as error:
+                        import errno
+                        import shutil
+                        if error.errno != errno.EXDEV:
+                            raise
+                        shutil.copyfile(path, local)
+                    linked_paths.append(local)
+                    if stamp is not None:
+                        hits.append((shared, key, object_stamp(path)))
+            else:
+                local = fetch_blob(base, item, authenticated_headers, cache)
+            paths.append((digest, local))
+        try:
+            configuration = json.loads(paths[0][1].read_bytes())
+            if (configuration.get("os"), configuration.get("architecture")) != ("linux", "arm64"):
+                raise ValueError("image config is not linux/arm64")
+        except (ValueError, AttributeError):
+            config_hits = [hit for hit in hits if hit[1] == paths[0][0].split(":")[1]]
+            invalidate_cached_hits(config_hits, {paths[0][0]})
+            raise
+        image_digest = digest_bytes(manifest_bytes)
+        descriptor = {
+            "mediaType": image["mediaType"], "digest": image_digest, "size": len(manifest_bytes),
+            "annotations": {"org.opencontainers.image.ref.name": reference, "io.containerd.image.name": reference},
+        }
+        # Load under an attempt-owned tag. The selected tag changes only after
+        # Docker's exit status and diagnostics have both passed.
+        import uuid
+        staging = reference.rsplit(":", 1)[0] + ":pib-image-stage-" + uuid.uuid4().hex
+        descriptor["annotations"] = {"org.opencontainers.image.ref.name": staging, "io.containerd.image.name": staging}
+        approved = False
+        try:
+            with tempfile.TemporaryFile() as output:
+                process = subprocess.Popen(["docker", "load"], stdin=subprocess.PIPE,
+                                           stdout=output, stderr=subprocess.STDOUT)
                 try:
-                    os.link(path, local)
-                except OSError as error:
-                    import errno
-                    import shutil
-                    if error.errno != errno.EXDEV:
-                        raise
-                    shutil.copyfile(path, local)
-        else:
-            local = fetch_blob(base, item, authenticated_headers, cache)
-        paths.append((digest, local))
-    configuration = json.loads(paths[0][1].read_bytes())
-    if (configuration.get("os"), configuration.get("architecture")) != ("linux", "arm64"):
-        raise ValueError("image config is not linux/arm64")
-    image_digest = digest_bytes(manifest_bytes)
-    descriptor = {
-        "mediaType": image["mediaType"], "digest": image_digest, "size": len(manifest_bytes),
-        "annotations": {"org.opencontainers.image.ref.name": reference, "io.containerd.image.name": reference},
-    }
-    # Docker's OCI importer consumes an OCI layout. Stream it to avoid a second large archive.
-    process = subprocess.Popen(["docker", "load"], stdin=subprocess.PIPE, stdout=sys.stderr, stderr=sys.stderr)
-    try:
-        assert process.stdin is not None
-        with tarfile.open(fileobj=process.stdin, mode="w|") as archive:
-            add_bytes(archive, "oci-layout", b'{"imageLayoutVersion":"1.0.0"}')
-            add_bytes(archive, "index.json", json.dumps({
-                "schemaVersion": 2, "manifests": [descriptor],
-            }).encode())
-            add_bytes(archive, "blobs/sha256/" + image_digest.split(":")[1], manifest_bytes)
-            for digest, path in paths:
-                archive.add(path, arcname="blobs/sha256/" + digest.split(":")[1], recursive=False)
-        process.stdin.close()
-        if process.wait() != 0:
-            raise RuntimeError("docker load failed")
-    except BaseException:
-        process.kill()
-        process.wait()
-        raise
-    for _, path in paths:
-        path.unlink(missing_ok=True)
-    try:
-        cache.rmdir()
-    except OSError:
-        pass
+                    assert process.stdin is not None
+                    with tarfile.open(fileobj=process.stdin, mode="w|") as archive:
+                        add_bytes(archive, "oci-layout", b'{"imageLayoutVersion":"1.0.0"}')
+                        add_bytes(archive, "index.json", json.dumps({
+                            "schemaVersion": 2, "manifests": [descriptor],
+                        }).encode())
+                        add_bytes(archive, "blobs/sha256/" + image_digest.split(":")[1], manifest_bytes)
+                        for digest, path in paths:
+                            archive.add(path, arcname="blobs/sha256/" + digest.split(":")[1], recursive=False)
+                    process.stdin.close()
+                    code = process.wait()
+                except BaseException:
+                    process.kill()
+                    process.wait()
+                    output.seek(0)
+                    diagnostics = set()
+                    if inspect_docker_load_output(output, diagnostics):
+                        invalidate_cached_hits(hits, diagnostics)
+                    raise
+                output.seek(0)
+                diagnostics = set()
+                rejected = inspect_docker_load_output(output, diagnostics)
+                if code != 0 or rejected:
+                    invalidate_cached_hits(hits, diagnostics)
+                    raise RuntimeError(f"docker load rejected: exit={code} diagnostic={rejected}")
+            finish_staged_image(staging, reference, True)
+            approved = True
+        finally:
+            if not approved:
+                finish_staged_image(staging, reference, False)
+        for _, path in paths:
+            path.unlink(missing_ok=True)
+        try:
+            cache.rmdir()
+        except OSError:
+            pass
+    finally:
+        for local in linked_paths:
+            local.unlink(missing_ok=True)
     print(registry_digest)
 
 

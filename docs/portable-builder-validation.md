@@ -10,6 +10,8 @@ and no existing `pib` account.
 
 ```bash
 python3 tests/test-portable-builder.py
+python3 tests/test-stream-hash.py
+python3 tests/test-cow-variant.py
 python3 tests/test-ghcr-recovery.py recipe/pib-fetch-ghcr-image.py
 python3 tests/test-ghcr-docker-load.py
 for check in tests/test-*.sh; do

@@ -1,14 +1,23 @@
 #!/bin/bash
 set -Eeuo pipefail
 
-if [[ "$#" -ne 3 ]]; then
-  echo 'Usage: pib-image-preflight IMAGE EXPECTED_VARIANT AUTHORIZED_KEYS' >&2
+cow=0
+if [[ "$#" -eq 5 && "$1" == --cow ]]; then
+  cow=1
+  token="$2"
+  image_bytes="$3"
+  python3 "$(dirname -- "$0")/pib-cow-variant.py" verify "$token" "$image_bytes"
+  image="/dev/mapper/pib-image-cow-$token"
+  expected_variant="$4"
+  authorized_keys="$5"
+elif [[ "$#" -eq 3 ]]; then
+  image="$1"
+  expected_variant="$2"
+  authorized_keys="$3"
+else
+  echo 'Usage: pib-image-preflight IMAGE EXPECTED_VARIANT AUTHORIZED_KEYS | --cow TOKEN BYTES VARIANT KEYS' >&2
   exit 2
 fi
-
-image="$1"
-expected_variant="$2"
-authorized_keys="$3"
 work=''
 loop=''
 current_stage='argument_validation'
@@ -26,7 +35,7 @@ cleanup() {
     mountpoint -q "$work/boot" && umount "$work/boot"
     mountpoint -q "$work/root" && umount "$work/root"
   fi
-  [[ -z "$loop" ]] || losetup -d "$loop"
+  [[ -z "$loop" || "$cow" -eq 1 ]] || losetup -d "$loop"
   [[ -z "$work" ]] || rm -rf -- "$work"
   return "$rc"
 }
@@ -35,32 +44,56 @@ trap cleanup EXIT
 begin_stage host_guard
 rootfs_source="$(findmnt -nro SOURCE /)"
 [[ "$rootfs_source" == "${PIB_IMAGE_EXPECTED_ROOT_DEVICE:-/dev/nvme0n1p2}" ]] || { echo "Refusing: preflight host root is $rootfs_source, expected NVMe." >&2; exit 20; }
-[[ -s "$image" && -s "$authorized_keys" ]] || { echo 'Image or expected authorized_keys file is missing.' >&2; exit 21; }
+[[ ( ( "$cow" -eq 1 && -b "$image" ) || ( "$cow" -eq 0 && -s "$image" ) ) && -s "$authorized_keys" ]] || { echo 'Image or expected authorized_keys file is missing.' >&2; exit 21; }
 case "$expected_variant" in
   pib4advanced|pib4edu|pib5advanced|pib5edu|pib5museum) ;;
   *) echo "Unsupported expected hardware variant: $expected_variant" >&2; exit 22 ;;
 esac
-[[ -z "$(losetup -j "$image")" ]] || { echo 'Image is already attached to a loop device.' >&2; exit 23; }
+[[ "$cow" -eq 1 || -z "$(losetup -j "$image")" ]] || { echo 'Image is already attached to a loop device.' >&2; exit 23; }
 
 begin_stage loop_attach
 echo "Image preflight: $image; expected variant=$expected_variant"
-loop="$(losetup --find --show --read-only --partscan "$image")"
+if (( cow )); then
+  loop="$image"
+else
+  loop="$(losetup --find --show --read-only --partscan "$image")"
+fi
 udevadm settle
+p1="${loop}p1"
+p2="${loop}p2"
+partition_id() {
+  if (( cow )); then
+    python3 - "$image" "$1" <<'PYID'
+import json, subprocess, sys
+table = json.loads(subprocess.check_output(["sfdisk", "--json", sys.argv[1]]))["partitiontable"]
+index = int(sys.argv[2])
+part = table["partitions"][index - 1]
+if table["label"] == "gpt":
+    print(part["uuid"])
+elif table["label"] == "dos":
+    print(f'{int(table["id"], 16):08x}-{index:02x}')
+else:
+    raise SystemExit("unsupported partition table")
+PYID
+  else
+    lsblk -nro PARTUUID "${loop}p$1" | tr -d '[:space:]'
+  fi
+}
 begin_stage partition_layout
 lsblk -o NAME,TYPE,SIZE,FSTYPE,PARTUUID "$loop"
-[[ "$(lsblk -nro FSTYPE "${loop}p1" | tr -d '[:space:]')" == vfat ]]
-[[ "$(lsblk -nro FSTYPE "${loop}p2" | tr -d '[:space:]')" == ext4 ]]
-[[ -n "$(lsblk -nro PARTUUID "${loop}p1" | tr -d '[:space:]')" ]]
-[[ -n "$(lsblk -nro PARTUUID "${loop}p2" | tr -d '[:space:]')" ]]
+[[ "$(blkid -p -s TYPE -o value "$p1")" == vfat ]]
+[[ "$(blkid -p -s TYPE -o value "$p2")" == ext4 ]]
+[[ -n "$(partition_id 1)" ]]
+[[ -n "$(partition_id 2)" ]]
 
 begin_stage ext4_integrity
 echo 'Read-only ext4 integrity check:'
-e2fsck -fn "${loop}p2"
+e2fsck -fn "$p2"
 begin_stage read_only_mounts
 work="$(mktemp -d /mnt/pib-preflight.XXXXXX)"
 mkdir "$work/root" "$work/boot"
-mount -o ro,noload "${loop}p2" "$work/root"
-mount -o ro "${loop}p1" "$work/boot"
+mount -o ro,noload "$p2" "$work/root"
+mount -o ro "$p1" "$work/boot"
 rootfs="$work/root"
 
 begin_stage image_configuration
@@ -409,6 +442,6 @@ systemctl --root="$rootfs" is-enabled rpi-resize.service >/dev/null
 
 printf 'PREFLIGHT_PASS variant=%s p1=%s p2=%s image_bytes=%s\n' \
   "$expected_variant" \
-  "$(lsblk -nro PARTUUID "${loop}p1" | tr -d '[:space:]')" \
-  "$(lsblk -nro PARTUUID "${loop}p2" | tr -d '[:space:]')" \
-  "$(stat -c %s "$image")"
+  "$(partition_id 1)" \
+  "$(partition_id 2)" \
+  "$image_bytes"

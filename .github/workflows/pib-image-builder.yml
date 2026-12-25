@@ -61,6 +61,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/test-portable-builder.py
+          python3 tests/test-stream-hash.py
+          python3 tests/test-cow-variant.py
           python3 tests/test-current-recipe-names.py
           python3 tests/test-host-path-contract.py
           python3 tests/test-host-entrypoints.py

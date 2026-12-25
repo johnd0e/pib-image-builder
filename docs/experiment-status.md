@@ -20,7 +20,7 @@ or requirement changes, or when new evidence contradicts the result.
 - **Optimization measurements**  - full-size ARM64 compression/hash, XZ and
   cache-copy trials are recorded in the [optimization plan](build-optimization-plan.md).
   Compression reduced median stage time by 22.4% with higher CPU use.
-  XZ results varied; cache-copy changes are deferred. Six PIMOD stage durations
+  XZ results varied. The generic cache now verifies during the copy and still needs an exact-implementation benchmark. Six PIMOD stage durations
   are recorded. Repeat measurements when evaluating a specific change.
 - **Documentation structure assessment**  - inventory, dependencies and
   recommendations are recorded in the [review](documentation-structure-review.md).
@@ -41,14 +41,15 @@ or requirement changes, or when new evidence contradicts the result.
   scheduling and verify queued/running cancellation and detached worker outcomes
   in a separate lab repository and runner. See [the plan](worker-retention-scheduling-cancellation-checks-plan.md).
   Historical job gaps do not establish fairness or cancellation.
-- **Optimization rollout**  - guarded streaming hash implementation and
-  end-to-end validation remain open. XZ adoption needs representative hit/miss
-  and failure checks. PIMOD substep profiling, COW, seed recovery and codec
-  proposals remain gated work. See the [optimization plan](build-optimization-plan.md).
-- **Integrity handling**  - Docker can return zero with unpack errors. The
-  decision to inspect output is recorded in the [cache plan](portable-builder-and-shared-cache-plan.md).
-  Implement and test rejection of these errors before closing that change.
-  Bounded XZ prototype results are recorded there; production adoption remains open.
+- **Optimization rollout**  - streaming Zstandard and XZ and non-seed COW
+  are implemented behind frozen options that default to off. The prior
+  controlled COW build passed for the education pair. The renamed recipe
+  needs its own controlled comparison and enablement decision. Decoded
+  Base OS caching, PIMOD working copies and validator reads have separate
+  implementation and acceptance gates. See the [implementation sequence](build-optimization-plan.md#remaining-implementation-and-rollout).
+- **Integrity handling**  - the GHCR helper checks Docker's exit status
+  and scans output for known unpack and content errors. The shared cache
+  policy and production acceptance scope are in the [cache plan](portable-builder-and-shared-cache-plan.md).
 - **Physical first boot and rollback**  - verify on authorized hardware when
   accepting a new image or performing a rollback. A successful build alone
   does not establish either result.

@@ -1,0 +1,4 @@
+# Frozen with the recipe. Set each value to 1 only after its own acceptance gates pass.
+stream_zstd_hash=0
+stream_xz_hash=0
+cow_variants=0
