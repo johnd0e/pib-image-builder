@@ -108,7 +108,8 @@ and provenance for immutable artifact lookup.
 
 The manually dispatched **Test PIB image boot** workflow boots a single
 candidate from an immutable build run. It uses ARM64 KVM and a Debian cloud
-kernel with virtio devices. The source image is decompressed into a private
+kernel with virtio devices and an emulated xHCI USB controller. A virtual
+USB keyboard creates a guest USB bus without attaching host devices. The source image is decompressed into a private
 job directory. Its root partition is expanded on that copy to simulate the
 Pi first-boot resize, and the guest writes only to a disposable qcow2 overlay.
 Network access is restricted by QEMU. A test-only NoCloud seed and an explicit

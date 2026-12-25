@@ -74,6 +74,8 @@ echo PIB_BOOT_TEST=OBSERVER_STARTED
 for ((i=0; i<@SECONDS@; i+=5)); do
   state="$(systemctl show pib-first-boot.service -p ActiveState --value)"
   if [[ "$state" == active ]]; then
+    [[ -d /dev/bus/usb ]] || { echo PIB_BOOT_TEST=USB_MISSING; systemctl poweroff --no-block; exit 1; }
+    echo PIB_BOOT_USB=AVAILABLE
     for path in /usr/local/sbin/pib-first-boot /etc/NetworkManager/dispatcher.d/99-pib-update-ip; do
       [[ -x "$path" ]] || { echo PIB_BOOT_TEST=RENAMED_PATH_MISSING; systemctl poweroff --no-block; exit 1; }
     done
@@ -119,6 +121,7 @@ for ((i=0; i<@SECONDS@; i+=10)); do
   fi
   if [[ -s /var/lib/pib-image/firstboot-complete ]] || (( stage_seen >= 180 )); then
     echo PIB_BOOT_DIAGNOSTIC=BEGIN
+    if [[ -d /dev/bus/usb ]]; then echo PIB_BOOT_USB=AVAILABLE; else echo PIB_BOOT_USB=MISSING; fi
     systemctl show pib-first-boot.service -p ActiveState -p SubState -p ExecMainStatus
     timeout 20 docker ps -a --format 'CONTAINER {{.Names}} {{.Status}}' || true
     timeout 20 docker ps -aq | while read -r id; do
@@ -219,7 +222,7 @@ def prepare_kit(job, partition, seconds, diagnose=False):
     (init / "bin/busybox").chmod(0o755)
     (init / "bin/sh").symlink_to("busybox")
     module_paths = []
-    for name in ("virtio_pci", "virtio_blk", "ext4", "virtio_net", "overlay"):
+    for name in ("virtio_pci", "virtio_blk", "ext4", "virtio_net", "overlay", "xhci_pci"):
         lines = output("modprobe", "-d", root, "-S", version, "--show-depends", name)
         for line in lines.splitlines():
             if line.startswith("insmod "):
@@ -319,6 +322,7 @@ def main():
                 "-drive", f"if=none,id=modules,format=raw,readonly=on,file={modules}",
                 "-device", "virtio-blk-pci,drive=modules",
                 "-netdev", "user,id=net,restrict=on", "-device", "virtio-net-pci,netdev=net,romfile=",
+                "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0",
                 "-no-reboot"]
         print("BOOT_STAGE=guest", flush=True)
         with (job / "qemu.log").open("wb") as log:
@@ -335,7 +339,7 @@ def main():
                                 b"PIB_BOOT_TEST=PASS", b"PIB_BOOT_TEST=UI_UNAVAILABLE",
                                 b"PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED", b"PIB_BOOT_TEST=TIMEOUT",
                                 b"PIB_BOOT_TEST=RENAMED_PATH_MISSING", b"PIB_BOOT_TEST=RENAMED_UNIT_MISSING",
-                                b"PIB_BOOT_TEST=OLD_PATH_PRESENT", b"PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED",
+                                b"PIB_BOOT_TEST=OLD_PATH_PRESENT", b"PIB_BOOT_TEST=USB_MISSING", b"PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED",
                                 b"PIB_BOOT_TEST=DIAGNOSTIC_TIMEOUT")):
                             terminal_at = terminal_at or time.monotonic()
                             if time.monotonic() - terminal_at > 20:
@@ -356,7 +360,7 @@ def main():
         if args.diagnose:
             for line in text.splitlines():
                 if line.startswith(("CONTAINER ", "STATE ", "DOCKER_PROCESS ",
-                                    "ActiveState=", "SubState=", "ExecMainStatus=", "PIB_BOOT_ERROR=")):
+                                    "ActiveState=", "SubState=", "ExecMainStatus=", "PIB_BOOT_ERROR=", "PIB_BOOT_USB=")):
                     print(line[:300], flush=True)
         expected = "PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED" if args.diagnose else "PIB_BOOT_TEST=PASS"
         require(expected in markers,
