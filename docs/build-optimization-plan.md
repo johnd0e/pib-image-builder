@@ -1234,3 +1234,25 @@ checks remain verified only in WSL. This ARM run did not perform a full
 preparation or measure throughput. The workflow now explicitly requires an
 unprivileged runner and never invokes sudo. No host configuration or
 production cache policy was changed.
+
+### Eliminate repeated protected-cache reads (2026-12-25)
+
+The [private prototype](../tests/experiments/hardlink-prototype.py) now hashes
+and checks size while publishing a new object. Cache hits, link creation and
+eviction inspect the protected object's type, owner, mode and size without
+reading its contents. This relies on the cache directory being writable only
+by the trusted publisher and on published objects having no writable handles
+or aliases. The prototype is not installed on the builder.
+
+The WSL root and same-user fixtures passed. Tests forbid SHA-256 calls during
+cache hits, linking and eviction, and simulate same-size privileged corruption
+to demonstrate that metadata checks alone cannot detect it. The existing
+`pib-validate-build-lock` still hashes the run image against the build lock
+during finalization and before building. Keep that check for the proposed
+integration. On a confirmed digest failure, invalidate the protected cache
+entry before retrying; do not loop on a corrupt entry. A real helper must
+also bind the validated inode to the consumer and enforce trusted paths.
+
+The optimization removes an extra full read from the helper. It does not
+remove the downstream validator read. No full-size timing or ARM64 privileged
+acceptance was performed for this revision.

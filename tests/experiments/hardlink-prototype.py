@@ -12,6 +12,7 @@ import secrets
 import stat
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 CHUNK = 1024 * 1024
 
@@ -47,7 +48,7 @@ class Prototype:
         finally:
             os.close(fd)
 
-    def verify(self, name, size):
+    def inspect(self, name, size):
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                      dir_fd=self.fd)
         with os.fdopen(fd, "rb") as stream:
@@ -55,18 +56,15 @@ class Prototype:
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.owner_uid
                     or info.st_mode & 0o222 or info.st_size != size):
                 raise ValueError("unsafe cache object")
-            digest = hashlib.sha256()
-            for chunk in iter(lambda: stream.read(CHUNK), b""):
-                digest.update(chunk)
-            if digest.hexdigest() != name:
-                raise ValueError("cache digest mismatch")
+            # Only this publisher may create entries in the protected directory.
+            # Content was hashed before atomic publication. Do not reread it here.
             return info
 
     def publish(self, source, name, size):
         identity(name, size)
         with self.lock():
             try:
-                self.verify(name, size)
+                self.inspect(name, size)
                 return "hit"
             except FileNotFoundError:
                 pass
@@ -97,7 +95,7 @@ class Prototype:
     def link(self, name, size, run_fd):
         identity(name, size)
         with self.lock():
-            source = self.verify(name, size)
+            source = self.inspect(name, size)
             # Fixed destination name. Never remove entries in the untrusted run directory.
             os.link(name, "base.img", src_dir_fd=self.fd, dst_dir_fd=run_fd,
                     follow_symlinks=False)
@@ -112,7 +110,7 @@ class Prototype:
     def evict(self, name, size):
         identity(name, size)
         with self.lock():
-            info = self.verify(name, size)
+            info = self.inspect(name, size)
             if info.st_nlink != 1:
                 return False
             os.unlink(name, dir_fd=self.fd)
@@ -151,8 +149,10 @@ def main():
                 raise AssertionError("oversized input accepted")
             assert not (cache / name).exists()
             assert helper.publish(io.BytesIO(data), name, len(data)) == "published"
-            assert helper.publish(io.BytesIO(data), name, len(data)) == "hit"
-            helper.link(name, len(data), run_fd)
+            # Cache hits, linking and eviction must not compute another digest.
+            with patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected hash")):
+                assert helper.publish(io.BytesIO(data), name, len(data)) == "hit"
+                helper.link(name, len(data), run_fd)
             assert os.path.samestat((cache / name).stat(), (run / "base.img").stat())
             try:
                 helper.link(name, len(data), run_fd)
@@ -171,8 +171,26 @@ os.unlink(p)
             assert not helper.evict(name, len(data))
             subprocess.run(["runuser", "-u", "nobody", "--", "python3", "-c",
                             code, str(run / "base.img")], check=True)
-            assert helper.evict(name, len(data))
+            with patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected hash")):
+                assert helper.evict(name, len(data))
             assert not (cache / name).exists()
+
+            # Simulate storage or privileged modification. Metadata alone cannot
+            # detect this; the downstream full-image digest must still reject it.
+            assert helper.publish(io.BytesIO(data), name, len(data)) == "published"
+            obj = cache / name
+            obj.chmod(0o644)
+            with obj.open("r+b") as stream:
+                stream.write(b"X")
+            obj.chmod(0o444)
+            helper.link(name, len(data), run_fd)
+            with (run / "base.img").open("rb") as stream:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(CHUNK), b""):
+                    digest.update(chunk)
+            assert digest.hexdigest() != name
+            (run / "base.img").unlink()
+            assert helper.evict(name, len(data))
         finally:
             os.close(run_fd)
             helper.close()
@@ -194,8 +212,10 @@ def same_user_fixture():
         run_fd = os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             assert helper.publish(io.BytesIO(data), name, len(data)) == "published"
-            assert helper.publish(io.BytesIO(data), name, len(data)) == "hit"
-            helper.link(name, len(data), run_fd)
+            # Cache hits, linking and eviction must not compute another digest.
+            with patch.object(hashlib, "sha256", side_effect=AssertionError("unexpected hash")):
+                assert helper.publish(io.BytesIO(data), name, len(data)) == "hit"
+                helper.link(name, len(data), run_fd)
             assert os.path.samestat((cache / name).stat(), (run / "base.img").stat())
             assert not helper.evict(name, len(data))
             (run / "base.img").unlink()
