@@ -19,7 +19,7 @@ description: Provision, register, verify, or transfer a self-hosted PIB image-bu
    `STAGE/cache/downloads`, `/var/lib/pib-image-build/data` and
    `HOME/.local/state/pib-image-http` after the naming change. Existing hosts
    retain their effective paths, including old defaults. Follow the
-   [cutover plan](../../docs/e2-host-cutover-plan.md) and preserve data and
+   [cutover plan](../../docs/portable-builder.md#existing-hosts-and-rollback) and preserve data and
    publication records.
 3. Follow [runner operations](../../docs/runner-operations.md) for registration
    or transfer. Use a distinct installation directory for an additional

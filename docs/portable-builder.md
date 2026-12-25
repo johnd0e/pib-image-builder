@@ -147,27 +147,15 @@ limits unset until cold and warm runs establish a safe limit.
 
 ## Existing hosts and rollback
 
-1. Stop scheduling new jobs and drain workers. Record the current account,
-   root PARTUUID, stage and data paths, publication index, release markers
-   and lock inode. Back up settings, the trusted selector and recipe
-   snapshots, root-owned helpers, sudoers, systemd and tmpfiles definitions
-   in a root-owned backup directory.
-2. Follow the [host cutover procedure](e2-host-cutover-plan.md) before
-   installing the renamed helpers. Preserve the effective stage, cache, data
-   and HTTP state paths. `export-upgraded-config --http-device /dev/DEVICE` prints the explicit settings
-   without modifying the installed file. Back up the original before installing
-   the reviewed output as root. The old implicit HTTP path is retained.
-3. Stage the new recipe and refresh the root-owned helpers only after draining
-   the old lock users. Do not reuse prepared runs with retired or mixed names.
-   Follow the cutover procedure for the lock and service transition.
-4. Verify the run IDs and publication index, then check the
-   [installed host](host-setup.md#verify-the-build-host) before resuming
-   scheduling. Never replace or delete an active lock inode.
-5. For rollback, drain workers again. Restore the backed-up settings,
-   helpers and service definitions together, including the trusted
-   selector and snapshots. Verify lock ownership, storage, service and
-   host health before resuming. Keep the cache and immutable runs until
-   the restored host is verified.
+Back up settings, the trusted selector and recipe snapshots, root-owned helpers, sudoers, systemd and tmpfiles definitions in a root-owned backup directory. Record the account, root PARTUUID, storage paths, publication index, release markers and lock inode.
+
+### Maintenance window and service transition
+
+Disable affected workflows and external triggers, including tag pushes and manual publication. Pause manual preparation, builds, flash and cleanup. Inspect queued jobs, approval waits and release uploads. Drain or cancel work and verify detached preparation and build units have exited. Check processes, open files and nonblocking lock probes in the normal lock order. Stop the idle runner and HTTP service, then back up the publication index. Keep admission closed if writers remain.
+
+Preserve effective storage paths, including implicit defaults. Verify filesystem identities, lock ownership and inode, and retained artifact checksums. Install the reviewed host configuration and rendered tmpfiles rule; refresh helpers and sudoers with the trusted selector and snapshot in place. Validate sudoers and systemd units. The HTTP unit is installed separately from helper refresh. Preserve its enablement and reviewed drop-ins; use an explicit port Environment setting for a custom port, with no EnvironmentFile. Restart it through the documented service helper and check health, feed, icon and artifact.
+
+Align the runner label with all workflow routes before reopening admission. Use a fresh local canary and verify the host and publication index. An Actions canary publishes to the LAN even when release upload is disabled; obtain authorization for LAN publication before dispatch. For rollback, freeze and drain again, restore the saved configuration, helpers, selector, snapshots, sudoers, tmpfiles and HTTP unit together, then restore matching workflow routing and runner label. Verify host health and a fresh canary before reopening. Preserve valid publication records and immutable inputs. Do not reuse pre-transition jobs or replace active lock inodes.
 
 ## Changing portable settings
 

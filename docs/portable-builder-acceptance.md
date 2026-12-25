@@ -45,10 +45,10 @@ bash scripts/pib-cache.sh inspect | tee "$evidence/cache-before.log"
 for temperature in cold warm; do
   bash scripts/prepare-run.sh prepare --ci --version "$VERSION" --variant pib5edu \
     2>&1 | tee "$evidence/$temperature-prepare.log"
-  run="$(sed -n 's/^E2_INPUT_PREPARATION_PASS run_id=//p' "$evidence/$temperature-prepare.log" | tail -n 1)"
+  run="$(sed -n 's/^PIB_IMAGE_INPUT_PREPARATION_PASS run_id=//p' "$evidence/$temperature-prepare.log" | tail -n 1)"
   [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9A-Za-z.-]+-[0-9]+$ ]]
   printf '%s\n' "$run" >"$evidence/$temperature-run-id"
-  bash "$stage/recipe/pib-e2-validate-build-lock" "$stage/runs/$run/build-lock.json" \
+  bash "$stage/recipe/pib-validate-build-lock" "$stage/runs/$run/build-lock.json" \
     2>&1 | tee "$evidence/$temperature-validation.log"
   bash scripts/build-image.sh "$run" pib5edu 21600 \
     2>&1 | tee "$evidence/$temperature-build.log"
@@ -108,7 +108,7 @@ cold="$(cat "$evidence/cold-run-id")"
 bash scripts/prepare-run.sh fork --ci "$cold" 2>&1 | tee "$evidence/fork.log"
 ```
 
-Extract the new run ID from the `E2_PREPARED_RUN_FORK_PASS` line and validate
+Extract the new run ID from the `PIB_IMAGE_PREPARED_RUN_FORK_PASS` line and validate
 its lock with the staged validator. Compare its input hashes with the original
 lock and confirm the original run remains unchanged. The fork should perform
 no asset downloads. Record the results and any failures in the validation

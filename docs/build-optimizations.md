@@ -2,8 +2,7 @@
 
 This guide summarizes the current behavior and rollout limits. The
 [optimization assessment](build-optimization-assessment.md) records measurements and gates.
-The [shared cache plan](portable-builder-and-shared-cache-plan.md) records
-the cache and source decisions.
+Cache and source decisions are described below.
 
 ## Streaming hashes
 
@@ -49,9 +48,9 @@ compressed digest was observed during this preparation or retrieved from
 historical cache metadata. The catalog URL and archive source are recorded
 separately. The decoded image is checked against the official raw digest and
 size. A confirmed invalid historical archive is invalidated under its locks
-and downloaded once more. Filesystem failures stop preparation.
+and downloaded once more. A historical Base OS hit with a different expected compressed size is a cache miss. Filesystem failures stop preparation.
 
-Model cache policy remains unchanged. Existing installer checks apply.
+Small installers and signing keys remain live downloads. There is no generic stale-source fallback. Model cache policy remains unchanged. Existing installer checks apply.
 Independent model cache-hit hash passes are outside the accepted scope.
 
 ## Other optimization boundaries

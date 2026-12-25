@@ -104,7 +104,7 @@ Acceptance criteria
 
 ## Assess long-running operation, cache retention and build cancellation
 
-**Status:** Cache eviction and partial cleanup are verified on isolated fixtures. Scheduling and Actions cancellation remain open. See [results](worker-retention-scheduling-cancellation-checks-results.md).
+**Status:** Cache eviction and partial cleanup are verified on isolated fixtures. Scheduling and Actions cancellation remain open. See [cache validation](portable-builder-validation.md).
 
 Cache age, size and free-space policies, preview/apply and protection for locked
 entries already exist. Check whether cleanup is sufficient on the actual
@@ -133,7 +133,16 @@ Acceptance criteria
 Implementation is deployed. Normal builds and local lock fixtures passed.
 The remaining work is the [acceptance experiment](builder-admission-plan.md#acceptance-experiment)
 on an isolated worker, covering contention, cancellation, failure, lock release
-and recovery. Record results in the [verification results](builder-serialization-checks-results.md).
+and recovery. Record results in the [acceptance record](builder-admission-plan.md#acceptance-results).
+
+Contention can occur when separate workflow runs interleave preparation,
+builds or recipe staging. A normal build does not exercise the waiting path.
+On a disposable systemd worker, hold one real operation briefly and start a
+distinct request. Verify the wait marker, unchanged inputs and one successful
+continuation after release. Repeat for cancellation of the waiter and failure or
+explicit stop of the active worker, then verify lock release and a fresh retry.
+Record unit IDs, exit states and duplicate prevention. Do not publish or hold
+a lock for 600 seconds; controlled-clock fixtures cover the old limit.
 
 This acceptance is a prerequisite for automatic recipe synchronization and
 for validating privilege separation. Keep the existing stage-before-build
@@ -230,44 +239,15 @@ Acceptance criteria
 - Record whether the resulting image can pass the existing validation and
   offline first-boot checks, and recommend whether to pursue this route.
 
-## Evaluate a simpler documentation structure
+## Maintain documentation structure
 
-Map the maintained documentation files and their links and dependencies.
-Identify each document's audience, purpose and source of truth. Look for
-overlapping instructions, redundant navigation and paths that require
-readers to visit several documents to complete a task.
-
-Assess whether some procedural documents would be more useful as agent skills.
-Identify candidates and keep human-facing guidance and shared reference material accessible.
-
-Assess which documents can be merged, shortened or removed while keeping
-essential instructions and technical explanations easy to find. Prefer a
-short entry point and clear ownership of each topic.
-
-Acceptance criteria
-
-- Produce a dependency map showing entry points and links between documents.
-- Identify duplication, contradictions and documents with no useful inbound
-  links or distinct purpose.
-- Propose a smaller structure and explain the trade-offs, including how to
-  preserve useful content and update links.
-- Assess which procedures belong in skills and which guidance should remain in
-  documentation, including how to avoid duplication.
-- Record the recommended changes for review before restructuring.
+The structure assessment is complete. Review navigation and ownership when a concrete duplicated or conflicting procedure is found. Keep operational guidance in its owning guide and concise agent instructions in skills.
 
 ## Simplify redundant builder names
 
-Test fixtures and active build-time recipes have been renamed. The unlocked route was removed. See the [recipe naming migration plan](recipe-naming-migration-plan.md). Installed helper names require a separate compatibility review.
+Test fixtures and active build-time recipes have been renamed. The unlocked route was removed. See the [host guide](portable-builder.md). Update the PIB 2 boot diagnostic helper to read the current service and log names, and verify its pinned SD inspector independently.
 
-Review the use of `e2` in recipe, script, workflow and configuration names.
-The repository currently has one primary build workflow, so the prefix or
-suffix may add no useful distinction. Also audit other naming suffixes for
-values that are constant across all uses.
-
-Remove redundant names where they carry no meaning. Keep names that distinguish
-real variants or roles. Check references, installed helper paths and existing
-worker compatibility before renaming, and update documentation and tests with
-the implementation.
+Keep names that distinguish real variants or roles. Review any remaining constant prefixes or suffixes when changing the relevant component.
 
 ## Explore a single image for multiple robot variants
 

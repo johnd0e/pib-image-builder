@@ -90,3 +90,7 @@ and recovers that object by a verified download. The production helper
 continues to select ARM64 and use Docker diagnostics for shared hits.
 An optional in-stream descriptor check is a separate proposal if coverage
 beyond the supported native builder becomes necessary.
+
+## Cache eviction acceptance
+
+A private 160 MiB ext4 fixture recovered 25,168,896 bytes against a 22 MiB target, skipping a locked object and preserving recent objects. An unshared 64 MiB payload released approximately its size; a retained hard link kept its data blocks. Thirteen Linux cache tests passed. Fresh and locked partials survived, stale ordinary and image partials were removed, and the rendered prune hook worked with a private cache. The hook test had free space above target and did not run a full preparation. These checks do not establish Actions cancellation behavior.
