@@ -61,9 +61,12 @@ implementation. The file-copy path remains the default. Device ownership,
 capacity, teardown and controlled multivariant acceptance must be validated
 before enablement. See the guarded device-mapper section below.
 
-Decoded Base OS caching, reflink materialization, PIMOD working copies,
-validator read reduction, sparse seed recovery and codec tuning remain
-subject to the [implementation and rollout gates](build-optimization-plan.md#remaining-implementation-and-rollout).
+PIMOD working copies have a separate
+[feasibility task](build-optimization-plan.md#pimod-working-copy-feasibility)
+for the pre-shrink seed build. Decoded Base OS caching, reflink
+materialization, validator read reduction, sparse seed recovery and codec
+tuning remain subject to the
+[implementation and rollout gates](build-optimization-plan.md#remaining-implementation-and-rollout).
 
 ## Guarded device-mapper variants
 

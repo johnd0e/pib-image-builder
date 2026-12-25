@@ -907,27 +907,96 @@ the candidate and the Raspberry Pi Imager catalog private during testing.
   the actual lane. Keep independent verification at trust boundaries.
   Existing prepared-run hard links are an input-tree mechanism and
   require a full alias and ownership audit before any broader use.
-- [ ] Profile PIMOD's pinned `FROM` implementation, growth to `PUMP 40G`,
-  partition geometry, loop and mount setup, chroot writes, finalization and
-  PiShrink. Attribute base materialization, writeback and APT separately.
-  If PIMOD supports a verified precreated file, test a reflinked private
-  regular file first, with the original input mounted or opened read-only.
-  Verify the generated Pifile, exact input digest, filesystem layout and
-  post-shrink identity. Retain the current file path on ext4 or a clone
-  failure. Revert any experimental PIMOD wiring independently.
-- [ ] Treat device-mapper COW for a PIMOD working copy as a separate
-  feasibility experiment. The variant snapshot uses a fixed-size
-  already-shrunk seed. A larger PIMOD working image needs an explicit
-  design for reported geometry, growth and zero-fill, partition rescan,
-  write ordering and the file/loop assumptions in pinned PIMOD and
-  PiShrink. Measure write amplification and COW high-water across
-  APT, app install, finalization and shrink. Validate mount and device
-  identity, filesystem health, seed digest, interruption and disk
-  exhaustion, and cleanup in a disposable ARM64 setup. Stop if the
-  current interfaces require an unsafe larger origin, an unaudited tool
-  fork, or insufficient worst-case headroom. Keep the regular-file build
-  path as the recovery lane. Changing the device interface requires a
-  separate review and explicit rollout decision.
+
+#### PIMOD working copy feasibility
+
+The current Pifile reads the verified base image with `FROM` and writes a
+private regular file with `TO`. The pinned PIMOD setup copies the local base
+to that file. `PUMP 40G` appends zero-filled growth sized by its argument,
+then extends the root partition and filesystem. The resulting device length
+includes the base image and the added space. The worker runs pinned PiShrink
+on the completed file before seed preflight. The existing variant COW lane
+snapshots the exact length of an already-shrunk seed. A mapper passed to
+PIMOD as `TO` would receive a full base copy, and `PUMP` rejects a block
+device. PiShrink checks for a regular file, uses a partition-offset loop
+and truncates the image after shrinking it.
+[Pinned PIMOD setup](https://github.com/Nature40/pimod/blob/27a294976825366e1faca7df03deea0cc0a5efe8/stages/10-setup.sh),
+[pinned PIMOD growth](https://github.com/Nature40/pimod/blob/27a294976825366e1faca7df03deea0cc0a5efe8/stages/20-prepare.sh),
+[pinned PiShrink](https://github.com/Drewsif/PiShrink/blob/a5f9463c01607ab07402c7e75c9cfd4bb3a0e886/pishrink.sh),
+[locked worker](../recipe/pib-build-worker).
+
+Run the following experiments in order, advancing only after each preceding
+check passes. Use private files and disposable fixtures first. Any use of
+the shared ARM64 builder requires an operator-authorized quiet window, an
+idle worker, reserved headroom and an agreed stop time. Use private input
+copies, run IDs and cache directories, a private mount namespace and
+owned, uniquely identified devices. Coordinate exclusive access with the
+normal build lock. Keep production runs, caches, tool pins and publication
+out of the experiments. Use an isolated guest or disposable worker for
+forced storage exhaustion and teardown failures.
+
+1. **Establish the regular-file baseline.** Trace the exact PIMOD and
+   PiShrink pins from `FROM` through copy, `PUMP`, partition and filesystem
+   growth, mount and chroot, APT and app setup, finalization, shrink,
+   verification and cleanup. Record the base length, actual added bytes
+   and partition layout. Distinguish base materialization, zero writes and
+   writeback from package downloads and installation. Freeze identical
+   inputs and tools, including signed package indexes and versions, as in
+   [Section 1](#1-measure-the-baseline-on-a-dedicated-arm64-worker).
+2. **Try the regular-file alternative.** On a filesystem where the explicit
+   reflink probe succeeds, clone the verified input to a private regular
+   file and audit whether pinned PIMOD `INPLACE` preserves the build
+   semantics on that clone. Compare it with the unchanged `FROM`/`TO`
+   baseline on the same filesystem. Exercise the unsupported-filesystem
+   fallback separately. Check the original input digest and length before
+   and after each run. Include `PUMP` and PiShrink costs even if the clone
+   itself is cheap.
+3. **Prove mapper geometry and shrink on disposable fixtures.** Compare a
+   read-only origin spanning the exact baseline grown extent, with the
+   base sectors followed by a zero-backed tail, against a privately
+   materialized sparse origin if preparation cost justifies it. Give the
+   snapshot a private, bounded writable store. Confirm sector units and
+   alignment, tail read semantics, disk and root partition extent,
+   partition rescans, filesystem growth, mount ownership, flush ordering
+   and mapper health. Determine which PIMOD file and loop assumptions
+   require an adapter and verify that growth neither reextends the device
+   nor fills its COW store with redundant zero writes. Compare a checked
+   shrink adapter and exact-length post-shrink export with materializing a
+   regular file for pinned PiShrink. Account for all bytes copied and
+   verify the calculated final length and partition bounds independently.
+4. **Compare full runs after fixture recovery passes.** First exercise
+   interruption, a full COW store, backing-storage exhaustion, late I/O
+   errors and failed teardown on disposable resources. Require an
+   unchanged origin digest, no eligible partial artifact and guarded
+   recovery of owned mounts, partition mappings, mappers, loops and files
+   before retry. Then run alternating paired baseline and treatment builds
+   from equivalent frozen inputs on the same ARM64 filesystem. Keep
+   persistent and page-cache conditions comparable without changing
+   global cache state on the shared builder. Record stage and end-to-end
+   elapsed time, user and system CPU time, logical read/write bytes,
+   physical NVMe reads and writes, peak allocated space and free-space
+   low-water mark, changed chunks and COW high-water mark. Include
+   origin preparation, expansion, writeback completion, shrink, export,
+   preflight, compression, independent verification and cleanup in both
+   lanes. Include any extra copy needed to hand off a regular seed.
+
+Advance only if the existing build and Imager checks pass, the base input
+still verifies, partition layout and shrink bounds match the baseline
+contract, and package inventory, variant, embedded provenance and offline
+boot behavior are equivalent. Independently check the compressed and
+decoded lengths and hashes against each run’s own records. Compare raw
+bytes only for deterministic fixture operations. Apply the Section 1
+performance gate to the full cost and compare with verified reflink where
+it is available. Reserve headroom for COW data and metadata, any regular
+file materialization and the output at the same time.
+
+Stop if the design needs a writable shared origin or an unaudited tool
+fork, the geometry or output length cannot be verified independently,
+recovery cannot identify and reclaim every experiment resource, or
+worst-case headroom cannot be bounded. Stop if savings fail the measurement
+gate. Recover owned experiment state before releasing the builder, then
+use the current regular-file flow for new runs. Any adapter, acceptance
+build or production enablement requires a separate decision.
 
 ### 4. Measure validator rereads at each boundary
 
