@@ -1,7 +1,7 @@
 # Build optimizations
 
 This guide summarizes the current behavior and rollout limits. The
-[optimization plan](build-optimization-plan.md) records measurements and gates.
+[optimization assessment](build-optimization-assessment.md) records measurements and gates.
 The [shared cache plan](portable-builder-and-shared-cache-plan.md) records
 the cache and source decisions.
 
@@ -18,7 +18,7 @@ Existing prepared runs keep their original recipe.
 The stream results remain provisional until the pipeline exits successfully
 and the stored length is checked. The Base OS image also requires the official
 raw SHA-256. Independent publication and Imager checks remain in place.
-The local fixture results and outstanding gates are recorded in the plan.
+The local fixture results and outstanding gates are recorded in the assessment.
 
 ## Docker import and OCI cache
 
@@ -58,15 +58,16 @@ Independent model cache-hit hash passes are outside the accepted scope.
 
 Device-mapper COW has an isolated ARM64 prototype and a guarded worker
 implementation. The file-copy path remains the default. Device ownership,
-capacity, teardown and controlled multivariant acceptance must be validated
-before enablement. See the guarded device-mapper section below.
+capacity and teardown are guarded by the worker. Controlled multivariant
+correctness acceptance passed. Paired performance comparison and a default
+decision remain open. See the guarded device-mapper section below.
 
 PIMOD working copies have a separate
-[feasibility task](build-optimization-plan.md#pimod-working-copy-feasibility)
+[feasibility assessment](build-optimization-assessment.md#pimod-working-copy-feasibility)
 for the pre-shrink seed build. Decoded Base OS caching, reflink
 materialization, validator read reduction, sparse seed recovery and codec
 tuning remain subject to the
-[implementation and rollout gates](build-optimization-plan.md#remaining-implementation-and-rollout).
+[implementation and rollout gates](build-optimization-assessment.md#rollout-decisions).
 
 ## Guarded device-mapper variants
 
@@ -99,7 +100,7 @@ and unpublished candidates.
 The fresh ARM64 pib5edu/pib4edu build and independent artifact verification
 passed on 2026-12-25. The private test recipe enabled COW for the non-seed
 variant and left the default unchanged. The run did not publish images or
-verify hardware first boot. See the [acceptance record](build-optimization-plan.md#controlled-arm64-multivariant-acceptance--2026-12-25)
+verify hardware first boot. See the [acceptance record](build-optimization-assessment.md#controlled-arm64-multivariant-acceptance--2026-12-25)
 for timings, hashes and limits. A single run does not establish a speedup.
 
 ## Cache materialization
@@ -113,7 +114,7 @@ filesystem did not support reflinks in the recorded probe.
 
 A decoded Base OS cache is a candidate for guarded evaluation because
 the base changes infrequently. It would require verified immutable objects,
-bounded retention and independent run inputs. See the optimization plan
+bounded retention and independent run inputs. See the optimization assessment
 for the proposed design and cost limits. An opt-in prototype is implemented and remains disabled by default.
 
 The decoded-cache prototype tries FICLONE and falls back to a verified
@@ -122,5 +123,5 @@ adds a cache namespace covered by inspection and pruning. The existing
 compressed archive path remains in use. Set `decoded_base_cache=0` for
 new preparations to return to the XZ path. Optional validator timing is
 available through `PIB_IMAGE_VALIDATE_METRICS=1`. No validation boundary
-has been removed. See the [plan](build-optimization-plan.md) for limitations
+has been removed. See the [assessment](build-optimization-assessment.md) for limitations
 and remaining ARM64 acceptance.

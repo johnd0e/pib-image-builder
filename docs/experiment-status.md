@@ -18,10 +18,11 @@ or requirement changes, or when new evidence contradicts the result.
   Live registry access, full-size import, hosted CI and first-boot recovery
   were outside this experiment.
 - **Optimization measurements**  - full-size ARM64 compression/hash, XZ and
-  cache-copy trials are recorded in the [optimization plan](build-optimization-plan.md).
+  cache-copy trials are recorded in the [optimization assessment](build-optimization-assessment.md).
   Compression reduced median stage time by 22.4% with higher CPU use.
-  XZ results varied. The generic cache now verifies during the copy and still needs an exact-implementation benchmark. Six PIMOD stage durations
-  are recorded. Repeat measurements when evaluating a specific change.
+  XZ results varied. The generic cache now verifies during the copy and still needs an exact-implementation benchmark. The [complexity review](optimization-complexity-review.md#base-os-cow-before-shrink-and-pimod)
+  records six historical PIMOD stage durations. Repeat measurements when
+  evaluating a specific change.
 - **Documentation structure assessment**  - inventory, dependencies and
   recommendations are recorded in the [review](documentation-structure-review.md).
   Further restructuring is a separate change.
@@ -49,7 +50,7 @@ or requirement changes, or when new evidence contradicts the result.
   caching, protected hardlinks and pre-shrink Base OS COW are deferred.
   Independent validator reads remain in place. See the
   [complexity review](optimization-complexity-review.md) and
-  [rollout gates](build-optimization-plan.md#remaining-implementation-and-rollout).
+  [rollout gates](build-optimization-assessment.md#rollout-decisions).
 - **Integrity handling**  - the GHCR helper checks Docker's exit status
   and scans output for known unpack and content errors. The shared cache
   policy and production acceptance scope are in the [cache plan](portable-builder-and-shared-cache-plan.md).

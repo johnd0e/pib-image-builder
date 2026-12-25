@@ -5,8 +5,8 @@
 The operator chose to retain the current implementations for now. This review
 records where simplification could be considered later. It does not authorize
 removal, changing frozen policy defaults, or new host configuration. The
-[optimization plan](build-optimization-plan.md) contains the detailed gates and
-historical trials. The [current guide](build-optimizations.md) describes the
+[optimization assessment](build-optimization-assessment.md) records the outcomes and
+rollout gates. The [current guide](build-optimizations.md) describes the
 supported behavior.
 
 The values below are retained here so the evidence remains useful if Actions
@@ -106,7 +106,7 @@ and lengths. Total build was 24 min 23 s, excluding preparation and independent
 verification. PIMOD took 13 min 40 s, PiShrink 2 min 39 s, seed compression
 2 min 50 s and the COW variant 3 min 18 s. Final mapper status was
 `snapshot 216/2097152 16`; it is a point sample, not the high-water mark.
-The [acceptance record](build-optimization-plan.md#controlled-arm64-multivariant-acceptance--2026-12-25)
+The [acceptance record](build-optimization-assessment.md#controlled-arm64-multivariant-acceptance--2026-12-25)
 retains artifact identities. There was no paired file-copy control.
 
 The current worker still checks 30 GiB free before attempting a non-seed
@@ -189,7 +189,7 @@ file and filesystem. Pinned PiShrink requires a regular file and truncates it.
 A mapper would need a read-only origin with aligned zero-backed growth,
 bounded writable storage, adaptations for file/loop assumptions and shrink,
 exact-length export, flush and guarded recovery. Materialization can erase
-the saving. The [feasibility checks](build-optimization-plan.md#pimod-working-copy-feasibility)
+the saving. The [feasibility checks](build-optimization-assessment.md#pimod-working-copy-feasibility)
 cover geometry, failure recovery and capacity.
 
 Six historical PIMOD stages ranged from 11 min 06 s to 17 min 16 s, mean
@@ -221,7 +221,7 @@ prototype does not provide a production privileged interface or establish
 full-preparation savings.
 ## Revisit rules
 
-Use the plan's performance gate as a starting point. Require a gain beyond
+Use the assessment's performance gate as a starting point. Require a gain beyond
 baseline variation, with at least 5% median end-to-end improvement or 10%
 target-stage time, physical I/O or peak-allocation improvement, and at most
 5% end-to-end regression in the other tested cache state. Compare paired runs
