@@ -107,7 +107,7 @@ and provenance for immutable artifact lookup.
 ## Test a built image in KVM
 
 The manually dispatched **Test PIB image boot** workflow boots a single
-candidate from an immutable build run. It uses ARM64 KVM and a Debian cloud
+candidate from an immutable build run. It uses ARM64 KVM and a Debian generic ARM64
 kernel with virtio devices and an emulated xHCI USB controller. A virtual
 USB keyboard creates a guest USB bus without attaching host devices. The source image is decompressed into a private
 job directory. Its root partition is expanded on that copy to simulate the

@@ -197,9 +197,9 @@ def prepare_kit(job, partition, seconds, diagnose=False):
     kit.mkdir()
     packages = kit / "packages"
     packages.mkdir()
-    deps = output("apt-cache", "depends", "linux-image-cloud-arm64")
-    match = re.search(r"^\s*Depends:\s*(linux-image-[a-zA-Z0-9.+~-]+-cloud-arm64)\s*$", deps, re.M)
-    require(match, "cannot resolve Debian ARM64 cloud kernel package")
+    deps = output("apt-cache", "depends", "linux-image-arm64")
+    match = re.search(r"^\s*Depends:\s*(linux-image-[a-zA-Z0-9.+~-]+-arm64)\s*$", deps, re.M)
+    require(match, "cannot resolve Debian ARM64 kernel package")
     run("apt-get", "download", match.group(1), "busybox-static", cwd=packages)
     root = kit / "root"
     root.mkdir()
