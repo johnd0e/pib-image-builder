@@ -1117,3 +1117,64 @@ a full preparation or build. Process I/O counters include waited-for
 children and can reflect filesystem caching. Keep `decoded_base_cache=0`
 by default on this host. Reconsider on a reflink-capable filesystem or
 under a CPU-constrained workload after measuring full preparation costs.
+
+### ARM64 read-only decoded-cache trial (2026-12-25)
+
+[Manual comparison](https://github.com/johnd0e/pib-image-builder/actions/runs/51765026181)
+passed at `0f4af57` on runner `pib-image-builder-demo`. The stage was on
+ext4 at `/dev/nvme0n1p2` and held
+`/run/lock/pib-image-build.lock`. Free space after staging the archive was
+210,032,504,832 bytes. The workflow removed its private files after the
+trial. It reused the same verified 1,186,986,032-byte XZ archive and official
+5,821,693,952-byte raw image identity as the first trial.
+
+The script rotated four lanes over three rounds. XZ extracted and verified
+a run image. Copy hashed the decoded source while writing and synchronizing
+a separate run image. Direct read-only use hashed the cached image through a
+read-only file descriptor. The hardlink lane added a run-local name for the
+same inode and verified it. Every lane then ran a second full SHA-256 and
+length check to represent the downstream Base OS validator read.
+
+| Lane | Acquisition s | Downstream s | Total wall s (range) | CPU s | Read bytes | Write bytes | New raw allocation bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| XZ + hash | 32.056 | 4.792 | 36.793 (36.578–45.316) | 87.523 | 1,862,254,592 | 4,507,172,864 | 4,502,409,216 |
+| Decoded copy + hash | 32.280 | 13.542 | 45.785 (45.736–46.260) | 13.097 | 10,164,068,352 | 5,821,693,952 | 5,821,698,048 |
+| Decoded direct read-only | 16.180 | 4.618 | 20.792 (20.752–20.825) | 10.035 | 5,821,693,952 | 0 | 0 |
+| Decoded private hardlink | 16.248 | 4.612 | 20.860 (20.753–20.921) | 10.014 | 5,821,693,952 | 0 | 0 |
+
+Times and bytes are medians. Acquisition is calculated within each trial
+before taking the median. Linux process I/O counters include waited-for
+children. The test requested per-file page eviction for the private source
+before each trial and left the downstream hash to use the resulting page
+cache. That hash read the full 5,821,693,952 logical bytes in every lane.
+It incurred a median 4,342,366,208 attributed storage-read bytes for the
+copy and zero for either zero-copy lane. Validator costs can rise if other
+preparation steps evict these pages. See the [job log for all samples](https://github.com/johnd0e/pib-image-builder/actions/runs/51765026181/job/160028846075).
+
+The XZ archive was about one fifth the raw length and the XZ lane recorded
+the fewest total storage-read bytes. The zero-copy lanes avoided both
+decompression and run-image data writes. Hardlink reduced median wall time
+by 43% relative to XZ, with savings of 24.563, 15.657 and 15.933 seconds in the
+three paired rounds. Full copy was 24% slower at the median than XZ.
+
+Staging and hashing the existing local archive took 6.300 s, 1.866 CPU s,
+1,186,992,128 attributed read bytes and 1,186,988,032 write bytes. The
+separately timed bounded decode, streamed hash, synchronization and full
+readback to fill the raw cache took 36.420 s and 91.638 CPU s. It read
+2,868,912,128 bytes, wrote 5,821,693,952 bytes and retained 5,821,698,048
+allocated bytes alongside the archive. The readback took 9.376 s. Charging
+the full fill to later hardlink uses, three uses cover the fill at these
+medians. Archive staging is common to this comparison. The timings cover
+Base OS acquisition and hash reads in isolation. Full preparation, fresh
+downloads, PIMOD and eviction under production load remain unmeasured.
+
+The disposable fixture confirmed that a write through one hardlink changes
+the other and that unlinking one name leaves the remaining name and its
+allocated data intact. The read-only descriptor and file mode used in the
+timing are test controls. Production use requires protection against
+writes through every alias, binding validation and consumer reads to the
+same bytes, and eviction accounting for links retained by prepared runs.
+The current validator and Pifile renderer require resolved paths inside the
+run directory, so an external cache path cannot be used directly with those
+helpers. Keep `decoded_base_cache=0` for newly prepared runs pending
+isolation, lifetime and full-preparation acceptance.
