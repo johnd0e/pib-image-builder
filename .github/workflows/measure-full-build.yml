@@ -1,0 +1,26 @@
+name: Measure full two-variant preparation and build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-full-two-variant-build
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Measure two fresh preparations and builds without publication
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash scripts/measure-full-build.sh "$GITHUB_RUN_ID"
