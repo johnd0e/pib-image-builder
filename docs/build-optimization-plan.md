@@ -1222,3 +1222,15 @@ directory traversal, resource limits, crash recovery and a way to bind the
 validated inode to consumer reads. Verify these properties before any host
 installation. ARM64 privileged publication and full preparation remain untested;
 the default policy remains disabled.
+
+### ARM64 prototype mechanics (2026-12-25)
+
+The [ARM64 run](https://github.com/johnd0e/pib-image-builder/actions/runs/51769310980)
+reported `SAME_USER_FIXTURE=PASS WRITE_PROTECTION=UNTESTED` on the existing
+builder. It verified publication, reuse, linking and link-aware eviction on
+the NVMe filesystem using private temporary files under the build lock.
+Noninteractive sudo was unavailable, so the root ownership and write-denial
+checks remain verified only in WSL. This ARM run did not perform a full
+preparation or measure throughput. The workflow now explicitly requires an
+unprivileged runner and never invokes sudo. No host configuration or
+production cache policy was changed.

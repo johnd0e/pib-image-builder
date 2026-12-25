@@ -31,10 +31,5 @@ jobs:
           exec 9</run/lock/pib-image-build.lock
           flock -n 9
           export TMPDIR=/var/tmp
-          if [[ "$(id -u)" == 0 ]]; then
-            python3 tests/experiments/hardlink-prototype.py
-          elif sudo -n true 2>/dev/null; then
-            sudo -n python3 tests/experiments/hardlink-prototype.py
-          else
-            python3 tests/experiments/hardlink-prototype.py --same-user-fixture
-          fi
+          [[ "$(id -u)" != 0 ]]
+          python3 tests/experiments/hardlink-prototype.py --same-user-fixture
