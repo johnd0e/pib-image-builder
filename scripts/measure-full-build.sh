@@ -32,7 +32,7 @@ for phase in initial repeat; do
   # The privileged preparation service needs a unique numeric request ID.
   if [[ "$phase" == initial ]]; then request_id="${1}1"; else request_id="${1}2"; fi
   [[ ! -e "/home/pib/pib-image-stage/ci-prepare/$request_id.exit" ]] || { echo 'Request ID already exists' >&2; exit 1; }
-  measure "$phase.prepare" bash scripts/prepare-build-job.sh "$request_id" "$version" "$variants" | tee "$work/$phase.prepare.log"
+  measure "$phase.prepare" bash scripts/prepare-build-job.sh "$request_id" "$version" "pib4edu,pib5edu" | tee "$work/$phase.prepare.log"
   mapfile -t ready < <(sed -n 's/^PIB_IMAGE_INPUT_PREPARATION_PASS run_id=//p' "$work/$phase.prepare.log")
   [[ ${#ready[@]} == 1 && "${ready[0]}" =~ ^[0-9]{8}T[0-9]{6}Z-v0\.7\.24-[0-9]+$ ]] || { echo 'Missing unique prepared run ID' >&2; exit 1; }
   run_id="${ready[0]}"
