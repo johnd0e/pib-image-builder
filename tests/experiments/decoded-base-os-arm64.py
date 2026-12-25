@@ -37,7 +37,7 @@ signal.signal(signal.SIGTERM,stop)
 assert platform.machine()=="aarch64"
 root=subprocess.check_output(["findmnt","-nro","SOURCE","/"],text=True).strip()
 assert root=="/dev/nvme0n1p2"
-assert subprocess.check_output(["findmnt","-nro","SOURCE",str(stage)],text=True).strip()==root
+assert subprocess.check_output(["findmnt","-nro","SOURCE","--target",str(stage)],text=True).strip()==root
 assert shutil.disk_usage(stage).free>=128*1024**3
 lockpath=Path("/run/lock/pib-image-build.lock")
 if not lockpath.exists(): lockpath=Path("/run/lock/pib-build-e2-image.lock")
