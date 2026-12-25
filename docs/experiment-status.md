@@ -41,12 +41,15 @@ or requirement changes, or when new evidence contradicts the result.
   scheduling and verify queued/running cancellation and detached worker outcomes
   in a separate lab repository and runner. See [the plan](worker-retention-scheduling-cancellation-checks-plan.md).
   Historical job gaps do not establish fairness or cancellation.
-- **Optimization rollout**  - streaming Zstandard and XZ and non-seed COW
-  are implemented behind frozen options that default to off. The prior
-  controlled COW build passed for the education pair. The renamed recipe
-  needs its own controlled comparison and enablement decision. Decoded
-  Base OS caching, PIMOD working copies and validator reads have separate
-  implementation and acceptance gates. See the [implementation sequence](build-optimization-plan.md#remaining-implementation-and-rollout).
+- **Optimization rollout** - `stream_zstd_hash=0`, `stream_xz_hash=0`,
+  `cow_variants=0` and `decoded_base_cache=0` remain the frozen defaults.
+  Qualify integrated streaming Zstandard and compare non-seed COW against
+  file copy with identical compression settings. The prior education-pair
+  build passed correctness checks. XZ remains conditional. Decoded full-copy
+  caching, protected hardlinks and pre-shrink Base OS COW are deferred.
+  Independent validator reads remain in place. See the
+  [complexity review](optimization-complexity-review.md) and
+  [rollout gates](build-optimization-plan.md#remaining-implementation-and-rollout).
 - **Integrity handling**  - the GHCR helper checks Docker's exit status
   and scans output for known unpack and content errors. The shared cache
   policy and production acceptance scope are in the [cache plan](portable-builder-and-shared-cache-plan.md).

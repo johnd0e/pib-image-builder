@@ -1,6 +1,6 @@
 # PIB image build optimization plan
 
-Current decisions and open rollout gates are summarized in [experiment status](experiment-status.md). Full-size ARM64 measurements supersede the earlier synthetic trials; do not repeat them without a specific change or new evidence.
+Use [experiment status](experiment-status.md) for open acceptance, [the complexity review](optimization-complexity-review.md) for deferred decisions and retained measurements, and [the optimization guide](build-optimizations.md) for supported behavior. Sections 1–8 and the delivery order describe the original plan. Dated results and later rollout decisions take precedence. Full-size ARM64 measurements supersede earlier synthetic trials; repeat them only for a specific change or new evidence.
 
 > **Current COW acceptance, 2026-12-25:** The fresh ARM64 multivariant build passed. See the acceptance record at the end of this document. The default remains file-copy pending the separate enablement decision.
 
@@ -8,7 +8,7 @@ Current decisions and open rollout gates are summarized in [experiment status](e
 
 Reduce preparation and build time, NVMe traffic, and peak disk use on the dedicated ARM64 builder. Preserve the frozen-run contract, image preflight, compressed and extracted image identity, and Raspberry Pi Imager compatibility. The changes and numeric gates below are proposals. The initial plan contained no measurements. See the synthetic experiment results below.
 
-## Current behavior
+## Baseline behavior at plan creation (2026-12-24)
 
 - The locked build runs PIMOD once per matrix to create a common seed. Its recipe starts from verified Raspberry Pi OS Desktop ARM64, sets the recipe directive `PUMP 40G`, installs the ARM64 environment and PIB payload in a chroot, then shrinks the seed in place with pinned PiShrink and checks it. Each non-seed variant uses `cp --reflink=auto --sparse=always`, mounts the copy to set the variant and embedded provenance, and passes its own preflight. Reflink depends on the backing filesystem. When sharing fails, the sparse copy still has to read and copy data. The seed has a 45 GiB headroom check and variants have a 30 GiB check. [Locked build](../recipe/pib-build-worker), [Pifile](../recipe/pib-image.Pifile), [variant helper](../recipe/pib-set-image-variant), [preflight](../recipe/pib-image-preflight).
 - Every variant already uses `zstd -T0 -3`. The builder then reads the raw and compressed files separately to compute their SHA-256 values. Candidate resume is a metadata check. Release-manifest generation independently hashes compressed bytes from disk and uses recorded extracted identity, with a decode fallback for older manifests. Publication-access repair independently hashes the candidate when that action is invoked. These checks serve different stages. [Locked build](../recipe/pib-build-worker), [manifest generator](../scripts/create-release-manifest.py), [privileged wrapper](../recipe/pib-build-control).
@@ -63,6 +63,12 @@ Follow the [agreed implementation and enablement sequence](#agreed-cow-implement
 
 ## 7. Reduce repeated archive and recovery I/O
 
+Seed recovery correctness is a separate task if this path is revisited.
+The current worker decodes to the final raw path and may leave a partial
+file on failure. Decode to a temporary file, verify length and digest and
+promote atomically before use. Sparse decoding remains an optional
+performance experiment.
+
 **Priority P2 for seed recovery, P3 for archive and validation changes.**
 
 - Current seed recovery decodes a candidate to a regular raw file after checking candidate metadata. Evaluate sparse decode into a temporary file with explicit decode exit, exact extracted length and hash checked against the candidate manifest. Preserve preflight and require strong evidence at the point where a recovered seed feeds another variant. Compare current and sparse recovery for the same candidate, including corrupted archives, short writes and interruption. Require identical raw digest, hole-sensitive allocation savings and safe retry. Fall back to the existing file-based recovery with equivalent validation when sparse output is unavailable. [Seed recovery](../recipe/pib-build-worker).
@@ -75,7 +81,7 @@ Follow the [agreed implementation and enablement sequence](#agreed-cow-implement
 
 Verify independent decoding, content-size handling, seek-table integrity, Imager catalog metadata and write/verify for the supported Imager versions and platforms. Upstream notes multi-frame support, so qualify client versions and test the actual seekable artifact and trailing table. Use separately authorized disposable Pi 4 and Pi 5 acceptance media to test partition layout, boot, expansion, expected hardware settings and offline startup. Turn off the opt-in or keep it for internal inspection if compatibility or the measured trade-off is unacceptable. [Imager release history](https://github.com/raspberrypi/rpi-imager/releases).
 
-## Delivery order and release gates
+## Original delivery order and release gates
 
 1. Establish the baseline and pass boundaries. Then evaluate streaming output hashing and XZ extraction separately with ordinary framing and unchanged cache formats.
 2. Evaluate cache verify-and-copy, optional sharing and decoded cache in that order. Profile PIMOD in parallel with those measurements. Test COW after the exact-length output path is established. Evaluate seed recovery and OCI read costs independently.
@@ -856,7 +862,18 @@ the candidate and the Raspberry Pi Imager catalog private during testing.
   passing flag in a new frozen recipe. To roll back, use the previous
   policy for newly prepared runs and retain any failed attempt evidence.
 
-### 2. Prototype decoded Base OS caching
+### 2. Decoded Base OS caching — deferred rollout
+
+The opt-in decoded-cache prototype exists. ARM64 full-copy trials on the
+current ext4 filesystem were slower than XZ with downstream validation.
+Keep `decoded_base_cache=0` for new runs. Protected hardlinks remain a private
+prototype and require a privileged publisher and write-protection acceptance.
+Pre-shrink PIMOD COW is also deferred. See the [complexity review](optimization-complexity-review.md#decoded-base-os-cache)
+and [PIMOD feasibility](#pimod-working-copy-feasibility) for measured costs
+and conditions to revisit.
+
+The checklist below records the original design and acceptance requirements.
+Unchecked entries are historical requirements for reconsideration.
 
 - [ ] Start with the existing `pib-acquire-base-os` acquisition path and
   `pib_download_cache.py` object and alias locks. Design a separate
@@ -1057,6 +1074,12 @@ build or production enablement requires a separate decision.
   any integrity or compatibility regression.
 
 ### 5. Decide the non-seed COW rollout
+
+The default remains file copy. The worker still requires 30 GiB free before
+attempting COW. COW forces streaming compression for the variant even when
+the general stream flag is off. Compare both lanes with the same streaming
+path to isolate COW costs. The prior education-pair build established
+correctness for its recipe, with no paired performance control.
 
 - [ ] Carry forward the [controlled ARM64 result](#controlled-arm64-multivariant-acceptance--2026-12-25)
   as historical correctness evidence for the prior recipe. Run a fresh
