@@ -1,0 +1,23 @@
+name: Probe protected Base OS hardlinks on ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: protected-base-os-arm64-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Probe private fs-verity and hardlink behavior
+        run: timeout --signal=TERM --kill-after=30 1800 python3 tests/experiments/protected-base-os-arm64.py
