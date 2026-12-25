@@ -35,7 +35,9 @@ read. New and resumed blobs retain full digest verification. On rejected
 import, the helper invalidates identified unchanged hits under their object
 locks. If no digest can be identified, it invalidates unchanged hits from
 that attempt. A later preparation downloads them again. Concurrently
-changed objects are preserved.
+changed objects are preserved. A foreign-platform import can report success
+without unpacking the layers. The [Docker fixture notes](portable-builder-validation.md#ghcr-docker-load-and-corruption-fixtures-2026-12-25)
+record the native-platform and cross-platform observations.
 
 ## Base OS cache and source resolution
 

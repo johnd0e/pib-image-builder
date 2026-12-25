@@ -354,8 +354,7 @@ exercise overflow and recovery, and verify preflight before adopting it.
 
 ### Real variant COW prototype on ARM64, 2026-12-24
 
-The isolated prototype in [cow-variant-prototype.py](../tests/experiments/cow-variant-prototype.py)
-ran on the worker's ext4 NVMe filesystem. It verified and privately decoded
+The isolated COW prototype ran on the worker's ext4 NVMe filesystem. It verified and privately decoded
 the published v0.7.24 pib5edu image (15,556,772,352 bytes). The published
 run allowed only pib5edu, so the prototype extended the lock and updated its
 checksum and provenance in the private seed fixture to allow pib4edu.

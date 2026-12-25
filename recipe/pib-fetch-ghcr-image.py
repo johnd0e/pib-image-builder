@@ -27,6 +27,7 @@ ACCEPT = ", ".join((
     "application/vnd.docker.distribution.manifest.v2+json",
 ))
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+TARGET_ARCHITECTURE = "arm64"
 
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -261,9 +262,9 @@ def main():
     if "manifests" in index:
         choices = [item for item in index["manifests"]
                    if item.get("platform", {}).get("os") == "linux"
-                   and item.get("platform", {}).get("architecture") == "arm64"]
+                   and item.get("platform", {}).get("architecture") == TARGET_ARCHITECTURE]
         if len(choices) != 1:
-            raise ValueError("expected exactly one linux/arm64 manifest")
+            raise ValueError(f"expected exactly one linux/{TARGET_ARCHITECTURE} manifest")
         descriptor = choices[0]
         manifest_bytes, image = manifest(checked_digest(descriptor["digest"]), descriptor["digest"])
     else:
@@ -305,8 +306,8 @@ def main():
             paths.append((digest, local))
         try:
             configuration = json.loads(paths[0][1].read_bytes())
-            if (configuration.get("os"), configuration.get("architecture")) != ("linux", "arm64"):
-                raise ValueError("image config is not linux/arm64")
+            if (configuration.get("os"), configuration.get("architecture")) != ("linux", TARGET_ARCHITECTURE):
+                raise ValueError(f"image config is not linux/{TARGET_ARCHITECTURE}")
         except (ValueError, AttributeError):
             config_hits = [hit for hit in hits if hit[1] == paths[0][0].split(":")[1]]
             invalidate_cached_hits(config_hits, {paths[0][0]})
