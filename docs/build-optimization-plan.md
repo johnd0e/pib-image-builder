@@ -1178,3 +1178,27 @@ The current validator and Pifile renderer require resolved paths inside the
 run directory, so an external cache path cannot be used directly with those
 helpers. Keep `decoded_base_cache=0` for newly prepared runs pending
 isolation, lifetime and full-preparation acceptance.
+
+### Protected hardlink follow-up (2026-12-25)
+
+The [ARM64 capability probe](https://github.com/johnd0e/pib-image-builder/actions/runs/51767515926)
+returned `EOPNOTSUPP` (95) for fs-verity on the existing filesystem.
+The probe removed its private files. It did not run the full-size protected
+hardlink benchmark or a full preparation. No filesystem features or mount
+settings were changed.
+
+A separate private WSL ownership probe
+(`tests/experiments/hardlink-ownership.py`) passed. A root-owned, read-only
+inode linked into a directory owned by an unprivileged user could not be
+chmodded or opened for writing by that user. Removing the cache name left the
+run link readable, and the user could remove the run link. This is a local
+permission experiment, not ARM64 acceptance or a production implementation.
+
+The ownership approach would require a narrowly scoped privileged publisher
+and link creator on the builder. The builder user cannot generally create a
+hardlink to a root-owned read-only file when protected hardlinks are enabled.
+Before considering deployment, review path confinement, atomic publication,
+validation of the same inode consumed by preparation, concurrent access,
+cleanup and space accounting for surviving links. No privileged helper was
+installed. Keep the decoded-cache policy disabled until a reviewed prototype
+passes lifecycle tests and a full ARM64 preparation comparison.
