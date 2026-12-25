@@ -22,6 +22,7 @@ def main():
             info = path.lstat()
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ValueError("Unsafe boot-test directory")
+        job = job.resolve(strict=True)
         with job_lock(job):
             # Also refuse orphaned tools and older runners that do not hold the lock.
             for proc in Path("/proc").iterdir():
@@ -31,8 +32,10 @@ def main():
                     if proc.stat().st_uid != os.getuid():
                         continue
                     command = (proc / "cmdline").read_bytes()
+                    if str(job).encode() in command:
+                        raise ValueError("Boot-test process still uses the job")
                     cwd = (proc / "cwd").resolve(strict=True)
-                    if str(job).encode() in command or cwd == job or job in cwd.parents:
+                    if cwd == job or job in cwd.parents:
                         raise ValueError("Boot-test process still uses the job")
                 except (FileNotFoundError, PermissionError, ProcessLookupError):
                     continue

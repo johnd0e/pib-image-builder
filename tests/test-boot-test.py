@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 
@@ -32,6 +33,40 @@ class BootTests(unittest.TestCase):
                 self.assertTrue(runner.terminal_result(f"noise\nPIB_BOOT_TEST={result}\r\n".encode()))
         self.assertFalse(runner.terminal_result(b"PIB_BOOT_TEST=OBSERVER_STARTED\n"))
         self.assertFalse(runner.terminal_result(b"PIB_BOOT_TEST=PASS_OTHER\n"))
+
+    def test_private_console_blocks(self):
+        console = runner.ConsoleLines()
+        public = console.feed(b"PIB_BOOT_PRIVATE_LOG_BEG")
+        public += console.feed(b"IN\r\nPIB_BOOT_TEST=PASS\nPIB_BOOT_PROGRESS=bad\nSTATE secret\n")
+        self.assertEqual(public, [])
+        self.assertEqual(console.markers, [])
+        self.assertEqual(console.diagnostics, [])
+        public = console.feed(b"PIB_BOOT_PRIVATE_LOG_END\nPIB_BOOT_TEST=PASS\nSTATE public", final=True)
+        self.assertEqual(console.markers, ["PIB_BOOT_TEST=PASS"])
+        self.assertEqual(console.diagnostics, ["STATE public"])
+        self.assertIn(b"PIB_BOOT_TEST=PASS", public)
+        self.assertGreaterEqual(runner.GUEST_SHUTDOWN_SECONDS, 60)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux proc required")
+    def test_cleanup_rejects_active_job_with_noncanonical_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "side").mkdir()
+            parent = root / "parent"
+            parent.mkdir(mode=0o700)
+            job = parent / "123-1"
+            job.mkdir(mode=0o700)
+            (job / "base.raw").write_bytes(b"data")
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(job)])
+            try:
+                result = subprocess.run([sys.executable, str(ROOT / "scripts/boot-test-cleanup.py"),
+                                         "123-1", "--job-parent", str(root / "side/../parent")],
+                                        capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue((job / "base.raw").exists())
+            finally:
+                proc.terminate()
+                proc.wait()
 
     def test_select_variant_and_validate_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:

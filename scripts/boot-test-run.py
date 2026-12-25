@@ -228,6 +228,45 @@ def prepare_kit(job, partition, seconds, diagnose=False):
     return kernels[0], initrd, modules_disk
 
 
+GUEST_SHUTDOWN_SECONDS = 120
+
+
+class ConsoleLines:
+    """Interpret public console lines only, including across read boundaries."""
+    def __init__(self):
+        self.private = False
+        self.pending = b""
+        self.markers = []
+        self.diagnostics = []
+
+    def feed(self, chunk, final=False):
+        self.pending += chunk
+        lines = self.pending.split(b"\n")
+        self.pending = lines.pop()
+        if final and self.pending:
+            lines.append(self.pending)
+            self.pending = b""
+        public = []
+        for line in lines:
+            line = line.rstrip(b"\r")
+            if line == b"PIB_BOOT_PRIVATE_LOG_BEGIN":
+                self.private = True
+                continue
+            if line == b"PIB_BOOT_PRIVATE_LOG_END":
+                self.private = False
+                continue
+            if self.private:
+                continue
+            if line.startswith(b"PIB_BOOT_TEST="):
+                self.markers.append(line.decode(errors="replace"))
+            if line.startswith((b"CONTAINER ", b"STATE ", b"DOCKER_PROCESS ",
+                                b"ActiveState=", b"SubState=", b"ExecMainStatus=",
+                                b"PIB_BOOT_ERROR=", b"PIB_BOOT_USB=")):
+                self.diagnostics.append(line.decode(errors="replace")[:300])
+            public.append(line)
+        return public
+
+
 def terminal_result(data):
     return re.search(rb"(?m)^PIB_BOOT_TEST=(PASS|FIRSTBOOT_FAILED|CEREBRA_HTTP_FAILED|DOCKER_FAILED|CONTAINERS_MISSING|RENAMED_PATH_MISSING|RENAMED_UNIT_MISSING|OLD_PATH_PRESENT|USB_MISSING|TIMEOUT|DISK_TIMEOUT|DIAGNOSTIC_CAPTURED|DIAGNOSTIC_TIMEOUT)\r?$", data) is not None
 
@@ -322,24 +361,20 @@ def run_guest(args, job, image):
                 deadline = time.monotonic() + args.timeout + 180
                 terminal_at = None
                 offset = 0
-                pending = b""
+                console_lines = ConsoleLines()
                 forced_stop = False
-                while proc.poll() is None and time.monotonic() < deadline:
+                while proc.poll() is None and time.monotonic() < (terminal_at + GUEST_SHUTDOWN_SECONDS if terminal_at is not None else deadline):
                     if console.exists():
                         with console.open("rb") as stream:
                             stream.seek(offset)
                             chunk = stream.read()
                             offset = stream.tell()
-                        pending += chunk
-                        lines = pending.split(b"\n")
-                        pending = lines.pop()
-                        for line in lines:
-                            line = line.rstrip(b"\r")
+                        for line in console_lines.feed(chunk):
                             if line.startswith(b"PIB_BOOT_PROGRESS="):
                                 print(line.decode(errors="replace")[:200], flush=True)
                             if terminal_result(line):
                                 terminal_at = terminal_at or time.monotonic()
-                    if terminal_at is not None and time.monotonic() - terminal_at > 20:
+                    if terminal_at is not None and time.monotonic() - terminal_at >= GUEST_SHUTDOWN_SECONDS:
                         forced_stop = True
                         break
                     time.sleep(2)
@@ -352,15 +387,15 @@ def run_guest(args, job, image):
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait()
-        text = console.read_text(errors="replace") if console.exists() else ""
-        markers = [line.strip() for line in text.splitlines()
-                   if line.startswith("PIB_BOOT_TEST=")]
+        # Parse the complete log once more to include output written during shutdown.
+        results = ConsoleLines()
+        if console.exists():
+            results.feed(console.read_bytes(), final=True)
+        markers = results.markers
         print("\n".join(markers), flush=True)
         if args.diagnose:
-            for line in text.splitlines():
-                if line.startswith(("CONTAINER ", "STATE ", "DOCKER_PROCESS ",
-                                    "ActiveState=", "SubState=", "ExecMainStatus=", "PIB_BOOT_ERROR=", "PIB_BOOT_USB=")):
-                    print(line[:300], flush=True)
+            for line in results.diagnostics:
+                print(line, flush=True)
         check_guest_result(proc.returncode, forced_stop, markers, args.diagnose)
     finally:
         # Keep logs; never alter the source image.
