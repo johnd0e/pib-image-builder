@@ -1,0 +1,33 @@
+name: Test decoded Base OS cache on ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: decoded-base-os-arm64-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated decoded-cache trials
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          stage="$(mktemp -d /var/tmp/pib-decoded-test-XXXXXXXX)"
+          cleanup() {
+            [[ "$stage" =~ ^/var/tmp/pib-decoded-test-[A-Za-z0-9]+$ ]] || exit 2
+            rm -rf -- "$stage"
+          }
+          trap cleanup EXIT
+          export PIB_TEST_STAGE="$stage" PYTHONPATH="$GITHUB_WORKSPACE/recipe"
+          timeout --signal=TERM --kill-after=30 1800 python3 tests/experiments/decoded-base-os-arm64.py
