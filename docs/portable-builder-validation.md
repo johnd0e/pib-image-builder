@@ -14,6 +14,7 @@ and no existing `pib` account.
 
 ```bash
 python3 tests/test-boot-test.py
+python3 tests/test-boot-observer.py
 python3 KVM/test-kvm-build.py
 python3 tests/test-portable-builder.py
 python3 tests/test-stream-hash.py

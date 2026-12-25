@@ -1,35 +1,45 @@
 #!/usr/bin/env python3
-"""Remove only large temporary files from a stopped, cancelled boot test."""
+"""Remove work files from a stopped boot-test job, preserving its logs."""
+import argparse
 import os
 from pathlib import Path
 import re
-import shutil
-import sys
+import stat
 
-job_id = sys.argv[1] if len(sys.argv) == 2 else ""
-if not re.fullmatch(r"[0-9]+-[0-9]+", job_id):
-    raise SystemExit("Expected workflow run ID and attempt")
-base = Path.home() / "pib-image-boot-tests"
-job = base / job_id
-if base.is_symlink() or job.is_symlink() or not job.is_dir() or job.stat().st_uid != os.getuid():
-    raise SystemExit("Unsafe or missing job directory")
-for proc in Path("/proc").iterdir():
-    if not proc.name.isdigit() or int(proc.name) == os.getpid():
-        continue
+from boot_test_common import job_lock, remove_work_files
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("job_id", help="workflow run ID and attempt")
+    parser.add_argument("--job-parent", type=Path, default=Path.home() / "pib-image-boot-tests")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9]+-[0-9]+", args.job_id):
+        parser.error("Expected workflow run ID and attempt")
+    base = args.job_parent
+    job = base / args.job_id
     try:
-        if proc.stat().st_uid != os.getuid():
-            continue
-        command = (proc / "cmdline").read_bytes()
-    except (FileNotFoundError, PermissionError, ProcessLookupError):
-        continue
-    if str(job).encode() in command and (b"qemu-system-aarch64" in command or b"boot-test-run.py" in command):
-        raise SystemExit("Boot test still running; refusing cleanup")
-for name in ("guest.qcow2", "base.raw", "kit"):
-    path = job / name
-    if path.is_symlink():
-        raise SystemExit("Unexpected symlink in job")
-    if path.is_dir():
-        shutil.rmtree(path)
-    elif path.exists():
-        path.unlink()
-print(f"BOOT_CLEANUP=PASS job={job_id}")
+        for path in (base, job):
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("Unsafe boot-test directory")
+        with job_lock(job):
+            # Also refuse orphaned tools and older runners that do not hold the lock.
+            for proc in Path("/proc").iterdir():
+                if not proc.name.isdigit() or int(proc.name) == os.getpid():
+                    continue
+                try:
+                    if proc.stat().st_uid != os.getuid():
+                        continue
+                    command = (proc / "cmdline").read_bytes()
+                    cwd = (proc / "cwd").resolve(strict=True)
+                    if str(job).encode() in command or cwd == job or job in cwd.parents:
+                        raise ValueError("Boot-test process still uses the job")
+                except (FileNotFoundError, PermissionError, ProcessLookupError):
+                    continue
+            remove_work_files(job)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"BOOT_CLEANUP=FAIL {error}\n")
+    print(f"BOOT_CLEANUP=PASS job={args.job_id}")
+
+if __name__ == "__main__":
+    main()

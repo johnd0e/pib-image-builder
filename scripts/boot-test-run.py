@@ -15,6 +15,8 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from boot_test_common import job_lock, remove_work_files
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "KVM"))
 from qemu_virt import machine_args
 
@@ -79,7 +81,7 @@ for ((i=0; i<@SECONDS@; i+=10)); do
      grep -q '^Stage: starting PIB and Cerebra services\.' /var/log/pib-firstboot.log; then
     ((stage_seen+=10))
   fi
-  if [[ -s /var/lib/pib-image/firstboot-complete ]] || (( stage_seen >= 180 )); then
+  if [[ -s /var/lib/pib-image/firstboot-complete || -s /var/lib/pib-image/firstboot-failed ]] || (( stage_seen >= 180 )); then
     echo PIB_BOOT_DIAGNOSTIC=BEGIN
     if [[ -d /dev/bus/usb ]]; then echo PIB_BOOT_USB=AVAILABLE; else echo PIB_BOOT_USB=MISSING; fi
     systemctl show pib-first-boot.service -p ActiveState -p SubState -p ExecMainStatus
@@ -125,7 +127,10 @@ for p in Path("/proc").iterdir():
         pass
 PYDIAG
     if [[ -s /var/lib/pib-image/firstboot-failed ]]; then
-      grep -E '^(result|exit_code|time)=' /var/lib/pib-image/firstboot-failed || true
+      echo PIB_BOOT_PRIVATE_LOG_BEGIN
+      cat /var/lib/pib-image/firstboot-failed
+      tail -n 120 /var/log/pib-firstboot.log 2>/dev/null || true
+      echo PIB_BOOT_PRIVATE_LOG_END
     fi
     echo PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED
     systemctl poweroff --no-block
@@ -224,7 +229,14 @@ def prepare_kit(job, partition, seconds, diagnose=False):
 
 
 def terminal_result(data):
-    return re.search(rb"(?m)^PIB_BOOT_TEST=(PASS|FIRSTBOOT_FAILED|CEREBRA_HTTP_FAILED|DOCKER_FAILED|RENAMED_PATH_MISSING|RENAMED_UNIT_MISSING|OLD_PATH_PRESENT|USB_MISSING|TIMEOUT|DISK_TIMEOUT|DIAGNOSTIC_CAPTURED|DIAGNOSTIC_TIMEOUT)\r?$", data) is not None
+    return re.search(rb"(?m)^PIB_BOOT_TEST=(PASS|FIRSTBOOT_FAILED|CEREBRA_HTTP_FAILED|DOCKER_FAILED|CONTAINERS_MISSING|RENAMED_PATH_MISSING|RENAMED_UNIT_MISSING|OLD_PATH_PRESENT|USB_MISSING|TIMEOUT|DISK_TIMEOUT|DIAGNOSTIC_CAPTURED|DIAGNOSTIC_TIMEOUT)\r?$", data) is not None
+
+def check_guest_result(returncode, forced_stop, markers, diagnose):
+    require(not forced_stop and returncode == 0,
+            "QEMU did not shut down normally; inspect console.log and qemu.log")
+    expected = "PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED" if diagnose else "PIB_BOOT_TEST=PASS"
+    require(expected in markers, "guest did not pass; inspect private console.log and qemu.log")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -238,23 +250,28 @@ def main():
             "ARM64 KVM access required")
     require(args.timeout >= 60 and args.image.is_file(), "invalid image or timeout")
     run(sys.executable, Path(__file__).with_name("boot-test-check-host.py"),
-        "--job-parent", args.job.resolve().parent)
+        "--job-parent", args.job.absolute().parent)
     require(re.fullmatch(r"[0-9a-f]{64}", args.sha256), "invalid image SHA-256")
     print("BOOT_STAGE=verify_image", flush=True)
-    digest = hashlib.sha256()
-    with args.image.open("rb") as image:
+    require("," not in str(args.job.resolve()), "QEMU path cannot contain commas")
+    with args.image.open("rb", buffering=0) as image:
+        digest = hashlib.sha256()
         for chunk in iter(lambda: image.read(8 * 1024**2), b""):
             digest.update(chunk)
-    require(digest.hexdigest() == args.sha256, "image SHA-256 mismatch")
-    print(f"BOOT_IMAGE={args.image.name} sha256={args.sha256}", flush=True)
-    require("," not in str(args.job.resolve()), "QEMU path cannot contain commas")
-    args.job.mkdir(mode=0o700, parents=False, exist_ok=False)
-    job = args.job.resolve()
-    require(shutil.disk_usage(job).free >= 55 * 1024**3, "at least 55 GiB free space required")
+        require(digest.hexdigest() == args.sha256, "image SHA-256 mismatch")
+        image.seek(0)
+        print(f"BOOT_IMAGE={args.image.name} sha256={args.sha256}", flush=True)
+        args.job.mkdir(mode=0o700, parents=False, exist_ok=False)
+        job = args.job.resolve()
+        with job_lock(job):
+            run_guest(args, job, image)
+
+
+def run_guest(args, job, image):
     try:
         raw = job / "base.raw"
         print("BOOT_STAGE=decompress", flush=True)
-        with subprocess.Popen(["zstd", "-dc", "--", str(args.image.resolve())], stdout=subprocess.PIPE) as z:
+        with subprocess.Popen(["zstd", "-dc"], stdin=image, stdout=subprocess.PIPE) as z:
             copy = subprocess.run(["dd", f"of={raw}", "bs=4M", "conv=sparse", "status=none"], stdin=z.stdout)
             z.stdout.close()
             require(copy.returncode == 0 and z.wait() == 0, "image decompression failed")
@@ -304,20 +321,31 @@ def main():
             try:
                 deadline = time.monotonic() + args.timeout + 180
                 terminal_at = None
+                offset = 0
+                pending = b""
+                forced_stop = False
                 while proc.poll() is None and time.monotonic() < deadline:
                     if console.exists():
                         with console.open("rb") as stream:
-                            stream.seek(max(0, console.stat().st_size - 32768))
-                            recent = stream.read()
-                        # Only terminal observer results start the shutdown grace period.
-                        terminal = terminal_result(recent)
-                        if terminal:
-                            terminal_at = terminal_at or time.monotonic()
-                            if time.monotonic() - terminal_at > 20:
-                                break
+                            stream.seek(offset)
+                            chunk = stream.read()
+                            offset = stream.tell()
+                        pending += chunk
+                        lines = pending.split(b"\n")
+                        pending = lines.pop()
+                        for line in lines:
+                            line = line.rstrip(b"\r")
+                            if line.startswith(b"PIB_BOOT_PROGRESS="):
+                                print(line.decode(errors="replace")[:200], flush=True)
+                            if terminal_result(line):
+                                terminal_at = terminal_at or time.monotonic()
+                    if terminal_at is not None and time.monotonic() - terminal_at > 20:
+                        forced_stop = True
+                        break
                     time.sleep(2)
             finally:
                 if proc.poll() is None:
+                    forced_stop = True
                     proc.terminate()
                     try:
                         proc.wait(timeout=15)
@@ -326,24 +354,17 @@ def main():
                         proc.wait()
         text = console.read_text(errors="replace") if console.exists() else ""
         markers = [line.strip() for line in text.splitlines()
-                   if line.startswith(("PIB_BOOT_TEST=", "PIB_BOOT_PROGRESS="))]
+                   if line.startswith("PIB_BOOT_TEST=")]
         print("\n".join(markers), flush=True)
         if args.diagnose:
             for line in text.splitlines():
                 if line.startswith(("CONTAINER ", "STATE ", "DOCKER_PROCESS ",
                                     "ActiveState=", "SubState=", "ExecMainStatus=", "PIB_BOOT_ERROR=", "PIB_BOOT_USB=")):
                     print(line[:300], flush=True)
-        expected = "PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED" if args.diagnose else "PIB_BOOT_TEST=PASS"
-        require(expected in markers,
-                "guest did not pass; inspect private console.log and qemu.log")
+        check_guest_result(proc.returncode, forced_stop, markers, args.diagnose)
     finally:
-        # Keep only diagnostic logs; never alter the source image.
-        for name in ("guest.qcow2", "base.raw", "kit"):
-            path = job / name
-            if path.is_dir():
-                shutil.rmtree(path)
-            elif path.exists():
-                path.unlink()
+        # Keep logs; never alter the source image.
+        remove_work_files(job)
 
 
 def interrupted(_signum, _frame):

@@ -106,37 +106,10 @@ and provenance for immutable artifact lookup.
 
 ## Test a built image in KVM
 
-The manually dispatched **Test PIB image boot** workflow boots a single
-candidate from an immutable build run. It uses ARM64 KVM and a Debian generic ARM64
-kernel with virtio devices and an emulated xHCI USB controller. A virtual
-USB keyboard creates a guest USB bus without attaching host devices. The source image is decompressed into a private
-job directory. Its root partition is expanded on that copy to simulate the
-Pi first-boot resize, and the guest writes only to a disposable qcow2 overlay.
-Network access is restricted by QEMU. A test-only NoCloud seed and an explicit
-request for cloud-init.target replace Pi-specific datasource activation. The
-default observer waits for first-boot completion, checks the service exit status
-and Cerebra HTTP response, then powers off the guest. Diagnostic mode captures
-container startup state and stops early without establishing a full pass.
-See the [boot-test guide](../docs/image-boot-test.md) and the
+Use the [image boot-test guide](../docs/image-boot-test.md) and the
 [preparation](../skills/pib-vm-prepare/SKILL.md) and
-[run](../skills/pib-vm-boot-test/SKILL.md) skills.
-The runner needs access to /dev/kvm, QEMU, Debian package indexes and download
-access, and space for the sparse raw image, overlay and kernel kit. The kit is
-downloaded without installing host packages. Console and QEMU logs remain in
-`~/pib-image-boot-tests/<workflow-run>-<attempt>/`; large temporary files are
-removed after the test. Inspect these private logs on the host if the test
-fails. A hard host crash may leave temporary files for manual cleanup.
-
-This test uses a generic kernel and virtual devices. It does not validate the
-Pi firmware, the Pi kernel, hardware-specific services or desktop interaction.
-Physical acceptance remains necessary for those properties.
-
-For a local run on the ARM64 builder, use a new private job directory:
-
-```bash
-python3 scripts/boot-test-run.py --image /path/to/candidate.img.zst --sha256 EXPECTED_SHA256 \
-  --job "$HOME/pib-image-boot-tests/local-001" --timeout 3300
-```
+[run](../skills/pib-vm-boot-test/SKILL.md) skills. Boot tests are separate from
+the experimental build-in-VM route and run only on request.
 
 ## Local checks
 

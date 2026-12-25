@@ -40,6 +40,12 @@ def main():
     except OSError:
         checks["private_job_parent"] = False
     checks.update({tool: shutil.which(tool) is not None for tool in TOOLS})
+    try:
+        memory = Path("/proc/meminfo").read_text()
+        available = re.search(r"^MemAvailable:\s+(\d+)\s+kB", memory, re.M)
+        checks["memory_6144_mib"] = bool(available and int(available.group(1)) >= 6144 * 1024)
+    except OSError:
+        checks["memory_6144_mib"] = False
     if checks["private_job_parent"]:
         checks["space_55_gib"] = shutil.disk_usage(parent).free >= 55 * 1024**3
     if checks["arm64"] and checks["kvm"] and checks["qemu-system-aarch64"]:

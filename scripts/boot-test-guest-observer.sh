@@ -6,6 +6,15 @@ finish() {
   systemctl poweroff --no-block || true
   exit "${2:-1}"
 }
+capture_failure() {
+  echo PIB_BOOT_PRIVATE_LOG_BEGIN
+  tail -n 120 /var/log/pib-firstboot.log 2>/dev/null || true
+  if [[ -s /var/lib/pib-image/firstboot-failed ]]; then
+    cat /var/lib/pib-image/firstboot-failed
+  fi
+  echo PIB_BOOT_PRIVATE_LOG_END
+}
+last_failure=
 echo PIB_BOOT_TEST=OBSERVER_STARTED
 for ((elapsed=0; elapsed<@SECONDS@; elapsed+=5)); do
   if [[ -s /var/lib/pib-image/firstboot-complete ]]; then
@@ -18,7 +27,7 @@ for ((elapsed=0; elapsed<@SECONDS@; elapsed+=5)); do
     [[ "$(systemctl show pib-first-boot.service -p FragmentPath --value)" == /etc/systemd/system/pib-first-boot.service ]] || finish RENAMED_UNIT_MISSING
     [[ "$(systemctl show pib-first-boot.service -p ExecStart --value)" == *"/usr/local/sbin/pib-first-boot"* ]] || finish RENAMED_UNIT_MISSING
     for old in /opt/pib-e2 /usr/local/lib/pib-e2 /usr/local/sbin/pib-e2-first-boot /etc/systemd/system/pib-e2-first-boot.service; do
-      [[ ! -e "$old" ]] || finish OLD_PATH_PRESENT
+      [[ ! -e "$old" && ! -L "$old" ]] || finish OLD_PATH_PRESENT
     done
     substate="$(systemctl show pib-first-boot.service -p SubState --value)"
     if [[ "$substate" != exited ]]; then
@@ -26,10 +35,19 @@ for ((elapsed=0; elapsed<@SECONDS@; elapsed+=5)); do
       continue
     fi
     [[ "$(systemctl show pib-first-boot.service -p ExecMainStatus --value)" == 0 ]] || finish FIRSTBOOT_FAILED
-    curl -fsS --max-time 10 -o /dev/null http://127.0.0.1/ || finish CEREBRA_HTTP_FAILED
+    code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1/)" || finish CEREBRA_HTTP_FAILED
+    [[ "$code" == 200 ]] || finish CEREBRA_HTTP_FAILED
+    [[ -n "$(docker ps -q)" ]] || finish CONTAINERS_MISSING
     docker ps --format 'CONTAINER {{.Names}} {{.Status}}' || finish DOCKER_FAILED
     echo PIB_BOOT_CHECK=CEREBRA_HTTP_OK
     finish PASS 0
+  fi
+  if [[ -s /var/lib/pib-image/firstboot-failed ]]; then
+    failure="$(cat /var/lib/pib-image/firstboot-failed)"
+    if [[ "$failure" != "$last_failure" ]]; then
+      capture_failure
+      last_failure="$failure"
+    fi
   fi
   if systemctl is-failed --quiet pib-first-boot.service; then
     status="$(systemctl show pib-first-boot.service -p ExecMainStatus --value)"
@@ -40,4 +58,5 @@ for ((elapsed=0; elapsed<@SECONDS@; elapsed+=5)); do
   fi
   sleep 5
 done
+capture_failure
 finish TIMEOUT
