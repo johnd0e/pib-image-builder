@@ -10,6 +10,14 @@ preflight="$repo_root/recipe/pib-image-preflight"
 
 temporary="$(mktemp -d)"
 trap 'rm -rf -- "$temporary"' EXIT
+# The normal image path must initialize the size used in the PASS record.
+sed '/^work=/,$d' "$preflight" >"$temporary/arguments.sh"
+grep '^if (( ! cow )); then image_bytes=' "$preflight" >>"$temporary/arguments.sh"
+printf 'image' >"$temporary/image.img"
+printf 'key' >"$temporary/keys"
+size="$(bash -c 'set -u; source "$1" "$2" pib5edu "$3"; printf "%s" "$image_bytes"' \
+  _ "$temporary/arguments.sh" "$temporary/image.img" "$temporary/keys")"
+[[ "$size" == 5 ]] || { echo 'Normal preflight image size was not initialized.' >&2; exit 1; }
 awk '/^check_preflight\(\) \{$/ { copy = 1 } copy { print } copy && /^\}$/ { exit }' "$preflight" >"$temporary/check-function.sh"
 [[ -s "$temporary/check-function.sh" ]] || { echo 'Could not extract check_preflight.' >&2; exit 1; }
 # shellcheck source=/dev/null

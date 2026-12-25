@@ -50,6 +50,7 @@ case "$expected_variant" in
   *) echo "Unsupported expected hardware variant: $expected_variant" >&2; exit 22 ;;
 esac
 [[ "$cow" -eq 1 || -z "$(losetup -j "$image")" ]] || { echo 'Image is already attached to a loop device.' >&2; exit 23; }
+if (( ! cow )); then image_bytes="$(stat -c %s -- "$image")"; fi
 
 begin_stage loop_attach
 echo "Image preflight: $image; expected variant=$expected_variant"
