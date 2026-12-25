@@ -185,6 +185,21 @@ and growth, writeback, mounts, signed index retrieval, package download,
 unpack and configuration, OCI and payload work, finalization and PiShrink.
 Separate network, CPU and storage costs using matching package inputs.
 
+The six observations were calculated from the first stage heartbeat and
+the stage-end timestamp, counting repeated log lines once.
+
+| Variant | PIMOD | Actions run |
+| --- | ---: | --- |
+| pib5edu | 13:50 | [51591396660](https://github.com/johnd0e/pib-image-builder/actions/runs/51591396660) |
+| pib5edu | 14:58 | [51406746719](https://github.com/johnd0e/pib-image-builder/actions/runs/51406746719) |
+| pib5edu | 11:39 | [51340964992](https://github.com/johnd0e/pib-image-builder/actions/runs/51340964992) |
+| pib4edu | 17:16 | [51306610420](https://github.com/johnd0e/pib-image-builder/actions/runs/51306610420) |
+| pib5edu | 14:06 | [51086037481](https://github.com/johnd0e/pib-image-builder/actions/runs/51086037481) |
+| pib5advanced | 11:06 | [51077772400](https://github.com/johnd0e/pib-image-builder/actions/runs/51077772400) |
+
+The v0.7.24 pib5edu run 51591396660 also recorded 135 s for PiShrink
+and 118 s for Zstandard compression. These are individual stage durations.
+
 Review repeated APT work, a cache or controlled mirror only if the measured
 stage warrants it. A prepared layer is a separate unimplemented option.
 It needs a key covering all relevant recipe and package inputs, preserved
@@ -203,6 +218,14 @@ on the snapshot versus 0.113 s on sparse copy. A 128 MiB COW store nearly
 filled and an 8 MiB store became invalid. The test excluded PIMOD, growth
 and shrink. The setup saving alone is about 2% of the controlled build's
 wall time, an illustrative ratio across different experiments.
+
+A separate single-run prototype decoded the 15,556,772,352-byte published
+seed to a private raw file in 57.1 s including flush, excluding the full
+identity check. Snapshot setup took 0.035 s excluding partition mapping,
+the variant edit 0.103 s and the full snapshot hash 32.716 s. Page cache
+was uncontrolled. Retaining the seed consumes its allocation throughout
+the retention period. On-demand reconstruction requires decode, verification,
+temporary seed and overlay storage, and possibly a download.
 
 Revisit if profiling shows working copy and growth costs large enough to
 justify adapting the regular-file workflow. A mapper prototype would need
@@ -265,6 +288,17 @@ helpers are frozen with the run, and an older prepared run selects its own
 snapshot. For acquisition changes, confirm offline build or fork after cache
 eviction.
 
+The source comparison used builder
+174274f654689e5e9090b78b87a6a953533f4920 and SD pipeline
+6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb. The latter's
+[stream helper](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/wsl/hash-image-stream.py)
+and [checked shrink path](https://github.com/pib-rocks/image-pipeline/blob/6a30a1b0ee117bbb68e41d82a0854eaf6f0e2beb/wsl/build-pib-image.sh)
+are references for adaptation. The builder's variant COW starts after shrink.
+The [pinned PIMOD setup](https://github.com/Nature40/pimod/blob/27a294976825366e1faca7df03deea0cc0a5efe8/stages/10-setup.sh),
+[PUMP stage](https://github.com/Nature40/pimod/blob/27a294976825366e1faca7df03deea0cc0a5efe8/stages/20-prepare.sh)
+and [PiShrink](https://github.com/Drewsif/PiShrink/blob/a5f9463c01607ab07402c7e75c9cfd4bb3a0e886/pishrink.sh)
+define the feasibility constraints.
+
 For performance comparisons, alternate baseline and treatment for at least
 three pairs using the same frozen inputs, tool pins and variant order. Use the
 same preflighted seed or raw image for isolated stages. Separate persistent-cache
@@ -280,3 +314,56 @@ peak allocation, with at most 5% end-to-end regression in the other tested cache
 state. Use independent compressed and decoded length and SHA-256 checks and
 private Imager verification before a rollout decision. Physical first boot
 remains a release acceptance step on authorized hardware.
+
+## Small-fixture evidence and measurement limits
+
+These trials establish behavior and overhead on small inputs. They cannot
+predict NVMe traffic or whole-build speed. Full-size results above take
+precedence. All times below are seconds in execution order.
+
+The 128 MiB trials used three alternating rounds, synthetic data and tmpfs.
+ARM64 ran with nice 15 and a 120-second timeout. Zstandard used level 3,
+two threads and a stream-size hint. XZ used two decoder threads. The cache
+test used the same lock for both lanes. There was no fsync or physical I/O
+accounting.
+
+| Platform | Operation | Baseline | Stream |
+| --- | --- | --- | --- |
+| WSL x86_64 | Zstd and hashes | 0.258, 0.236, 0.249 | 0.250, 0.296, 0.248 |
+| ARM64 | Zstd and hashes | 0.482, 0.534, 0.491 | 0.668, 0.583, 0.549 |
+| WSL x86_64 | XZ and hash | 0.449, 0.442, 0.441 | 0.496, 0.458, 0.470 |
+| ARM64 | XZ and hash | 0.902, 0.901, 0.907 | 0.807, 0.808, 0.810 |
+| WSL x86_64 | Cache copy and hash | 0.213, 0.207, 0.225 | 0.236, 0.200, 0.186 |
+| ARM64 | Cache copy and hash | 0.157, 0.162, 0.162 | 0.141, 0.143, 0.143 |
+
+Decoded identities matched, truncated XZ was rejected, and corrupt cache
+content did not replace the destination. Locked entries and partials were
+retained while stale unlocked partials were removed.
+
+The 256 MiB compression follow-up used level 3, two threads and a stream-size
+hint. NVMe trials synchronized outputs and requested per-file input eviction.
+Eviction was advisory. The streaming frame was three bytes larger and both
+hashes verified. These short trials did not show a reliable ARM64 speedup.
+
+| Environment | File baseline | Python stream | Native stream |
+| --- | --- | --- | --- |
+| WSL tmpfs | 0.593, 0.403, 0.451 | 0.510, 0.463, 0.557 | 0.333, 0.299, 0.315 |
+| ARM64 tmpfs | 0.977, 0.969, 0.977 | 1.208, 1.075, 1.068 | 1.178, 1.154, 1.140 |
+| ARM64 NVMe | 1.368, 1.387, 1.417 | 1.413, 1.383, 1.635 | 1.466, 1.447, 1.444 |
+
+## Deferred output-format criteria
+
+For seekable output, the proposed inspection gate is twice the cold random
+read throughput, at most 5% larger artifacts and at most 5% slower sequential
+decode. These are proposed limits, not measured results. Record the reader,
+workload, frame settings and encoder version before testing. The SD reference
+uses 8 MiB frames at level 3. Check seek tables, content sizes, supported Imager
+versions, write/verify and authorized Pi 4/Pi 5 boot and expansion.
+
+Direct upload would need backpressure, resumable transfer, private staging,
+remote size/digest verification and atomic manifest publication after storage
+acknowledgement. Retain the seed until acknowledgement. Later variant reuse
+would need a new frozen lock if the variant was absent from the original
+allowlist. Check source, recipe, profile and input identities, preserve the
+original artifact and lock, and budget reconstruction, verification, download
+and concurrent retention. Use a fresh build if no compatible source remains.
