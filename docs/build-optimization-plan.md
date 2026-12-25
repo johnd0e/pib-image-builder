@@ -1202,3 +1202,23 @@ validation of the same inode consumed by preparation, concurrent access,
 cleanup and space accounting for surviving links. No privileged helper was
 installed. Keep the decoded-cache policy disabled until a reviewed prototype
 passes lifecycle tests and a full ARM64 preparation comparison.
+
+### Private hardlink publisher prototype (2026-12-25)
+
+[Prototype](../tests/experiments/hardlink-prototype.py) runs only as root
+in an isolated Linux test environment and uses a temporary directory.
+It is not a service, sudo command or production integration. The WSL run
+`python3 tests/experiments/hardlink-prototype.py` passed. It checked bounded
+publication, rejection of incorrect and oversized input, reuse, fixed-name
+hardlinks, refusal to overwrite an existing destination, unprivileged write
+and chmod denial, and eviction only after the run link was removed.
+
+The prototype assumes a trusted root-owned cache directory and receives an
+already-open run directory descriptor from its caller. It rehashes the cache
+object on each link and eviction. These results do not establish production
+performance or protection of a consumer that reopens a mutable run pathname.
+The real integration must define a restricted authenticated interface, trusted
+directory traversal, resource limits, crash recovery and a way to bind the
+validated inode to consumer reads. Verify these properties before any host
+installation. ARM64 privileged publication and full preparation remain untested;
+the default policy remains disabled.
