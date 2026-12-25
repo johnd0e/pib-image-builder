@@ -1089,3 +1089,31 @@ warm materialization, corruption, independent writes, eviction under lock
 and invalid inputs. ARM64 filesystem, performance and failure-injection
 acceptance remain open. Roll back by setting `decoded_base_cache=0` for
 new preparations. Existing prepared runs remain self-contained.
+
+### ARM64 decoded-cache trial — 2026-12-25
+
+[Manual ARM64 trial](https://github.com/johnd0e/pib-image-builder/actions/runs/51761613635)
+passed at `13e5b5e` on the existing builder. It used the real
+1,186,986,032-byte XZ archive and verified the official 5,821,693,952-byte
+raw identity. The test held the shared build lock, used a private directory
+on NVMe, and removed the private work. No production policy or cache changed.
+
+| Path | Wall seconds | CPU seconds | Read bytes | Write bytes |
+| --- | ---: | ---: | ---: | ---: |
+| XZ + raw hash, median of 3 | 38.079 | 82.372 | 1,815,175,168 | 4,507,172,864 |
+| Decoded hit, median of 3 | 40.767 | 7.844 | 5,821,710,336 | 5,821,710,336 |
+| Decoded cold, 1 run | 85.424 | 94.677 | 6,061,879,296 | 11,643,404,288 |
+
+The filesystem selected copy on every decoded hit. Warm hits used about
+90% less CPU but took about 7% longer at the median and wrote about 29%
+more process-attributed bytes. The cached raw file allocated 5,821,698,048
+bytes; the baseline output allocated 4,502,409,216 bytes. The decoded
+path also needs an independent run input.
+
+These are isolated materialization timings including output synchronization
+and integrity verification. The test requested per-file cache eviction
+advisory only, alternated the warm and baseline trials, and did not measure
+a full preparation or build. Process I/O counters include waited-for
+children and can reflect filesystem caching. Keep `decoded_base_cache=0`
+by default on this host. Reconsider on a reflink-capable filesystem or
+under a CPU-constrained workload after measuring full preparation costs.
