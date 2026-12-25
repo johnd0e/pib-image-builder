@@ -7,7 +7,10 @@
   for intentional differences and [architecture](docs/architecture-image-build.md)
   for the build-route decision. Historical experiments do not establish current acceptance.
 - Keep Bash scripts LF-only with a final LF. Check stored bytes and run `bash -n`
-  after editing through Windows or a text API. Run the workflow's local checks
+  after editing through Windows or a text API.
+  Run `python3 scripts/check-bash-line-endings.py` to check the stored Bash
+  bytes, including extensionless scripts. It reads the Git index, so stage
+  the intended changes before checking them and preserve unrelated staged work. Run the workflow's local checks
   before publishing. Follow [portable builder validation](docs/portable-builder-validation.md)
   for the shell suite, separate checks and Python suites, including the Docker-backed GHCR check.
 - Inspect physical SD cards read-only through the guarded inspection helper.

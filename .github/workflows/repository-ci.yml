@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check stored Bash bytes
+        run: python3 scripts/check-bash-line-endings.py
       - name: Check shell and Python syntax
         run: |
           set -euo pipefail
