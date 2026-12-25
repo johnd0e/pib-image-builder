@@ -1254,5 +1254,5 @@ entry before retrying; do not loop on a corrupt entry. A real helper must
 also bind the validated inode to the consumer and enforce trusted paths.
 
 The optimization removes an extra full read from the helper. It does not
-remove the downstream validator read. No full-size timing or ARM64 privileged
+remove the downstream validator read. The [ARM64 same-user fixture](https://github.com/johnd0e/pib-image-builder/actions/runs/51770175507) passed. No full-size timing or ARM64 privileged
 acceptance was performed for this revision.
