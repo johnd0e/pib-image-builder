@@ -5,9 +5,9 @@ description: Prepare and verify an ARM64 KVM host for disposable PIB image boot 
 
 # Prepare the boot-test environment
 
-1. Read [the boot-test guide](../../KVM/boot-test.md). Identify the ARM64 host,
+1. Read [the boot-test guide](../../docs/image-boot-test.md). Identify the ARM64 host,
    checkout and private job parent. Use the existing builder runner where available.
-2. Run `python3 KVM/check-boot-host.py --job-parent JOB_PARENT` on the host.
+2. Run `python3 scripts/boot-test-check-host.py --job-parent JOB_PARENT` on the host.
    Require `BOOT_HOST=PASS`. Report missing tools, KVM permissions or space.
 3. For a new host, have the operator install the Debian packages listed in the
    guide and grant the runner access to /dev/kvm. Recheck after changes.

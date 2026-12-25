@@ -2,6 +2,7 @@
 """Boot a disposable copy-on-write PIB image on ARM64 KVM using a Debian virt kernel."""
 import argparse
 import gzip
+import hashlib
 import json
 import lzma
 import os
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "KVM"))
 from qemu_virt import machine_args
 
 INIT = r"""#!/bin/busybox sh
@@ -198,7 +200,7 @@ def prepare_kit(job, partition, seconds, diagnose=False):
             data = path.read_bytes()
         (init / "modules" / f"{index:03d}.ko").write_bytes(data)
     for name, content in (("init", INIT.replace("@PART@", str(partition))),
-                          ("observer", (DIAGNOSTIC if diagnose else Path(__file__).with_name("observe-boot.sh").read_text(encoding="utf-8")).replace("@SECONDS@", str(seconds))),
+                          ("observer", (DIAGNOSTIC if diagnose else Path(__file__).with_name("boot-test-guest-observer.sh").read_text(encoding="utf-8")).replace("@SECONDS@", str(seconds))),
                           ("observer.service", SERVICE)):
         (init / name).write_text(content, encoding="utf-8")
     (init / "init").chmod(0o755)
@@ -221,9 +223,13 @@ def prepare_kit(job, partition, seconds, diagnose=False):
     return kernels[0], initrd, modules_disk
 
 
+def terminal_result(data):
+    return re.search(rb"(?m)^PIB_BOOT_TEST=(PASS|FIRSTBOOT_FAILED|CEREBRA_HTTP_FAILED|DOCKER_FAILED|RENAMED_PATH_MISSING|RENAMED_UNIT_MISSING|OLD_PATH_PRESENT|USB_MISSING|TIMEOUT|DISK_TIMEOUT|DIAGNOSTIC_CAPTURED|DIAGNOSTIC_TIMEOUT)\r?$", data) is not None
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--sha256", required=True, help="expected compressed image SHA-256")
     parser.add_argument("--job", type=Path, required=True, help="new private directory")
     parser.add_argument("--timeout", type=int, default=2400)
     parser.add_argument("--diagnose", action="store_true", help="capture container startup state")
@@ -231,6 +237,16 @@ def main():
     require(os.uname().machine == "aarch64" and os.access("/dev/kvm", os.R_OK | os.W_OK),
             "ARM64 KVM access required")
     require(args.timeout >= 60 and args.image.is_file(), "invalid image or timeout")
+    run(sys.executable, Path(__file__).with_name("boot-test-check-host.py"),
+        "--job-parent", args.job.resolve().parent)
+    require(re.fullmatch(r"[0-9a-f]{64}", args.sha256), "invalid image SHA-256")
+    print("BOOT_STAGE=verify_image", flush=True)
+    digest = hashlib.sha256()
+    with args.image.open("rb") as image:
+        for chunk in iter(lambda: image.read(8 * 1024**2), b""):
+            digest.update(chunk)
+    require(digest.hexdigest() == args.sha256, "image SHA-256 mismatch")
+    print(f"BOOT_IMAGE={args.image.name} sha256={args.sha256}", flush=True)
     require("," not in str(args.job.resolve()), "QEMU path cannot contain commas")
     args.job.mkdir(mode=0o700, parents=False, exist_ok=False)
     job = args.job.resolve()
@@ -293,12 +309,9 @@ def main():
                         with console.open("rb") as stream:
                             stream.seek(max(0, console.stat().st_size - 32768))
                             recent = stream.read()
-                        if any(marker in recent for marker in (
-                                b"PIB_BOOT_TEST=PASS", b"PIB_BOOT_TEST=UI_UNAVAILABLE",
-                                b"PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED", b"PIB_BOOT_TEST=TIMEOUT",
-                                b"PIB_BOOT_TEST=RENAMED_PATH_MISSING", b"PIB_BOOT_TEST=RENAMED_UNIT_MISSING",
-                                b"PIB_BOOT_TEST=OLD_PATH_PRESENT", b"PIB_BOOT_TEST=USB_MISSING", b"PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED",
-                                b"PIB_BOOT_TEST=DIAGNOSTIC_TIMEOUT")):
+                        # Only terminal observer results start the shutdown grace period.
+                        terminal = terminal_result(recent)
+                        if terminal:
                             terminal_at = terminal_at or time.monotonic()
                             if time.monotonic() - terminal_at > 20:
                                 break

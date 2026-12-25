@@ -117,7 +117,7 @@ request for cloud-init.target replace Pi-specific datasource activation. The
 default observer waits for first-boot completion, checks the service exit status
 and Cerebra HTTP response, then powers off the guest. Diagnostic mode captures
 container startup state and stops early without establishing a full pass.
-See the [boot-test guide](boot-test.md) and the
+See the [boot-test guide](../docs/image-boot-test.md) and the
 [preparation](../skills/pib-vm-prepare/SKILL.md) and
 [run](../skills/pib-vm-boot-test/SKILL.md) skills.
 The runner needs access to /dev/kvm, QEMU, Debian package indexes and download
@@ -134,7 +134,7 @@ Physical acceptance remains necessary for those properties.
 For a local run on the ARM64 builder, use a new private job directory:
 
 ```bash
-python3 KVM/boot-image.py --image /path/to/candidate.img.zst \
+python3 scripts/boot-test-run.py --image /path/to/candidate.img.zst --sha256 EXPECTED_SHA256 \
   --job "$HOME/pib-image-boot-tests/local-001" --timeout 3300
 ```
 

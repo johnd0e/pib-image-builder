@@ -5,10 +5,10 @@ description: Run and verify a built PIB image's first boot on a disposable ARM64
 
 # Test a built image
 
-1. Follow [the boot-test guide](../../KVM/boot-test.md). Identify the exact
+1. Follow [the boot-test guide](../../docs/image-boot-test.md). Identify the exact
    candidate image and build run. Check host readiness with the
    [preparation skill](../pib-vm-prepare/SKILL.md).
-2. On the builder, run `python3 KVM/boot-image.py --image IMAGE --job NEW_JOB
+2. On the builder, run `python3 scripts/boot-test-run.py --image IMAGE --sha256 EXPECTED_SHA256 --job NEW_JOB
    --timeout 3300`, or dispatch **Test PIB image boot** for the immutable run ID.
    Use a new private job directory. Follow the run to its terminal result.
 3. Require `PIB_BOOT_TEST=PASS`. This checks the first-boot completion marker,

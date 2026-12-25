@@ -8,7 +8,7 @@ on:
         required: false
         type: string
       diagnose:
-        description: Capture container startup state instead of the short name check
+        description: Capture container startup state without waiting for full first boot
         required: false
         default: false
         type: boolean
@@ -39,7 +39,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           [[ -z "$PIB_RUN_ID" && "$PIB_CLEANUP_JOB" =~ ^[0-9]+-[0-9]+$ ]]
-          python3 KVM/cleanup-boot-test.py "$PIB_CLEANUP_JOB"
+          python3 scripts/boot-test-cleanup.py "$PIB_CLEANUP_JOB"
       - name: Boot candidate on disposable ARM64 KVM disk
         if: inputs.cleanup_job == ''
         env:
@@ -50,12 +50,12 @@ jobs:
           set -Eeuo pipefail
           [[ "$PIB_RUN_ID" =~ ^[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
           root="$(python3 scripts/host-settings.py get data_root)/candidate"
-          shopt -s nullglob
-          images=("$root/$PIB_RUN_ID/"*.img.zst)
-          (("${#images[@]}" == 1)) || { echo 'Expected exactly one candidate image'; exit 1; }
           base="$HOME/pib-image-boot-tests"
+          umask 077
           mkdir -p -m 700 "$base"
+          candidate="$(python3 scripts/boot-test-select-image.py --root "$root" --run-id "$PIB_RUN_ID")"
+          IFS=$'\t' read -r image digest <<<"$candidate"
           job="$base/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           options=()
           [[ "$PIB_DIAGNOSE" != true ]] || options+=(--diagnose)
-          python3 KVM/boot-image.py --image "${images[0]}" --job "$job" --timeout 3300 "${options[@]}"
+          python3 scripts/boot-test-run.py --image "$image" --sha256 "$digest" --job "$job" --timeout 3300 "${options[@]}"

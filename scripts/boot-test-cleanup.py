@@ -22,7 +22,7 @@ for proc in Path("/proc").iterdir():
         command = (proc / "cmdline").read_bytes()
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         continue
-    if str(job).encode() in command and (b"qemu-system-aarch64" in command or b"boot-image.py" in command):
+    if str(job).encode() in command and (b"qemu-system-aarch64" in command or b"boot-test-run.py" in command):
         raise SystemExit("Boot test still running; refusing cleanup")
 for name in ("guest.qcow2", "base.raw", "kit"):
     path = job / name
