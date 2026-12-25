@@ -1,0 +1,36 @@
+#!/bin/bash
+set -u
+export SYSTEMD_PAGER=cat PAGER=cat
+finish() {
+  echo "PIB_BOOT_TEST=$1"
+  systemctl poweroff --no-block || true
+  exit "${2:-1}"
+}
+echo PIB_BOOT_TEST=OBSERVER_STARTED
+for ((elapsed=0; elapsed<@SECONDS@; elapsed+=5)); do
+  if [[ -s /var/lib/pib-image/firstboot-complete ]]; then
+    for path in /usr/local/sbin/pib-first-boot /etc/NetworkManager/dispatcher.d/99-pib-update-ip; do
+      [[ -x "$path" ]] || finish RENAMED_PATH_MISSING
+    done
+    [[ -d /opt/pib-image && -d /usr/local/lib/pib-image ]] || finish RENAMED_PATH_MISSING
+    substate="$(systemctl show pib-first-boot.service -p SubState --value)"
+    if [[ "$substate" != exited ]]; then
+      sleep 5
+      continue
+    fi
+    [[ "$(systemctl show pib-first-boot.service -p ExecMainStatus --value)" == 0 ]] || finish FIRSTBOOT_FAILED
+    curl -fsS --max-time 10 -o /dev/null http://127.0.0.1/ || finish CEREBRA_HTTP_FAILED
+    docker ps --format 'CONTAINER {{.Names}} {{.Status}}' || finish DOCKER_FAILED
+    echo PIB_BOOT_CHECK=CEREBRA_HTTP_OK
+    finish PASS 0
+  fi
+  if systemctl is-failed --quiet pib-first-boot.service; then
+    status="$(systemctl show pib-first-boot.service -p ExecMainStatus --value)"
+    if [[ "$status" == 78 ]]; then finish FIRSTBOOT_FAILED; fi
+  fi
+  if (( elapsed % 60 == 0 )); then
+    echo "PIB_BOOT_PROGRESS=waiting elapsed_seconds=$elapsed"
+  fi
+  sleep 5
+done
+finish TIMEOUT

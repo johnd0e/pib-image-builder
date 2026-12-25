@@ -114,10 +114,12 @@ job directory. Its root partition is expanded on that copy to simulate the
 Pi first-boot resize, and the guest writes only to a disposable qcow2 overlay.
 Network access is restricted by QEMU. A test-only NoCloud seed and an explicit
 request for cloud-init.target replace Pi-specific datasource activation. The
-test checks that the renamed first-boot unit starts, points to the new
-executable and uses the new paths. It stops the disposable guest after these
-checks. Full container import and application readiness are outside this test.
-
+default observer waits for first-boot completion, checks the service exit status
+and Cerebra HTTP response, then powers off the guest. Diagnostic mode captures
+container startup state and stops early without establishing a full pass.
+See the [boot-test guide](boot-test.md) and the
+[preparation](../skills/pib-vm-prepare/SKILL.md) and
+[run](../skills/pib-vm-boot-test/SKILL.md) skills.
 The runner needs access to /dev/kvm, QEMU, Debian package indexes and download
 access, and space for the sparse raw image, overlay and kernel kit. The kit is
 downloaded without installing host packages. Console and QEMU logs remain in

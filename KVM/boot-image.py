@@ -67,48 +67,6 @@ StandardError=append:/dev/ttyAMA0
 [Install]
 WantedBy=multi-user.target
 """
-OBSERVER = r"""#!/bin/bash
-set -u
-export SYSTEMD_PAGER=cat PAGER=cat
-echo PIB_BOOT_TEST=OBSERVER_STARTED
-for ((i=0; i<@SECONDS@; i+=5)); do
-  state="$(systemctl show pib-first-boot.service -p ActiveState --value)"
-  if [[ "$state" == active ]]; then
-    [[ -d /dev/bus/usb ]] || { echo PIB_BOOT_TEST=USB_MISSING; systemctl poweroff --no-block; exit 1; }
-    echo PIB_BOOT_USB=AVAILABLE
-    for path in /usr/local/sbin/pib-first-boot /etc/NetworkManager/dispatcher.d/99-pib-update-ip; do
-      [[ -x "$path" ]] || { echo PIB_BOOT_TEST=RENAMED_PATH_MISSING; systemctl poweroff --no-block; exit 1; }
-    done
-    [[ -d /opt/pib-image && -d /usr/local/lib/pib-image ]] || {
-      echo PIB_BOOT_TEST=RENAMED_PATH_MISSING; systemctl poweroff --no-block; exit 1;
-    }
-    [[ "$(systemctl show pib-first-boot.service -p FragmentPath --value)" == /etc/systemd/system/pib-first-boot.service ]] || {
-      echo PIB_BOOT_TEST=RENAMED_UNIT_MISSING; systemctl poweroff --no-block; exit 1;
-    }
-    [[ "$(systemctl show pib-first-boot.service -p ExecStart --value)" == *"/usr/local/sbin/pib-first-boot"* ]] || {
-      echo PIB_BOOT_TEST=RENAMED_UNIT_MISSING; systemctl poweroff --no-block; exit 1;
-    }
-    for old in /opt/pib-e2 /usr/local/lib/pib-e2 /usr/local/sbin/pib-e2-first-boot /etc/systemd/system/pib-e2-first-boot.service; do
-      [[ ! -e "$old" ]] || { echo PIB_BOOT_TEST=OLD_PATH_PRESENT; systemctl poweroff --no-block; exit 1; }
-    done
-    echo PIB_BOOT_TEST=RENAMED_PATHS_OK
-    echo PIB_BOOT_TEST=PASS
-    systemctl poweroff --no-block
-    exit 0
-  fi
-  if (( i >= 300 )); then
-    echo PIB_BOOT_TEST=FIRSTBOOT_NOT_STARTED
-    systemctl show pib-first-boot.service -p LoadState -p ActiveState -p SubState -p UnitFileState -p ExecMainStatus
-    systemctl poweroff --no-block
-    exit 1
-  fi
-  sleep 5
-done
-echo PIB_BOOT_TEST=TIMEOUT
-systemctl poweroff --no-block
-"""
-
-
 DIAGNOSTIC = r"""#!/bin/bash
 set -u
 export SYSTEMD_PAGER=cat PAGER=cat
@@ -206,7 +164,7 @@ def prepare_kit(job, partition, seconds, diagnose=False):
     for package in packages.glob("*.deb"):
         run("dpkg-deb", "-x", package, root)
     kernels = list((root / "boot").glob("vmlinuz-*"))
-    require(len(kernels) == 1, "expected one Debian cloud kernel")
+    require(len(kernels) == 1, "expected one Debian generic kernel")
     version = kernels[0].name.removeprefix("vmlinuz-")
     if not (root / "lib").exists() and (root / "usr/lib").is_dir():
         (root / "lib").symlink_to("usr/lib", target_is_directory=True)
@@ -240,7 +198,7 @@ def prepare_kit(job, partition, seconds, diagnose=False):
             data = path.read_bytes()
         (init / "modules" / f"{index:03d}.ko").write_bytes(data)
     for name, content in (("init", INIT.replace("@PART@", str(partition))),
-                          ("observer", (DIAGNOSTIC if diagnose else OBSERVER).replace("@SECONDS@", str(seconds))),
+                          ("observer", (DIAGNOSTIC if diagnose else Path(__file__).with_name("observe-boot.sh").read_text(encoding="utf-8")).replace("@SECONDS@", str(seconds))),
                           ("observer.service", SERVICE)):
         (init / name).write_text(content, encoding="utf-8")
     (init / "init").chmod(0o755)

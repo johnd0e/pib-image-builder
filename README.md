@@ -39,3 +39,5 @@ This is temporary. See the [publication backlog](docs/backlog.md#parameterize-im
 ## Disposable KVM builds
 
 The [experimental ARM64 KVM approach](KVM/README.md) is kept separately. Direct host builds remain the standard because KVM adds overhead.
+
+For disposable image validation, use the [VM preparation skill](skills/pib-vm-prepare/SKILL.md) and [boot-test skill](skills/pib-vm-boot-test/SKILL.md).
