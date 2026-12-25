@@ -14,7 +14,7 @@ For manual setup, follow the [deployment guide](docs/deploy-builder.md).
 
 1. Ask your agent to build the desired hardware variant using the
    [PIB image-builder workflow skill](skills/pib-image-builder-workflow/SKILL.md),
-   or start it from **Actions → PIB image builder → Run workflow**.
+   or start it from **Actions → Test target image release workflow → Run workflow**.
 2. In Raspberry Pi Imager 2.x on the builder's LAN, open the catalog URL from
    the workflow log. If a GitHub Release manifest was requested, download and
    open that asset instead. Select and flash the image for your robot.
@@ -23,6 +23,12 @@ For manual setup, follow the [deployment guide](docs/deploy-builder.md).
 
 **Note:** The current publisher serves images from the build host on its LAN.
 This is temporary. See the [publication backlog](docs/backlog.md#parameterize-image-publication-and-the-manifest-download-url).
+
+## Repository checks
+
+[Repository CI](.github/workflows/repository-ci.yml) runs automated tests on
+pushes to main and pull requests. The separate [release workflow](.github/workflows/pib-image-builder.yml)
+exercises the target release configuration with version tags or manual dispatch.
 
 ## Documentation
 

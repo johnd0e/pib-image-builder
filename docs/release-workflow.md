@@ -1,7 +1,9 @@
 # Build and publish PIB images
 
-Pull requests run GitHub-hosted validation. Stable tag pushes and manual
-dispatches from the default branch can use the self-hosted builder.
+The separate Repository CI runs automated checks on pull requests and pushes
+to main. The target release workflow is exercised here by stable tag pushes or
+manual dispatch from the default branch. It uses the self-hosted builder and
+can publish a release, so test tags have real publication effects.
 
 ## Manual builds
 
@@ -31,7 +33,7 @@ along with `--publish-manifest`. Use
 [existing-image publication](#publish-existing-images) when images are
 already built and a release must be created.
 
-Open the workflow run to follow validation, preparation, build and the
+Open the release workflow run to follow preparation, build and the
 requested publication. Check each variant's passing build status, preflight
 and image identity. Input preparation and build use separate six-hour jobs
 and per-run concurrency groups. See [runner operations](runner-operations.md)

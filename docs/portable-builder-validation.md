@@ -2,6 +2,10 @@
 
 ## Automated checks
 
+[Repository CI](../.github/workflows/repository-ci.yml) runs on pushes to main
+and pull requests. It uses GitHub-hosted Linux and a disposable Debian container
+for the account fixture. The release workflow and live VM tests remain separate.
+
 Run the following checks on an ARM64 Debian or Raspberry Pi OS trixie builder.
 The Docker load check requires a usable local daemon and removes its uniquely
 tagged fixture image. For the portable account fixture, use a compatible
@@ -9,6 +13,8 @@ local ARM64 Debian image with Bash, Python 3, account-management utilities
 and no existing `pib` account.
 
 ```bash
+python3 tests/test-boot-test.py
+python3 KVM/test-kvm-build.py
 python3 tests/test-portable-builder.py
 python3 tests/test-stream-hash.py
 python3 tests/test-cow-variant.py

@@ -1,7 +1,6 @@
-name: PIB image builder
+name: Test target image release workflow
 
 on:
-  pull_request:
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -47,44 +46,10 @@ permissions:
   contents: read
 
 jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check shell and Python syntax
-        run: |
-          set -euo pipefail
-          for file in scripts/recover-build-host-space.sh scripts/check-trusted-recipe.sh scripts/pib-cache.sh scripts/bootstrap-pib-host-install.sh scripts/recover-build-host-space-install.sh scripts/update-pib-image-builder-helpers.sh; do bash -n "$file"; done
-          for file in scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/resolve-release-recovery.sh scripts/bootstrap-pib-image-builder.sh scripts/update-pib-image-builder-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh; do bash -n "$file"; done
-          python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py scripts/host-settings.py scripts/install-trusted-recipe.py recipe/pib_download_cache.py recipe/pib-prefetch-models.py recipe/pib-public-keys.py
-      - name: Run builder checks
-        run: |
-          set -euo pipefail
-          python3 tests/test-portable-builder.py
-          python3 tests/test-stream-hash.py
-          python3 tests/test-cow-variant.py
-          python3 tests/test-current-recipe-names.py
-          python3 tests/test-host-path-contract.py
-          python3 tests/test-host-entrypoints.py
-          python3 tests/test-http-lock.py
-          python3 KVM/test-kvm-build.py
-          python3 tests/test-export-published-manifests.py
-          python3 tests/test-cleanup-obsolete-builds.py
-          python3 tests/test-publish-replacement.py
-          for check in tests/test-*.sh; do
-            case "$check" in
-              tests/test-portable-account-container.sh|tests/test-workflow-dispatch.sh) continue ;;
-            esac
-            bash "$check"
-          done
-          bash tests/test-workflow-dispatch.sh
-          python3 tests/test-ghcr-docker-load.py
-
   prepare:
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.event.deleted == false) ||
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
-    needs: validate
     runs-on: [self-hosted, Linux, ARM64, pib-image-builder]
     timeout-minutes: 360
     concurrency:
@@ -209,7 +174,7 @@ jobs:
     outputs:
       manifest_variants: ${{ steps.manifest.outputs.variants }}
     if: needs.prepare.result == 'success'
-    needs: [validate, prepare]
+    needs: prepare
     permissions:
       contents: read
     environment: pib-image-builder

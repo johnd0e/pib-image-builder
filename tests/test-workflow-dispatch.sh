@@ -64,7 +64,7 @@ build_job_line="$(grep -n '^  build:' "$workflow" | cut -d: -f1)"
   echo 'Input preparation and image build must each have an independent six-hour job budget.' >&2
   exit 1
 }
-grep -Fq 'needs: [validate, prepare]' "$workflow"
+grep -Fq 'needs: prepare' "$workflow"
 grep -Fq 'run_id: ${{ steps.select.outputs.run_id }}' "$workflow"
 grep -Fq 'PIB_RUN_ID: ${{ needs.prepare.outputs.run_id }}' "$workflow"
 grep -Fq 'pib-mark-release-prepared' "$workflow"

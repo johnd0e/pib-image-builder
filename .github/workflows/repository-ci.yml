@@ -1,0 +1,56 @@
+name: Repository CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell and Python syntax
+        run: |
+          set -euo pipefail
+          for file in scripts/recover-build-host-space.sh scripts/check-trusted-recipe.sh scripts/pib-cache.sh scripts/bootstrap-pib-host-install.sh scripts/recover-build-host-space-install.sh scripts/update-pib-image-builder-helpers.sh; do bash -n "$file"; done
+          for file in scripts/register-runner.sh scripts/transfer-runner.sh scripts/build-image.sh scripts/prepare-run.sh scripts/resolve-build-request.sh scripts/resolve-release-recovery.sh scripts/bootstrap-pib-image-builder.sh scripts/update-pib-image-builder-helpers.sh scripts/dispatch-build.sh scripts/inspect-build-host.sh scripts/check-build-host.sh scripts/boot-test-guest-observer.sh; do bash -n "$file"; done
+          python3 -m py_compile scripts/create-release-manifest.py scripts/publish-release-manifest.py scripts/host-settings.py scripts/install-trusted-recipe.py scripts/boot-test-run.py scripts/boot-test-check-host.py scripts/boot-test-select-image.py scripts/boot-test-cleanup.py recipe/pib_download_cache.py recipe/pib-prefetch-models.py recipe/pib-public-keys.py
+      - name: Run builder checks
+        run: |
+          set -euo pipefail
+          python3 tests/test-portable-builder.py
+          python3 tests/test-stream-hash.py
+          python3 tests/test-cow-variant.py
+          python3 tests/test-current-recipe-names.py
+          python3 tests/test-host-path-contract.py
+          python3 tests/test-host-entrypoints.py
+          python3 tests/test-http-lock.py
+          python3 KVM/test-kvm-build.py
+          python3 tests/test-boot-test.py
+          python3 tests/test-export-published-manifests.py
+          python3 tests/test-cleanup-obsolete-builds.py
+          python3 tests/test-publish-replacement.py
+          for check in tests/test-*.sh; do
+            case "$check" in
+              tests/test-portable-account-container.sh|tests/test-workflow-dispatch.sh) continue ;;
+            esac
+            bash "$check"
+          done
+          bash tests/test-workflow-dispatch.sh
+          python3 tests/test-ghcr-docker-load.py
+
+      - name: Test portable account resolution in a disposable container
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$(docker build --quiet - <<'DOCKERFILE'
+          FROM debian:trixie
+          RUN apt-get update && apt-get install -y --no-install-recommends bash python3 passwd
+          DOCKERFILE
+          )"
+          trap 'docker image rm "$image" >/dev/null || true' EXIT
+          bash tests/test-portable-account-container.sh "$image"
