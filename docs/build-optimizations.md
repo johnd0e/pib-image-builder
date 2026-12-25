@@ -124,3 +124,15 @@ new preparations to return to the XZ path. Optional validator timing is
 available through `PIB_IMAGE_VALIDATE_METRICS=1`. No validation boundary
 has been removed. See the [assessment](build-optimization-assessment.md) for limitations
 and remaining ARM64 acceptance.
+
+## Revisit criteria
+
+Require a gain beyond observed variation using paired runs with the same inputs and tool pins. The starting gate is 5% median end-to-end improvement or 10% lower target-stage time, physical I/O or peak allocation, with at most 5% end-to-end regression in the other tested cache state. Include writeback, cleanup, retained storage and equivalent verification.
+
+Keep independent validation and provenance. Review recovery and frozen-run consumers before retiring an optional path. Changes to privileged host setup or defaults need separate acceptance. The assessment records deferred options and measurement limits.
+
+For Zstandard, retire the duplicate producer hash path only after integrated
+acceptance and a rollback decision. For XZ, consider removing the extra mode
+if full preparation shows no material gain. For non-seed COW, consider the
+simpler copy-only path if paired peak-space and time measurements miss the
+gate. These are review conditions for future decisions.

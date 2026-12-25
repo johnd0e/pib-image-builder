@@ -6,8 +6,7 @@ fresh multivariant build established correctness for their tested scope.
 Performance qualification remains open for the rollout configurations.
 The [optimization guide](build-optimizations.md) describes
 supported behavior. [Experiment status](experiment-status.md) tracks acceptance,
-and the [complexity review](optimization-complexity-review.md) retains the
-benchmark samples, their limits and simplification trade-offs.
+and this assessment retains benchmark samples, their limits and simplification trade-offs.
 
 ## Outcome
 
@@ -43,6 +42,14 @@ identical decoded bytes, standard framing and at most 1% compressed-size
 growth alongside the shared performance and Imager gates. Decide whether to
 enable for new runs after integrated acceptance.
 
+Full-size ARM64 ext4/NVMe prototype, alternating order with advisory input eviction and synchronized output. Reads are process-attributed. The prototype uses tee and sha256sum and differs from the integrated filter. Median CPU time rose from 397.763 s to 474.833 s.
+
+| Pair | Baseline s | Stream s | Baseline read bytes | Stream read bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 190.353 | 145.924 | 38,765,318,144 | 15,556,775,936 |
+| 2 | 190.533 | 150.639 | 38,766,612,480 | 15,556,775,936 |
+| 3 | 202.357 | 147.843 | 38,767,464,448 | 15,556,775,936 |
+
 ## Streaming XZ and Base OS acquisition
 
 **Implemented, opt-in.** Bounded streaming verifies official extracted
@@ -65,6 +72,14 @@ and offline behavior after eviction. Combining cold-miss verification and
 run materialization is a separate, unimplemented option. Revisit it only if
 the duplicate decode dominates measured cold preparation and existing
 download locks and partial-transfer handling can be preserved.
+
+ARM64 prototype pairs, with synchronized outputs and independent raw identity checks. XZ baseline decodes then hashes; streaming hashes while writing.
+
+| Pair | XZ baseline s | XZ stream s | Cache baseline s | Cache stream s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 38.168 | 25.640 | 6.424 | 6.064 |
+| 2 | 35.136 | 31.827 | 6.318 | 6.034 |
+| 3 | 40.681 | 42.546 | 11.840 | 10.547 |
 
 ## Cache materialization
 
@@ -118,6 +133,27 @@ private object remain unimplemented options. Consider them when the exact copy
 cost warrants a change. Keep verified independent copies across filesystems
 and prepared-run inputs usable after pruning.
 
+The decoded-cache follow-up alternated four lanes over three rounds. Each performed a downstream full logical read. Page eviction was advisory; zero-copy lanes reused page cache. Counters include waited-for children, not whole-device I/O. A hardlink shares its inode and cannot serve as a writable PIMOD target.
+
+**Initial decoded-cache trial**
+
+| Path | Wall s | CPU s | Read bytes | Write bytes |
+| --- | ---: | ---: | ---: | ---: |
+| XZ + raw hash, median of 3 | 38.079 | 82.372 | 1,815,175,168 | 4,507,172,864 |
+| Decoded hit, median of 3 | 40.767 | 7.844 | 5,821,710,336 | 5,821,710,336 |
+| Decoded cold, one run | 85.424 | 94.677 | 6,061,879,296 | 11,643,404,288 |
+
+**Follow-up including downstream validation**
+
+| Path | Acquisition s | Downstream s | Total median s (range) | CPU s | Read bytes | Write bytes | New raw allocation B |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| XZ + hash | 32.056 | 4.792 | 36.793 (36.578–45.316) | 87.523 | 1,862,254,592 | 4,507,172,864 | 4,502,409,216 |
+| Decoded copy + hash | 32.280 | 13.542 | 45.785 (45.736–46.260) | 13.097 | 10,164,068,352 | 5,821,693,952 | 5,821,698,048 |
+| Direct read-only | 16.180 | 4.618 | 20.792 (20.752–20.825) | 10.035 | 5,821,693,952 | 0 | 0 |
+| Private hardlink | 16.248 | 4.612 | 20.860 (20.753–20.921) | 10.014 | 5,821,693,952 | 0 | 0 |
+
+The follow-up staged the archive in 6.300 s. Filling the raw cache took 36.420 s and 91.638 CPU s, including 9.376 s of readback, and wrote 5,821,693,952 bytes. The copy's downstream hash incurred 4,342,366,208 attributed storage-read bytes at the median. Paired hardlink savings were 24.563, 15.657 and 15.933 s, with a median of 15.933 s (about 43%). Roughly three hits covered the fill at these medians.
+
 ## Device-mapper COW for non-seed variants
 
 **Implemented, opt-in.** File copy uses `cp --reflink=auto --sparse=always`.
@@ -147,6 +183,14 @@ failure. Require no promotable partial candidate, no foreign resource
 removal, and retry after owned resources are recovered. Keep 30 GiB
 admission unless a separate decision establishes a bounded worst-case
 overlay budget and fallback policy.
+
+Single ARM64 prototype round, uncontrolled page cache. Setup excludes partition mapping; allocation excludes the shared seed, output and filesystem metadata. Full snapshot hashing took 32.716 s. These values do not establish peak allocation or end-to-end speedup.
+
+| Operation | File copy | Device-mapper |
+| --- | ---: | ---: |
+| Setup | 64.437 s | 0.035 s |
+| Variant edit | 0.211 s | 0.103 s |
+| Incremental allocation | 13,767,491,584 B | 94,208 B |
 
 ### Controlled ARM64 multivariant acceptance — 2026-12-25
 
@@ -233,6 +277,13 @@ aligned zero-backed growth, verified geometry and a bounded writable store,
 safe shrink or materialization, exact-length export, flush and guarded
 cleanup. Include any materialization, independent preflight and recovery
 cost before choosing an implementation.
+
+Synthetic ARM64 pre-shrink comparison used 8,192 scattered 4 KiB writes. The 128 MiB mapper store reached 261056/262144 sectors; an 8 MiB store became invalid. Full digests matched and the private origin remained unchanged. One round, uncontrolled page cache, no PIMOD growth or shrink. The roughly 28.5 s setup saving is about 2% of the separate 24 min 23 s build, an illustrative ratio only.
+
+| Lane | Setup s | Writes + fsync s | Full SHA-256 read s | Allocated B |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse copy | 28.548 | 0.113 | 14.625 | 4,506,251,264 |
+| Device-mapper | 0.034 | 2.967 | 12.537 | 133,660,672 |
 
 ## Validation, recovery and archive handling
 
