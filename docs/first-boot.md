@@ -55,6 +55,37 @@ readiness. Read `/var/lib/pib-image/firstboot-failed`, if present, with the
 journal and technical log. A failure record can refer to an earlier attempt,
 so check the current service state before intervening.
 
+## First-boot measurements
+
+The private `/var/log/pib-firstboot-metrics.log` contains `PIB_FIRSTBOOT_METRIC_V1`
+records. The desktop
+display keeps its existing progress view. Each record identifies the boot and
+attempt, operation, image reference where applicable, state, elapsed seconds
+and exit status. A dash means the value is unavailable or inapplicable.
+Elapsed values use guest monotonic uptime, sampled to 0.01 seconds.
+
+- `precheck` records whether each pinned reference was usable, missing,
+  mismatched or failed its rootfs probe before import.
+- `load` measures the single Docker archive import. `skipped` means the
+  existing images were usable. Shared layers and buffered Docker output
+  prevent reliable attribution of import time to individual images.
+- `verify` measures each reference's identity and rootfs checks after import
+  or skip. This is verification time, not individual import time.
+- `compose` covers Compose startup and waiting for running services.
+  `cleanup` covers archive removal and its flush. `firstboot` covers the
+  script invocation through cleanup.
+
+Retries have separate attempt IDs. An interrupted or failed attempt can have
+incomplete records. The ARM64 boot test retains the records in
+`firstboot-metrics.log` beside its private console logs when available.
+The adjacent `firstboot-metrics.json` identifies the candidate and groups load
+outcomes, verified references and completion by boot and attempt. A missing
+load outcome or incomplete attempt does not indicate a cache hit. Report
+completeness also requires exactly one successful verification per reference
+in the OCI manifest. This does not change VM acceptance for older images.
+Older images may have no records. Compare the same candidate and initial
+Docker state; VM timings depend on host CPU, memory and storage.
+
 ## Recover from failure
 
 - For a transient failure, let systemd retry after 60 seconds. If power was

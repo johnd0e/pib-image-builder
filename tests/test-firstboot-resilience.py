@@ -15,6 +15,26 @@ UNIT = (ROOT / "recipe/pib-first-boot.service").read_text(encoding="utf-8")
 
 
 class RecoveryPolicyTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "requires Linux Bash")
+    def test_import_measurements_preserve_load_status(self):
+        helpers = "\n".join(re.search(r"^" + name + r"\(\) \{\n.*?^\}", SCRIPT,
+                                     re.M | re.S).group()
+                            for name in ("metric_now", "metric_elapsed", "metric"))
+        load = re.search(r'^  load_start=.*?^  fi$', SCRIPT, re.M | re.S).group()
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "firstboot.log"
+            command = (helpers + '\nboot_id=abc-123; metric_attempt=abc123; archive=unused\n'
+                       'docker() { return "$TEST_STATUS"; }\n'
+                       'record_failure() { :; }\n' + load)
+            for status, expected in ((0, "success"), (7, "failed")):
+                log.write_text("")
+                result = subprocess.run(["bash", "-c", command], capture_output=True,
+                                        env=dict(os.environ, metrics_log=str(log), TEST_STATUS=str(status)))
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(f"kind=load boot=abc-123 attempt=abc123 ref=- state={expected}",
+                              log.read_text())
+                self.assertIn(f"exit={status}", log.read_text())
+
     def test_service_retries_and_ignores_only_complete_state(self):
         for setting in (
             "ConditionFileNotEmpty=|!/var/lib/pib-image/firstboot-complete",
@@ -168,8 +188,10 @@ class DockerRecoveryTest(unittest.TestCase):
         self.command = (
             'set -Eeuo pipefail\n'
             'manifest="$TEST_MANIFEST"; archive="$TEST_ARCHIVE"; state="$TEST_STATE"\n'
+            'metrics_log="$TEST_STATE/firstboot.log"; boot_id=abc-123; record_failure() { :; }\n'
             'fail() { echo "$*" >&2; exit 1; }\n'
             'invalid() { echo "$*" >&2; exit 78; }\n'
+            + SCRIPT[SCRIPT.index("metric_attempt="):SCRIPT.index('network_evidence=')]
             + SCRIPT[SCRIPT.index("write_state_atomically() {"):SCRIPT.index("record_failure() {")]
             + SCRIPT[start:end]
         )
@@ -197,6 +219,23 @@ class DockerRecoveryTest(unittest.TestCase):
         self.assertEqual(set(self.get_state()["images"]), {"example/a:v1", "example/b:v1"})
         self.assertEqual(self.get_state()["probes"], [])
         self.assertTrue(self.archive.exists())
+
+    def test_measurements_distinguish_partial_and_warm_imports(self):
+        first = self.run_import()
+        self.assertNotEqual(first.returncode, 0)
+        second = self.run_import()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        third = self.run_import()
+        self.assertEqual(third.returncode, 0, third.stderr)
+        records = (self.root / "firstboot.log").read_text().splitlines()
+        self.assertEqual(sum("kind=load " in line and "state=failed " in line for line in records), 1)
+        self.assertEqual(sum("kind=load " in line and "state=success " in line for line in records), 1)
+        self.assertEqual(sum("kind=load " in line and "state=skipped " in line for line in records), 1)
+        for ref in ("example/a:v1", "example/b:v1"):
+            self.assertTrue(any(f"kind=precheck " in line and f"ref={ref} state=usable " in line
+                                for line in records))
+            self.assertEqual(sum("kind=verify " in line and f"ref={ref} state=success " in line
+                                 for line in records), 2)
 
     def test_temporary_probe_error_does_not_remove_images(self):
         self.set_state({"images": {"example/a:v1": "sha256:" + "1" * 64},

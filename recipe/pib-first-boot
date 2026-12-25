@@ -4,6 +4,7 @@ umask 022
 
 state=/var/lib/pib-image
 log=/var/log/pib-firstboot.log
+metrics_log=/var/log/pib-firstboot-metrics.log
 lock=/run/lock/pib-firstboot.lock
 archive=/opt/pib-image/oci/containers.tar
 manifest=/opt/pib-image/oci/oci-manifest.tsv
@@ -21,6 +22,26 @@ exec > >(tee -a "$log") 2>&1
 
 boot_id="$(cat /proc/sys/kernel/random/boot_id)"
 firstboot_start_uptime="$(awk '{print $1}' /proc/uptime)"
+
+# Keep measurements separate from the asynchronous display/log stream.
+(umask 077; : >>"$metrics_log") || true
+metric_attempt="${INVOCATION_ID:-$boot_id-$$}"
+metric_now() {
+  local value
+  read -r value _ </proc/uptime || return 1
+  printf '%s' "$value"
+}
+metric_elapsed() {
+  local end
+  end="$(metric_now)" || return 1
+  awk -v start="$1" -v end="$end" 'BEGIN { if (start ~ /^[0-9.]+$/) printf "%.2f", end-start; else printf "-" }'
+}
+metric() {
+  local kind="$1" ref="$2" result="$3" seconds="$4" status="$5"
+  [[ "$ref" =~ ^[a-zA-Z0-9._:/@+-]+$ ]] || return 0
+  printf 'PIB_FIRSTBOOT_METRIC_V1 kind=%s boot=%s attempt=%s ref=%s state=%s seconds=%s exit=%s\n' \
+    "$kind" "$boot_id" "$metric_attempt" "$ref" "$result" "$seconds" "$status" >>"$metrics_log" || true
+}
 network_evidence="$state/firstboot-network.txt"
 {
   printf 'boot_id=%s\nfirstboot_start_uptime_seconds=%s\n' "$boot_id" "$firstboot_start_uptime"
@@ -317,12 +338,18 @@ while IFS=$'\t' read -r image_ref _digest image_id platform; do
     esac
   fi
   if [[ "$image_metadata" != "$image_id $platform" ]]; then
+    if [[ -z "$image_metadata" ]]; then
+      metric precheck "$image_ref" missing - -
+    else
+      metric precheck "$image_ref" mismatch - -
+    fi
     echo "OCI_IMAGE_METADATA=FAIL image=$image_ref expected_id=$image_id expected_platform=$platform actual=${image_metadata:-missing}"
     need_load=1
     [[ -z "$image_metadata" ]] || invalid_images+=("$image_ref")
     continue
   fi
   if ! probe_id="$(docker create --pull=never --entrypoint /bin/true --label org.pib.e2.firstboot-probe=1 "$image_id" 2>&1)"; then
+    metric precheck "$image_ref" probe_failed - -
     echo "OCI_IMAGE_ROOTFS_PROBE=FAIL image=$image_ref error=$probe_id"
     is_broken_rootfs "$probe_id" \
       || fail "Could not verify the rootfs for $image_ref; preserving existing containers."
@@ -332,6 +359,7 @@ while IFS=$'\t' read -r image_ref _digest image_id platform; do
     continue
   fi
   docker rm -v "$probe_id" >/dev/null
+  metric precheck "$image_ref" usable - -
   echo "OCI_IMAGE_ROOTFS_PROBE=PASS image=$image_ref"
 done <"$manifest"
 
@@ -351,20 +379,37 @@ if (( need_load )); then
   done
   echo 'Stage: importing local Docker images.'
   echo 'Importing the pinned local OCI archive; Docker pull is disabled for this boot.'
-  docker load --input "$archive"
+  load_start="$(metric_now || true)"
+  if docker load --input "$archive"; then
+    metric load - success "$(metric_elapsed "$load_start" || echo -)" 0
+  else
+    load_status=$?
+    metric load - failed "$(metric_elapsed "$load_start" || echo -)" "$load_status"
+    record_failure "$load_status" 'Docker archive import failed' || true
+    if (( load_status == 78 )); then load_status=1; fi
+    exit "$load_status"
+  fi
+else
+  metric load - skipped - -
 fi
 
 while IFS=$'\t' read -r image_ref _digest image_id platform; do
   [[ -n "$image_ref" ]] || continue
+  verify_start="$(metric_now || true)"
   image_metadata="$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref" 2>/dev/null || true)"
+  if [[ "$image_metadata" != "$image_id $platform" ]]; then
+    metric verify "$image_ref" failed "$(metric_elapsed "$verify_start" || echo -)" -
+  fi
   [[ "$image_metadata" == "$image_id $platform" ]] || fail "Pinned image identity/platform verification failed for $image_ref: ${image_metadata:-missing}"
   if ! probe_id="$(docker create --pull=never --entrypoint /bin/true --label org.pib.e2.firstboot-probe=1 "$image_id" 2>&1)"; then
     if (( need_load )) && is_broken_rootfs "$probe_id"; then
       invalid "Docker storage remains damaged after importing $image_ref. A shared layer may require host storage repair: $probe_id"
     fi
+    metric verify "$image_ref" failed "$(metric_elapsed "$verify_start" || echo -)" -
     fail "Pinned image rootfs probe failed for $image_ref: $probe_id"
   fi
   docker rm -v "$probe_id" >/dev/null
+  metric verify "$image_ref" success "$(metric_elapsed "$verify_start" || echo -)" 0
   case "$image_ref" in
     ghcr.io/home-assistant/home-assistant:e2-*|ghcr.io/home-assistant-libs/python-matter-server:e2-*)
       repository="${image_ref%:*}"
@@ -390,6 +435,7 @@ backend_compose=(docker compose --project-directory "$backend" --project-name pi
 if [[ "$smart_chats" == enabled ]]; then backend_compose+=(--profile hermes); fi
 cerebra_compose=(docker compose --project-directory "$cerebra" --project-name cerebra -f "$cerebra/docker-compose.yaml")
 
+compose_start="$(metric_now || true)"
 echo 'Stage: starting PIB and Cerebra services.'
 echo 'Starting pinned PIB and Cerebra containers with --no-build --pull never.'
 "${backend_compose[@]}" up -d --no-build --pull never
@@ -407,6 +453,7 @@ while (( elapsed < 900 )); do
 done
 [[ "$running_backend" == "$expected_backend" ]] || { "${backend_compose[@]}" ps; fail 'Not all pinned backend services are running.'; }
 [[ "$running_cerebra" == "$expected_cerebra" ]] || { "${cerebra_compose[@]}" ps; fail 'Cerebra service is not running.'; }
+metric compose - success "$(metric_elapsed "$compose_start" || echo -)" 0
 
 # Match the installer acceptance check after bringing up Docker. The pinned
 # helper itself reports and skips the missing voice container in direct-LLM mode.
@@ -518,5 +565,8 @@ rm -f "$state/firstboot-failed"
 printf 'ready %s\nboot_id=%s\nready_uptime_seconds=%s\nfirstboot_script_elapsed_seconds=%s\n' \
   "$(date --iso-8601=seconds)" "$boot_id" "$ready_uptime" "$firstboot_elapsed" \
   | write_state_atomically "$state/firstboot-complete"
+cleanup_start="$(metric_now || true)"
 cleanup_startup_archive
+metric cleanup - success "$(metric_elapsed "$cleanup_start" || echo -)" 0
+metric firstboot - success "$(metric_elapsed "$firstboot_start_uptime" || echo -)" 0
 echo "PIB_IMAGE_FIRSTBOOT_READY run_id=$build_run_id version=$software_version boot_id=$boot_id ready_uptime_seconds=$ready_uptime firstboot_script_elapsed_seconds=$firstboot_elapsed"

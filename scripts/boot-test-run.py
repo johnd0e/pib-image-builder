@@ -230,6 +230,46 @@ def prepare_kit(job, partition, seconds, diagnose=False):
 
 GUEST_SHUTDOWN_SECONDS = 120
 
+METRIC_RECORD = re.compile(
+    rb"PIB_FIRSTBOOT_METRIC_V1 kind=(precheck|load|verify|compose|cleanup|firstboot)"
+    rb" boot=[a-f0-9-]+ attempt=[a-f0-9-]+ ref=[a-zA-Z0-9._:/@+-]+"
+    rb" state=(usable|missing|mismatch|probe_failed|success|failed|skipped)"
+    rb" seconds=(-|[0-9]+(?:\.[0-9]+)?) exit=(-|[0-9]+)"
+)
+EXPECTED_IMAGE = re.compile(rb"PIB_BOOT_EXPECTED_IMAGE ([a-zA-Z0-9._:/@+-]+)")
+
+
+def summarize_metrics(records, expected):
+    attempts = {}
+    for record in records:
+        fields = dict(field.split("=", 1) for field in record.split()[1:])
+        key = (fields["boot"], fields["attempt"])
+        attempt = attempts.setdefault(key, {"boot": key[0], "attempt": key[1],
+                                            "load": None, "prechecked": [], "verified": [],
+                                            "stages": [], "script_completed": False})
+        if fields["kind"] == "load":
+            attempt["load"] = {k: fields[k] for k in ("state", "seconds", "exit")}
+        elif fields["kind"] == "precheck":
+            attempt["prechecked"].append(fields["ref"])
+        elif fields["kind"] == "verify" and fields["state"] == "success":
+            attempt["verified"].append(fields["ref"])
+        elif fields["kind"] in ("compose", "cleanup") and fields["state"] == "success":
+            attempt["stages"].append(fields["kind"])
+        elif fields["kind"] == "firstboot" and fields["state"] == "success":
+            attempt["script_completed"] = True
+    for attempt in attempts.values():
+        verified = attempt["verified"]
+        attempt["missing"] = sorted(set(expected) - set(verified))
+        attempt["unexpected"] = sorted(set(verified) - set(expected))
+        attempt["complete"] = bool(expected and attempt["script_completed"]
+                                   and attempt["load"] and attempt["load"]["state"] in ("success", "skipped")
+                                   and not attempt["missing"] and not attempt["unexpected"]
+                                   and set(attempt["prechecked"]) == set(expected)
+                                   and len(attempt["prechecked"]) == len(set(expected))
+                                   and set(attempt["stages"]) == {"compose", "cleanup"}
+                                   and len(verified) == len(set(verified)))
+    return list(attempts.values())
+
 
 class ConsoleLines:
     """Interpret public console lines only, including across read boundaries."""
@@ -238,6 +278,8 @@ class ConsoleLines:
         self.pending = b""
         self.markers = []
         self.diagnostics = []
+        self.metrics = []
+        self.expected_images = set()
 
     def feed(self, chunk, final=False):
         self.pending += chunk
@@ -249,6 +291,14 @@ class ConsoleLines:
         public = []
         for line in lines:
             line = line.rstrip(b"\r")
+            if self.private and line.startswith(b"PIB_BOOT_PRIVATE_LINE "):
+                record = line.removeprefix(b"PIB_BOOT_PRIVATE_LINE ")
+                expected = EXPECTED_IMAGE.fullmatch(record) if len(record) <= 512 else None
+                if expected:
+                    self.expected_images.add(expected.group(1).decode("ascii"))
+                elif len(record) <= 512 and METRIC_RECORD.fullmatch(record):
+                    self.metrics.append(record.decode("ascii"))
+                continue
             if line.startswith(b"PIB_BOOT_PRIVATE_LINE "):
                 continue
             if line == b"PIB_BOOT_PRIVATE_LOG_BEGIN":
@@ -288,6 +338,8 @@ def main():
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--sha256", required=True, help="expected compressed image SHA-256")
     parser.add_argument("--job", type=Path, required=True, help="new private directory")
+    parser.add_argument("--run-id", default=None, help="candidate build run identifier")
+    parser.add_argument("--variant", default=None, help="candidate image variant")
     parser.add_argument("--timeout", type=int, default=2400)
     parser.add_argument("--diagnose", action="store_true", help="capture container startup state")
     args = parser.parse_args()
@@ -392,6 +444,22 @@ def run_guest(args, job, image):
         results = ConsoleLines()
         if console.exists():
             results.feed(console.read_bytes(), final=True)
+        if results.metrics:
+            report = job / "firstboot-metrics.log"
+            fd = os.open(report, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as output_file:
+                output_file.write("\n".join(results.metrics) + "\n")
+            summary = {"image": args.image.name, "sha256": args.sha256,
+                       "run_id": args.run_id, "variant": args.variant,
+                       "diagnostic": args.diagnose, "expected_images": sorted(results.expected_images),
+                       "attempts": summarize_metrics(results.metrics, results.expected_images)}
+            summary_fd = os.open(job / "firstboot-metrics.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(summary_fd, "w", encoding="utf-8") as output_file:
+                json.dump(summary, output_file, indent=2)
+                output_file.write("\n")
+            print(f"BOOT_METRICS=available report={report}", flush=True)
+        else:
+            print("BOOT_METRICS=unavailable", flush=True)
         markers = results.markers
         print("\n".join(markers), flush=True)
         if args.diagnose:

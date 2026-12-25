@@ -24,6 +24,49 @@ selector = load("boot_selector", "boot-test-select-image.py")
 from boot_test_common import job_lock, remove_work_files
 
 class BootTests(unittest.TestCase):
+    def test_private_measurements(self):
+        record = (b"PIB_FIRSTBOOT_METRIC_V1 kind=verify boot=abc-123 attempt=abc123 "
+                  b"ref=registry.example/app:v1 state=success seconds=0.25 exit=0")
+        console = runner.ConsoleLines()
+        public = console.feed(b"PIB_BOOT_PRIVATE_LOG_BEGIN\nPIB_BOOT_PRIVATE_LINE " + record[:30])
+        public += console.feed(record[30:] + b"\nPIB_BOOT_PRIVATE_LINE " + record +
+                               b" extra=secret\nPIB_BOOT_PRIVATE_LOG_END\n")
+        self.assertEqual(public, [])
+        self.assertEqual(console.metrics, [record.decode()])
+        console.feed(record + b"\n")
+        self.assertEqual(console.metrics, [record.decode()])
+
+    def test_measurement_attempts(self):
+        prefix = "PIB_FIRSTBOOT_METRIC_V1 boot=abc attempt=123 "
+        records = [prefix + "kind=load ref=- state=failed seconds=2.00 exit=1",
+                   prefix.replace("attempt=123", "attempt=456") +
+                   "kind=verify ref=example/a:v1 state=success seconds=0.25 exit=0",
+                   prefix.replace("attempt=123", "attempt=456") +
+                   "kind=firstboot ref=- state=success seconds=5.00 exit=0"]
+        attempts = runner.summarize_metrics(records, {"example/a:v1", "example/b:v1"})
+        self.assertFalse(attempts[0]["complete"])
+        self.assertEqual(attempts[0]["load"]["exit"], "1")
+        self.assertTrue(attempts[1]["script_completed"])
+        self.assertFalse(attempts[1]["complete"])
+        self.assertEqual(attempts[1]["missing"], ["example/b:v1"])
+        self.assertEqual(attempts[1]["verified"], ["example/a:v1"])
+        self.assertIsNone(attempts[1]["load"])
+
+    def test_expected_images_are_private(self):
+        console = runner.ConsoleLines()
+        public = console.feed(b"PIB_BOOT_PRIVATE_LOG_BEGIN\nPIB_BOOT_PRIVATE_LINE "
+                              b"PIB_BOOT_EXPECTED_IMAGE example/a:v1\nPIB_BOOT_PRIVATE_LOG_END\n")
+        self.assertEqual(public, [])
+        self.assertEqual(console.expected_images, {"example/a:v1"})
+        records = ["PIB_FIRSTBOOT_METRIC_V1 boot=abc attempt=123 " + item for item in (
+            "kind=precheck ref=example/a:v1 state=usable seconds=- exit=-",
+            "kind=load ref=- state=skipped seconds=- exit=-",
+            "kind=verify ref=example/a:v1 state=success seconds=0.25 exit=0",
+            "kind=compose ref=- state=success seconds=1.00 exit=0",
+            "kind=cleanup ref=- state=success seconds=1.00 exit=0",
+            "kind=firstboot ref=- state=success seconds=5.00 exit=0")]
+        self.assertTrue(runner.summarize_metrics(records, console.expected_images)[0]["complete"])
+
     def test_terminal_results(self):
         for result in ("PASS", "FIRSTBOOT_FAILED", "CEREBRA_HTTP_FAILED", "DOCKER_FAILED",
                        "CONTAINERS_MISSING", "RENAMED_PATH_MISSING", "RENAMED_UNIT_MISSING",

@@ -2,6 +2,15 @@
 set -u
 export SYSTEMD_PAGER=cat PAGER=cat
 finish() {
+  # Forward only metric records; the host retains them in its private report.
+  echo PIB_BOOT_PRIVATE_LOG_BEGIN
+  if [[ -r /opt/pib-image/oci/oci-manifest.tsv ]]; then
+    awk -F '\t' 'NF == 4 { print "PIB_BOOT_PRIVATE_LINE PIB_BOOT_EXPECTED_IMAGE " $1 }' /opt/pib-image/oci/oci-manifest.tsv
+  fi
+  if [[ -r /var/log/pib-firstboot-metrics.log ]]; then
+    awk '/^PIB_FIRSTBOOT_METRIC_V1 / { print "PIB_BOOT_PRIVATE_LINE " $0 }' /var/log/pib-firstboot-metrics.log
+  fi
+  echo PIB_BOOT_PRIVATE_LOG_END
   echo "PIB_BOOT_TEST=$1"
   systemctl poweroff --no-block || true
   exit "${2:-1}"

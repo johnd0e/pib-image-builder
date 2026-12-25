@@ -29,6 +29,9 @@ class DisplayTest(unittest.TestCase):
         self.assertIn("Waiting for the first image", screen)
         self.assertIn("0 of 1", screen)
         progress.consume("OCI_IMAGE_METADATA=FAIL expected_id=sha256:" + "a" * 64)
+        progress.consume("PIB_FIRSTBOOT_METRIC_V1 kind=verify boot=abc attempt=abc "
+                         "ref=" + ref + " state=success seconds=1.25 exit=0")
+        self.assertNotIn("METRIC", "\n".join(progress.lines(185)))
         progress.consume("Loaded image: " + ref)
         progress.consume("Loaded image: " + ref)
         screen = "\n".join(progress.lines(200))

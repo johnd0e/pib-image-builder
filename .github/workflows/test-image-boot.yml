@@ -73,4 +73,5 @@ jobs:
           job="$base/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           options=()
           [[ "$PIB_DIAGNOSE" != true ]] || options+=(--diagnose)
-          python3 scripts/boot-test-run.py --image "$image" --sha256 "$digest" --job "$job" --timeout 3300 "${options[@]}"
+          python3 scripts/boot-test-run.py --image "$image" --sha256 "$digest" --job "$job" \
+            --run-id "$PIB_RUN_ID" --variant "$PIB_VARIANT" --timeout 3300 "${options[@]}"
