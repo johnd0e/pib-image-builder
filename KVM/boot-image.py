@@ -125,6 +125,27 @@ for ((i=0; i<@SECONDS@; i+=10)); do
       [[ -n "$id" ]] || continue
       timeout 10 docker inspect --format 'STATE {{.Name}} {{.State.Status}} restart={{.RestartCount}} {{if .State.Health}}health={{.State.Health.Status}} {{range .State.Health.Log}}exit={{.ExitCode}} {{end}}{{end}}' "$id" || true
     done
+    python3 - <<'PYERROR'
+from pathlib import Path
+import re
+p=Path("/var/log/pib-firstboot.log")
+if p.is_file():
+    text=p.read_text(errors="replace")
+    patterns = (
+        ("missing_device", r'error gathering device information while adding custom device "(/dev/[A-Za-z0-9._/-]+)"'),
+        ("missing_bind", r'bind source path does not exist: (/[-A-Za-z0-9._/]+)'),
+        ("dependency_failed", r'dependency failed to start: (?:container )?([A-Za-z0-9_.-]+)'),
+        ("unhealthy", r'container ([A-Za-z0-9_.-]+) is unhealthy'),
+    )
+    for kind, pattern in patterns:
+        for value in sorted(set(re.findall(pattern, text, re.I)))[:10]:
+            print("PIB_BOOT_ERROR=" + kind + " " + value)
+    for label, pattern in (("no_space", "no space left on device"),
+                           ("permission_denied", "permission denied"),
+                           ("network_error", "network is unreachable")):
+        if pattern in text.lower():
+            print("PIB_BOOT_ERROR=" + label)
+PYERROR
     python3 - <<'PYDIAG'
 from pathlib import Path
 for p in Path("/proc").iterdir():
@@ -335,7 +356,7 @@ def main():
         if args.diagnose:
             for line in text.splitlines():
                 if line.startswith(("CONTAINER ", "STATE ", "DOCKER_PROCESS ",
-                                    "ActiveState=", "SubState=", "ExecMainStatus=")):
+                                    "ActiveState=", "SubState=", "ExecMainStatus=", "PIB_BOOT_ERROR=")):
                     print(line[:300], flush=True)
         expected = "PIB_BOOT_TEST=DIAGNOSTIC_CAPTURED" if args.diagnose else "PIB_BOOT_TEST=PASS"
         require(expected in markers,
